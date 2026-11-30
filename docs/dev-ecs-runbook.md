@@ -227,7 +227,7 @@ aws accessanalyzer validate-policy \
 **plan 단계 거부 규칙:**
 - `secret_arn`은 이 루트의 계정·리전에 있는 정확한 `ranikun/dev/core/openai-XXXXXX` ARN이어야 한다. 버전 접미사·와일드카드·공유/관리용 이름(예: `shared-db-admin`)은 거부한다.
 - `core_runtime.environment`와 `gateway_runtime.environment`에는 평문 `OPENAI_API_KEY`를 둘 수 없다. `gateway_runtime`에 이 키 Secret도 둘 수 없다.
-- Core·Gateway runtime과 Gateway sidecar의 알려진 relaxed-binding 키 별칭, 전용 Secret ARN을 다른 이름으로 주입하는 경로 및 알려진 Spring/JVM 설정을 통한 OpenAI 키 삽입을 거부한다. 임의 이름의 다른 Secret 내용이나 이미지 내부 설정까지 검사할 수는 없다.
+- Core·Gateway runtime과 Gateway sidecar의 알려진 relaxed-binding 키 별칭, 전용 Secret ARN을 다른 이름으로 주입하는 경로 및 알려진 Spring/JVM 설정을 통한 OpenAI 키 삽입을 거부한다. SPRING_APPLICATION_JSON은 객체로 파싱해 최대 네 단계의 알려진 OpenAI 키 경로를 검사하며 잘못된 JSON은 거부한다. 임의 깊이·알 수 없는 별칭, 다른 Secret의 내용, 이미지 내부 설정 또는 외부 구성 소스는 검사할 수 없으므로 Owner가 별도 확인한다.
 - `json_key`는 활성화 상태에서만, `kms_key_arn`은 고객 관리형 키 ID ARN(alias 아님)일 때만 허용한다.
 
 **IAM 범위:** Core 실행 역할의 inline 정책 `core-openai-secret-read`에 `secretsmanager:GetSecretValue` 1문만 있다(대상은 그 ARN 하나). 고객 관리형 키를 쓸 때만 `kms:Decrypt` 1문이 추가되며, 조건은 `kms:ViaService = secretsmanager.<region>.amazonaws.com`과 `kms:EncryptionContext:SecretARN = <secret ARN>`이다. AWS 관리 키(`aws/secretsmanager`)는 KMS 문이 필요 없다.

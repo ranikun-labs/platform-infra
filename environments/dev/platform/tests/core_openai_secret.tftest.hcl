@@ -376,3 +376,31 @@ run "permits_noncredential_openai_model_and_timeout" {
     error_message = "Non-credential model and timeout settings do not enable secret injection."
   }
 }
+
+run "rejects_nested_json_after_sibling_object" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, {
+      environment = { SPRING_APPLICATION_JSON = "{\"platform\":{\"shared-ai\":{\"openai\":{\"aaa\":{\"x\":1},\"api-key\":\"test-only\"}}}}" }
+    })
+  }
+  expect_failures = [var.core_runtime]
+}
+
+run "rejects_json_escaped_key" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, {
+      environment = { SPRING_APPLICATION_JSON = "{\"platform\":{\"shared-ai\":{\"op\\u0065nai\":{\"api-key\":\"test-only\"}}}}" }
+    })
+  }
+  expect_failures = [var.core_runtime]
+}
+
+run "rejects_malformed_spring_application_json" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, { environment = { SPRING_APPLICATION_JSON = "{" } })
+  }
+  expect_failures = [var.core_runtime]
+}
