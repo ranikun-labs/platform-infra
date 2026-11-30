@@ -17,8 +17,8 @@ variables {
     namespace_id       = "ns-0123456789abcdef0"
   }
   finance_discovery_service_arn = "arn:aws:servicediscovery:ap-northeast-2:111122223333:service/srv-0123456789abcdef"
-  gateway_security_group_id = "sg-0123456789abcdef0"
-  tags                      = { Owner = "finance", Environment = "dev" }
+  gateway_security_group_id     = "sg-0123456789abcdef0"
+  tags                          = { Owner = "finance", Environment = "dev" }
   finance_roles = {
     execution_role_arn = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-execution"
     task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
