@@ -75,6 +75,21 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - **DB 스키마:** Core는 Flyway 데이터소스를 가진다. 이전 revision으로 돌아가기 전에 적용된 마이그레이션이 그 revision과 호환되는지 확인한다. 호환되지 않으면 롤백 대신 forward fix를 택한다.
 - **사전 조건:** 롤백 전 Aurora 수동 스냅샷을 만들고 `available`을 확인한다(Serverless v2 auto-pause 중에는 PITR 창이 멈춰 있을 수 있다).
 
+### Finance
+
+- 신규 서비스이므로 롤백 대상이 없다. 첫 기동 전까지 desired 0을 유지하고, 공인 IP 경로(`preserve.assign_public_ip=true`, IGW 서브넷)가 확인된 입력으로만 기동한다.
+
+## DB 앱 역할·TLS·IAM 계약 상태
+
+근거 문서가 없는 항목은 구현하지 않고 gap으로 남긴다. 아래 값은 입력 계약이며, 라이브 Secret 값은 이 저장소에서 바꾸지 않는다.
+
+| 항목 | 이 저장소의 상태 | 남은 gap (별도 승인 필요) |
+| --- | --- | --- |
+| 서비스 DB 계정 | Finance는 `shared-db-admin` Secret 참조를 plan 단계에서 거부한다. Core·Carelog 라이브 런타임은 아직 admin Secret을 쓴다. | 서비스별 앱 DB role과 권한 부여는 DB에서 수동·승인 경로로 만든다. 그 뒤 `runtime.secrets`를 앱 role Secret으로 바꾼다. DB 내부 권한은 AWS API로 확인할 수 없다. |
+| 클라이언트 verify-full | Carelog `database_tls`(기본 off)가 URL에 `sslmode=verify-full`과 `sslrootcert=/run/rds-ca.pem`을 요구한다. | 이미지에 RDS CA 번들을 넣는 변경은 carelog-be Dockerfile 소관이다. Core·Finance는 계약 근거가 없어 적용하지 않았다. |
+| 서버 측 SSL 강제 (`rds.force_ssl`) | `shared`의 `enforce_ssl_parameter_group`(기본 off)일 때만 커스텀 클러스터 그룹을 만든다. | 활성화는 수동 스냅샷 후 별도 DB 변경 창에서 재부팅과 함께 한다. verify-full과 묶지 않는다. |
+| Finance IAM | execution·task boundary와 `aws:SourceAccount`/`SourceArn` 조건을 입력에서 필수로 강제한다. | boundary 정책은 이 루트가 만들지 않으므로 존재를 먼저 확인한다. |
+
 ## SQS와 절전 검증
 
 - Shared Audit Queue/DLQ는 승인된 AU-G3 계약과 역할을 지정했을 때만 생성하는 후보 구성이다. 실제 Consumer, Ledger, 생산자 Outbox와 AWS Dev 통합 검증이 있어야 작업 처리·복구가 확인된다. 제품별 Queue·Worker는 실제 업무를 정한 뒤 각 루트에서 관리한다.
