@@ -14,6 +14,7 @@ variables {
     namespace_id       = "ns-0123456789abcdef0"
   }
   gateway_security_group_id = "sg-0123456789abcdef0"
+  preserve                  = { assign_public_ip = true }
   runtime = {
     container_port         = 8080
     image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -87,14 +88,14 @@ run "dev_trusted_context_requires_secret_arn" {
   expect_failures = [var.dev_trusted_context]
 }
 
-# Live preservation for the Finance service. Unset inputs keep the previous shape; set inputs reach the plan.
-run "preserve_defaults_match_previous_behavior" {
+# The network input is required and true: IGW-only subnets with no NAT or endpoints need a public IP.
+run "preserve_requires_public_ip_on_igw_subnets" {
   command = plan
 
-  assert {
-    condition     = var.preserve.assign_public_ip == false && var.preserve.service_discovery_custom_health_check == true && var.preserve.assume_role_source_conditions == false
-    error_message = "Unset preservation inputs must keep main's behavior."
+  variables {
+    preserve = { assign_public_ip = false }
   }
+  expect_failures = [var.preserve]
 }
 
 run "live_preserve_inputs_plan" {
@@ -120,7 +121,7 @@ run "preserve_rejects_non_policy_boundary" {
   command = plan
 
   variables {
-    preserve = { execution_permissions_boundary_arn = "dev-boundary-execution" }
+    preserve = { assign_public_ip = true, execution_permissions_boundary_arn = "dev-boundary-execution" }
   }
   expect_failures = [var.preserve]
 }

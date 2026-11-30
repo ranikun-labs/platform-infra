@@ -78,18 +78,22 @@ variable "workload_public_subnet_ids" {
   }
 }
 
-# Live DEV preservation for the Finance service (same meaning as carelog's preserve). Defaults equal the module's
-# previous behavior; set only from live facts in dev-live-preserve.auto.tfvars.
+# Network and live-preservation inputs for the Finance service. Required (no default): an unset value must not silently
+# fall back to a private, IP-less task. DEV has no NAT and no VPC endpoints, so tasks in the IGW-backed subnets need a
+# public IP to reach ECR, Secrets Manager and CloudWatch Logs. Same policy as the live core and carelog services.
 variable "preserve" {
-  description = "Live-service preservation inputs. Defaults reproduce the previous behavior."
+  description = "Finance network and preservation inputs. assign_public_ip is required and must be true in DEV (IGW-only subnets, no NAT or endpoints)."
   type = object({
-    assign_public_ip                      = optional(bool, false)
+    assign_public_ip                      = bool
     execution_permissions_boundary_arn    = optional(string)
     task_permissions_boundary_arn         = optional(string)
     assume_role_source_conditions         = optional(bool, false)
     service_discovery_custom_health_check = optional(bool, true)
   })
-  default = {}
+  validation {
+    condition     = var.preserve.assign_public_ip == true
+    error_message = "preserve.assign_public_ip must be true in DEV: the Finance subnets have an IGW route and no NAT or VPC endpoints, so a task without a public IP cannot pull its image or reach Secrets Manager and Logs."
+  }
   validation {
     condition = alltrue([for a in [
       var.preserve.execution_permissions_boundary_arn, var.preserve.task_permissions_boundary_arn,
