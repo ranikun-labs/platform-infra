@@ -28,7 +28,7 @@ def shipped_filter() -> str:
 class GatewayQuickTunnelGuardTest(unittest.TestCase):
     def passes(self, fixture: str) -> bool:
         result = subprocess.run(
-            ["jq", "-e", shipped_filter(), str(FIXTURES / fixture)],
+            ["jq", "-e", "--arg", "app", "ranikun-platform-dev-gateway", shipped_filter(), str(FIXTURES / fixture)],
             capture_output=True,
             text=True,
         )

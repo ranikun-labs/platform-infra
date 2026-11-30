@@ -1,7 +1,8 @@
 # Runs every shared fixture case through the Terraform rules. Expected verdicts come from the same JSON file that the
 # Python/jq equivalence test reads, so a case cannot pass one side and fail the other.
 variables {
-  containers = { for c in jsondecode(file("../../scripts/tests/fixtures/quick-tunnel/cases.json")).cases : c.id => c.container }
+  app_container_name = "ranikun-platform-dev-gateway"
+  containers         = { for c in jsondecode(file("../../scripts/tests/fixtures/quick-tunnel/cases.json")).cases : c.id => c.container }
 }
 
 run "shared_fixture_verdicts_match_expectations" {

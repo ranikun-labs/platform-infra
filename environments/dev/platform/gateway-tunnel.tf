@@ -31,8 +31,9 @@ variable "gateway_additional_containers" {
 # Quick Tunnel rules (rollback safety): see modules/gateway-quick-tunnel-rules. The verdicts are checked by a
 # precondition (not a variable validation) so the same rule module serves the shared fixture test.
 module "gateway_quick_tunnel_rules" {
-  source     = "../../../modules/gateway-quick-tunnel-rules"
-  containers = { for i, c in var.gateway_additional_containers : tostring(i) => c }
+  source             = "../../../modules/gateway-quick-tunnel-rules"
+  app_container_name = "${var.name_prefix}-gateway"
+  containers         = { for i, c in var.gateway_additional_containers : tostring(i) => c }
 }
 
 resource "terraform_data" "gateway_quick_tunnel_policy" {

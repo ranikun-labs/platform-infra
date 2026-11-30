@@ -31,9 +31,12 @@ def load_cases():
     return json.loads(CASES.read_text(encoding="utf-8"))["cases"]
 
 
+APP = "ranikun-platform-dev-gateway"
+
+
 def jq_allows(definition) -> bool:
     result = subprocess.run(
-        ["jq", "-e", shipped_filter()],
+        ["jq", "-e", "--arg", "app", APP, shipped_filter()],
         input=json.dumps(definition),
         capture_output=True,
         text=True,

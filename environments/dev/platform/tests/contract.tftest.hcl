@@ -687,8 +687,9 @@ run "tunnel_extra_loglevel_option_is_allowed" {
   }
 }
 
-# Regression for the release false positive: a CORS JSON value containing "-url" must not count as a Quick Tunnel.
-run "app_style_cors_env_is_not_a_quick_tunnel" {
+# A non-app sidecar is checked by the allow-list, so a CORS value in a sidecar is rejected. The app's own CORS env is
+# covered by the shared fixture (allow_gateway_app_cors_env) and the release jq test.
+run "non_app_sidecar_with_cors_env_is_rejected" {
   command = plan
 
   variables {
@@ -701,11 +702,7 @@ run "app_style_cors_env_is_not_a_quick_tunnel" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-
-  assert {
-    condition     = length(jsondecode(module.gateway.baseline_container_definitions)) == 2
-    error_message = "A structurally allowed container must be accepted and kept beside the app."
-  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # Quick Tunnel flag in entryPoint with the = form (structural deny).

@@ -118,9 +118,9 @@
       }
     },
     {
-      "id": "allow_helper_cors_env_with_url_key",
-      "expect": "allow",
-      "note": "Non-cloudflared container: -url inside an env value is not a flag.",
+      "id": "deny_non_app_sidecar_cors_env",
+      "expect": "deny",
+      "note": "A sidecar that is not the app container must be a named Tunnel. A CORS value in a generic sidecar is not allowed.",
       "container": {
         "name": "helper",
         "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -441,6 +441,108 @@
           {
             "name": "TUNNEL_TOKEN",
             "value": "placeholder-not-a-secret"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_secret_on_named_tunnel",
+      "expect": "deny",
+      "note": "TUNNEL_URL injected as a secret is an environment variable too.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          },
+          {
+            "name": "TUNNEL_URL",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_secret_on_helper",
+      "expect": "deny",
+      "note": "Quick URL injected as a secret on a generic sidecar.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "secrets": [
+          {
+            "name": "TUNNEL_URL",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_renamed_quick_sidecar",
+      "expect": "deny",
+      "note": "Renaming the sidecar must not escape the allow-list (every non-app sidecar is checked).",
+      "container": {
+        "name": "edge",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_renamed_named_sidecar_wrong_shape",
+      "expect": "deny",
+      "note": "Non-app sidecar with a shell command is not the named-tunnel shape.",
+      "container": {
+        "name": "edge",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "sh",
+          "-c",
+          "cloudflared tunnel run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_token_secret_name_superstring",
+      "expect": "deny",
+      "note": "TUNNEL_TOKEN must match exactly; a superstring name is not the token.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "OLD_TUNNEL_TOKEN_X",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
           }
         ]
       }
