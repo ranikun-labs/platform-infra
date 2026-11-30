@@ -136,7 +136,7 @@ variable "finance_discovery_service_arn" {
   description = "Exact ARN of the administrator-owned Finance Cloud Map service in the shared namespace."
   type        = string
   validation {
-    condition     = can(regex("^arn:aws:servicediscovery:[a-z0-9-]+:[0-9]{12}:service/srv-[a-z0-9]+$", var.finance_discovery_service_arn))
-    error_message = "Supply the exact Finance Cloud Map service ARN."
+    condition     = can(regex("^arn:aws:servicediscovery:${var.region}:${var.aws_account_id}:service/srv-[a-z0-9]+$", var.finance_discovery_service_arn))
+    error_message = "Supply the exact Finance Cloud Map service ARN in the configured account and region."
   }
 }

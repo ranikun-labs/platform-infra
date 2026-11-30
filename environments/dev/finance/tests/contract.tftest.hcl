@@ -261,3 +261,19 @@ run "reject_other_discovery_service" {
   }
   expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
 }
+
+run "reject_discovery_wrong_account" {
+  command = plan
+  variables {
+    finance_discovery_service_arn = "arn:aws:servicediscovery:ap-northeast-2:999999999999:service/srv-0123456789abcdef"
+  }
+  expect_failures = [var.finance_discovery_service_arn]
+}
+
+run "reject_discovery_wrong_region" {
+  command = plan
+  variables {
+    finance_discovery_service_arn = "arn:aws:servicediscovery:us-east-1:111122223333:service/srv-0123456789abcdef"
+  }
+  expect_failures = [var.finance_discovery_service_arn]
+}
