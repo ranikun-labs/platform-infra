@@ -67,7 +67,7 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
   4. `--desired-count 1`로 올리고 `aws ecs wait services-stable`로 대기한다.
   5. 4단계가 실패하면(timeout, runningCount 미달, 헬스 실패): ECS 이벤트와 task `stoppedReason`을 확인하고 원인을 고친다. **재시도를 반복하지 않는다.** 원인을 확인하지 못했으면 `--desired-count 0`으로 되돌린다. 이 단계는 배포가 아니므로 circuit breaker가 감시하지 않아 자동 롤백도 없다. `:2`·`:3`·`:1`로 되돌리지 않는다.
   6. Gateway 컨테이너 헬스, Cloudflare Tunnel 연결, 외부 API readiness를 확인한다.
-- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 Quick Tunnel 토큰이 없는지 확인한다. IaC `gateway_baseline_has_no_quick_tunnel`은 mock provider 기반 회귀 테스트다. 실제 plan 차단은 `gateway-tunnel.tf`의 deny-list·allow-list validation이 맡는다.
+- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 Quick Tunnel 토큰이 없는지 확인한다. IaC `gateway_baseline_has_no_quick_tunnel`은 mock provider 기반 회귀 테스트다. 실제 plan 차단은 `gateway-tunnel.tf`의 precondition이 `modules/gateway-quick-tunnel-rules` 판정을 검사해 맡는다. 같은 규칙을 릴리스 워크플로 jq 가드와 `scripts/tests/fixtures/quick-tunnel/cases.json` 공통 픽스처로 양쪽에서 검증한다.
 - **정리:** 이전 revision(`:2`, `:3`)은 서비스 참조 여부와 관계없이 deregister하지 않는다. deregister는 이미 참조 중인 서비스의 자동 롤백 대상 지정을 막지 못하기 때문이다. 목록에서 제외하는 작업은 보존 기간이 지난 뒤 릴리스 책임자가 한다.
 
 ### Core
@@ -93,6 +93,25 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 | Finance IAM | execution·task boundary와 `aws:SourceAccount`/`SourceArn` 조건을 입력에서 필수로 강제한다. | boundary 정책은 이 루트가 만들지 않으므로 존재를 먼저 확인한다. |
 
 **`rds.force_ssl` 되돌림 절차와 한계 (W7):** 이 옵션은 일방통행이다. `enforce_ssl_parameter_group`을 `false`로 바꾸면 클러스터 속성은 null(변경 없음)이 되어 커스텀 그룹이 클러스터에 그대로 붙어 있고, 그룹 destroy는 "사용 중" 오류로 실패한다. 되돌리려면 먼저 클러스터의 `db_cluster_parameter_group_name`을 `default.aurora-postgresql16`으로 **명시한** 변경을 적용한 뒤 그룹을 삭제한다. `aws_rds_cluster`에는 `apply_immediately`가 없으므로 그룹 변경은 다음 maintenance window까지 미뤄질 수 있다. 활성화와 되돌림 모두 재부팅과 maintenance window를 포함한 변경 창에서 확인한다.
+
+## Finance 권한 경계와 apply 역할 (코드 후보, 미생성)
+
+`environments/dev/finance/permission-candidates.tf`는 기본 off다(`permission_candidates.enabled = false`는 아무것도 만들지 않는다). 아래 항목은 Owner 승인 전에 하지 않는다. 이 저장소에서 IAM 정책과 역할을 만들거나 apply하지 않았다.
+
+- **경계 정책 (2개 + apply용 1개):** `policy/dev-boundary/ranikun-finance-dev-api-execution`, `policy/dev-boundary/ranikun-finance-dev-api-task`, `policy/dev-boundary/ranikun-finance-dev-infra-apply`. 경로와 이름은 live core·carelog 역할의 `dev-boundary/<role-name>` 패턴을 따른다. 기존 정책 문서는 저장소에 없고 IaC 밖에서 만들어졌으므로, 생성 전에 read-only로 `iam get-policy`/`get-policy-version`을 조회해 패턴을 확인한다.
+- **apply 역할:** `ranikun-finance-dev-infra-apply`. 신뢰 조건은 GitHub OIDC aud와 **정확한** environment subject 하나다(와일드카드 금지). 권한 경계는 자기 자신의 역할과 경계를 바꾸지 못하며, `ranikun-finance-dev-api-*` 이름만 다룬다. 한계: `ecs:RegisterTaskDefinition`, Cloud Map 액션은 리소스 한정이 안 되어 `*`를 쓴다.
+
+**Owner가 apply 전에 확인할 항목**
+
+1. live 경계 정책 문서(read-only)와 후보 문서를 비교해 패턴과 권한 범위가 맞는지 확인한다.
+2. 실행 경로: 관리자 계정으로 한 번 bootstrap apply해 경계 정책과 apply 역할을 만든다. 이후 CI는 이 역할을 쓴다. CI 계획 역할로 IAM을 만들 수 없다.
+3. GitHub environment `dev-finance-infra-apply`가 존재하고, required reviewers 보호를 켰는지 확인한다. 신뢰 subject는 이 이름과 정확히 같아야 한다.
+4. OIDC provider ARN이 계정의 기존 provider와 같은지 확인한다.
+5. 생성 후 출력 `permission_candidate_boundary_arns`의 ARN을 보호 tfvars의 `preserve.execution_permissions_boundary_arn`·`task_permissions_boundary_arn`에 넣는다. 그 전에는 finance plan이 실패한다.
+6. 경계의 리소스 범위를 실제 값과 맞춘다. ECR 저장소 ARN은 `runtime.ecr_repository_arn`과 같아야 하고, secret 접두사 `ranikun/dev/finance/*`는 실제 앱 secret 이름과 같아야 한다. 실행 경계가 좁으면 기동이 실패하고, 넓으면 권한이 과하다.
+7. 태스크 경계는 `app_policy_json`이 경계 안에 있는지 확인한다. 밖에 있는 권한은 실효 권한이 되지 않는다.
+8. 상태 버킷 이름 `ranikun-dev-tfstate-<account>`과 접두사 `dev/finance/*`가 실제 backend와 같은지 확인한다.
+9. apply 역할 자신의 변경(경계·신뢰 조건)은 IaC로 불가능하다. 관리자만 바꿀 수 있다.
 
 ## SQS와 절전 검증
 
