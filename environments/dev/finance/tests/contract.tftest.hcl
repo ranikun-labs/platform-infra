@@ -29,6 +29,15 @@ variables {
   }
 }
 
+run "finance_name_matches_release_contract" {
+  command = plan
+
+  assert {
+    condition     = output.service_name == "ranikun-finance-dev-api" && var.runtime.initial_desired_count == 0
+    error_message = "Finance service name must match the release role contract and start at zero tasks."
+  }
+}
+
 run "gateway_only_service_ingress" {
   command = plan
 

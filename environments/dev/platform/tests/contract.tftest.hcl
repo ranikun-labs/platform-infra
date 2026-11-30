@@ -167,6 +167,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     }
   }
   assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_FINANCE_BE_URI"] == "http://ranikun-finance-dev-api.dev.internal:8080"
+    error_message = "Gateway Finance route must use the Finance service name and port."
+  }
+  assert {
     condition     = module.core.service_name != null && module.gateway.service_name != null
     error_message = "DEV dual-auth must plan both services with the same Core and Gateway topology."
   }

@@ -14,6 +14,8 @@ core_truststore = {
 
 dev_dual_auth = {
   enabled                            = true
+  finance_service_name               = "ranikun-finance-dev-api"
+  finance_container_port             = 8080
   jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:dev/platform/jwt-signing-REPLACE"
   finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:dev/platform/finance-context-REPLACE"
   carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:dev/carelog/enrollment-REPLACE"
