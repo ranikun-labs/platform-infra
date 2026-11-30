@@ -524,6 +524,135 @@ run "database_tls_on_accepts_verify_full_url" {
   }
 }
 
+# require mode with the CA path must still fail: the contract is verify-full, not the CA alone.
+run "database_tls_rejects_require_with_rootcert" {
+  command = plan
+
+  variables {
+    database_tls = { enabled = true }
+    runtime = {
+      container_port     = 8080
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/carelog@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/carelog"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        SPRING_DATASOURCE_URL        = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=require&sslrootcert=/run/rds-ca.pem"
+        REDIS_HOST                   = "carelog-valkey.example.internal"
+        REDIS_PORT                   = "6379"
+        CARELOG_CORS_ALLOWED_ORIGINS = "https://dev-carelog.example.internal"
+        JWT_ACCESS_TOKEN_VALIDITY    = "900000"
+        JWT_REFRESH_TOKEN_VALIDITY   = "1209600000"
+      }
+      secrets                = { SPRING_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  expect_failures = [terraform_data.database_tls_contract]
+}
+
+# A longer path that starts with the CA path must not satisfy the exact-parameter check.
+run "database_tls_rejects_rootcert_suffix" {
+  command = plan
+
+  variables {
+    database_tls = { enabled = true }
+    runtime = {
+      container_port     = 8080
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/carelog@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/carelog"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        SPRING_DATASOURCE_URL        = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/run/rds-ca.pem.bak"
+        REDIS_HOST                   = "carelog-valkey.example.internal"
+        REDIS_PORT                   = "6379"
+        CARELOG_CORS_ALLOWED_ORIGINS = "https://dev-carelog.example.internal"
+        JWT_ACCESS_TOKEN_VALIDITY    = "900000"
+        JWT_REFRESH_TOKEN_VALIDITY   = "1209600000"
+      }
+      secrets                = { SPRING_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  expect_failures = [terraform_data.database_tls_contract]
+}
+
+# The URL is verify-full but the Hikari datasource property says require: the effective mode is ambiguous.
+run "database_tls_rejects_hikari_require" {
+  command = plan
+
+  variables {
+    database_tls = { enabled = true }
+    runtime = {
+      container_port     = 8080
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/carelog@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/carelog"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        SPRING_DATASOURCE_URL                                   = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/run/rds-ca.pem"
+        SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLMODE = "require"
+        REDIS_HOST                                              = "carelog-valkey.example.internal"
+        REDIS_PORT                                              = "6379"
+        CARELOG_CORS_ALLOWED_ORIGINS                            = "https://dev-carelog.example.internal"
+        JWT_ACCESS_TOKEN_VALIDITY                               = "900000"
+        JWT_REFRESH_TOKEN_VALIDITY                              = "1209600000"
+      }
+      secrets                = { SPRING_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  expect_failures = [terraform_data.database_tls_contract]
+}
+
+# Hikari property agreeing with the URL keeps the contract satisfied.
+run "database_tls_accepts_hikari_verify_full" {
+  command = plan
+
+  variables {
+    database_tls = { enabled = true }
+    runtime = {
+      container_port     = 8080
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/carelog@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/carelog"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        SPRING_DATASOURCE_URL                                   = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/run/rds-ca.pem"
+        SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLMODE = "verify-full"
+        REDIS_HOST                                              = "carelog-valkey.example.internal"
+        REDIS_PORT                                              = "6379"
+        CARELOG_CORS_ALLOWED_ORIGINS                            = "https://dev-carelog.example.internal"
+        JWT_ACCESS_TOKEN_VALIDITY                               = "900000"
+        JWT_REFRESH_TOKEN_VALIDITY                              = "1209600000"
+      }
+      secrets                = { SPRING_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-user", "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/db-password"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  assert {
+    condition     = length(terraform_data.database_tls_contract) == 1
+    error_message = "verify-full must be checked when database_tls is on."
+  }
+}
+
 run "database_tls_on_rejects_require_mode_url" {
   command = plan
 

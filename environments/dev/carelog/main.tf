@@ -142,13 +142,19 @@ moved {
   to   = aws_vpc_security_group_ingress_rule.core_claims[0]
 }
 
-# Fails the plan when verify-full is requested but the datasource URL does not carry it (no-op when disabled).
+# Fails the plan when verify-full is requested but the datasource is not fully verified (no-op when disabled).
+# The JDBC URL must carry sslmode=verify-full and the exact CA path as whole query parameters. The Hikari property
+# (datasource properties) must not disagree: absent or verify-full. Otherwise the effective mode is ambiguous.
 resource "terraform_data" "database_tls_contract" {
   count = var.database_tls.enabled ? 1 : 0
   lifecycle {
     precondition {
-      condition     = can(regex("[?&]sslmode=verify-full(&|$)", lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""))) && strcontains(lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""), "sslrootcert=${var.database_tls.root_cert_path}")
-      error_message = "With database_tls enabled, runtime.environment SPRING_DATASOURCE_URL must include sslmode=verify-full and sslrootcert=${var.database_tls.root_cert_path}."
+      condition = (
+        can(regex("[?&]sslmode=verify-full(&|$)", lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""))) &&
+        can(regex("[?&]sslrootcert=${replace(var.database_tls.root_cert_path, ".", "\\.")}(&|$)", lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""))) &&
+        lookup(var.runtime.environment, "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLMODE", "verify-full") == "verify-full"
+      )
+      error_message = "With database_tls enabled, SPRING_DATASOURCE_URL must include sslmode=verify-full and sslrootcert=${var.database_tls.root_cert_path} as query parameters, and SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLMODE must be absent or verify-full."
     }
   }
 }
