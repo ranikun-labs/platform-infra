@@ -59,6 +59,11 @@ variable "runtime" {
     })
     log_retention_days = number
   })
+  # New Finance service: its DB credentials must come from the app role secret, never the shared DB admin secret.
+  validation {
+    condition     = !anytrue([for v in values(var.runtime.secrets) : strcontains(v, "/shared-db-admin")])
+    error_message = "runtime.secrets must not reference ranikun/dev/shared-db-admin. Use the Finance application DB role secret."
+  }
 }
 variable "tags" {
   type    = map(string)
@@ -93,6 +98,11 @@ variable "preserve" {
   validation {
     condition     = var.preserve.assign_public_ip == true
     error_message = "preserve.assign_public_ip must be true in DEV: the Finance subnets have an IGW route and no NAT or VPC endpoints, so a task without a public IP cannot pull its image or reach Secrets Manager and Logs."
+  }
+  # Same IAM contract as the live core and carelog roles: boundary attached, confused-deputy trust conditions on.
+  validation {
+    condition     = var.preserve.execution_permissions_boundary_arn != null && var.preserve.task_permissions_boundary_arn != null && var.preserve.assume_role_source_conditions == true
+    error_message = "Finance roles must attach the DEV permission boundaries and aws:SourceAccount/SourceArn trust conditions (assume_role_source_conditions = true), matching the live core and carelog roles. The boundary policies must already exist."
   }
   validation {
     condition = alltrue([for a in [
