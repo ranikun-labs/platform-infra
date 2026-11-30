@@ -17,8 +17,8 @@
 
 | 문서 | 글자 수 | 한도 | 여유 |
 |---|---|---|---|
-| apply 관리형 경계 | 4,333 | 6,144 | 1,811 |
-| apply 역할 inline 허용 목록 | 6,868 | 10,240 (역할 inline 합계) | 3,372 |
+| apply 관리형 경계 | 3,734 | 6,144 | 2,410 |
+| apply 역할 inline 허용 목록 | 6,269 | 10,240 (역할 inline 합계) | 3,971 |
 | 실행 경계 | 816 | 6,144 | 5,328 |
 | 태스크 경계 | 100 | 6,144 | 6,044 |
 
@@ -32,7 +32,7 @@
 ## 3. 병합 의존성
 
 - **PR #15 (base):** 이 PR은 #15의 head 브랜치 위에 쌓여 있다. #15의 base 브랜치가 main에 없다. 16개 커밋을 main에 반영하는 방식(squash, 순차 병합 등)은 Owner가 결정한다. 결정 전에는 이 PR을 병합하지 않는다.
-- **PR #7·#11 (release 루트):** release 루트 13개 파일에서 #7과 완전히 겹친다. #7이 선행되어야 하며, 이 PR의 release 루트 변경은 #7 이후에 다시 맞춘다.
+- **PR #7·#11 (release 루트):** #7과 #11이 release 루트 13개 파일에서 서로 완전히 겹친다(둘 다 main 기준 CLEAN이라 GitHub가 충돌을 표시하지 않는다). 라이브 release 역할 trust가 #7의 불변 subject 형식이므로 release 루트 apply는 #7 병합 후에만 한다. 이 PR은 release 루트에 lock 해시만 추가한다.
 - **PR #12·#13·#14:** 파일 겹침은 없다.
 
 ## 4. 입력 경로와 역할
@@ -51,8 +51,9 @@
 ## 6. 미확인
 
 - trust-init 이미지의 발행 근거.
-- DB 내부 항목 6개: role별 grant 범위, 스키마 소유권, 마이그레이션 실행 권한, 스냅샷 복구 검증, Serverless v2 auto-pause 후 복구 시간, 연결 수 한도.
-- 첫 CI plan에서 확인할 항목: 리소스 태그 전달, `s3:prefix` 조건.
+- DB 내부 접근이 필요한 항목 6개: 관리자 계정의 superuser 여부와 테이블 소유자(`pg_roles`, grants), 세션별 실제 TLS 상태(`pg_stat_ssl`), `rds.force_ssl` 실효값, Core의 실제 스키마 위치, Carelog·Core 마이그레이션 적용 이력과 실행 주체, 관리자 Secret과 RDS 관리 master Secret의 동일 여부(메타데이터로만 비교).
+- 첫 CI plan에서 확인할 항목: 리소스 태그 전달, `s3:prefix` 조건, platform·carelog IAM 역할이 교체 없이 `[0]` 주소로 이동만 되는지(합성 state로는 0 destroy 확인됨).
+- `ecs-service` 모듈 주의: 앞으로 platform·carelog에 `existing_*_role_arn`을 넘기면 기존 역할이 destroy된다. 넘기기 전에 `removed` 블록 등으로 state 처리를 먼저 설계한다.
 
 ## 7. enable 전 게이트 (순서 고정)
 
@@ -60,3 +61,30 @@
 2. Fable medium 최종 검수를 1회 받는다. 범위는 위 시뮬레이션 결과와 2번 잔여 항목이다.
 3. 최종 검수를 통과한 뒤에만 bootstrap 루트의 `enabled`를 true로 바꾸고 관리자가 apply한다.
 4. 이후 Finance 루트에 `finance_roles` 출력값과 boundary ARN을 보호 입력으로 옮긴다.
+
+## 8. 실적용 입력 함정 (키 이름만, 값은 비공개 보관소)
+
+- carelog `service_name_override`: 라이브 서비스명이어야 한다. 빠지면 서비스·Cloud Map·SG·IAM 등 10건 교체.
+- platform `name_prefix`: 라이브 이름 기준. 예제값은 전부 교체를 만든다.
+- platform `enable_alb=false`: 기본 true이고 라이브에는 ALB가 없다.
+- `service_discovery_custom_health_check=false`: 예제의 true는 라이브·state와 다르다.
+- carelog `core_claims` SG 규칙 입력: 빠지면 규칙이 삭제된다.
+- finance `preserve`(public IP true, boundary, source 조건), `finance_roles`, env·secret 매핑: 이 PR 이후 필수. 합성 값(예: 항상 통과하는 health check) 금지.
+- shared Aurora ingress 맵: 기존 키를 포함한 전체 맵이어야 한다. 일부만 넣으면 기존 규칙 삭제. `workflow_dispatch` + NAT 비활성으로만 실행.
+- 이미지 digest: Owner 지정값 사용, `latest` 금지. 재구성 입력의 Core 값은 라이브 digest라 교체가 필요하다.
+
+## 9. Gate B 적용 순서 (단계마다 Owner 승인)
+
+1. 병합 경로 결정(#15 base의 main 반영 방식) → #15 → #16.
+2. platform·carelog·finance plan·apply 경로 신설, 보호 tfvars 갱신.
+3. finance-bootstrap 게이트(7절) 통과 후 관리자 apply.
+4. digest 확정.
+5. Aurora 수동 스냅샷 생성·available 확인.
+6. Platform apply → Carelog apply (적용용 plan SHA-256 확인 후).
+7. Finance apply(`desired_count=0`).
+8. Shared Aurora ingress 별도 plan·apply(실제 Finance SG).
+9. 연결 검증: desired 0 유지 one-off task + 로그.
+10. DB Migration(스냅샷 선행) → Finance 기동.
+11. Gateway 전환: desired 0에서 Quick Tunnel 없는 새 revision 반영 → deployment 1개·새 TD·COMPLETED·desired 0 확인 → scale. 실패 시 재시도 없이 desired 0 복귀.
+
+롤백: gateway는 Quick Tunnel 없는 revision으로만, core는 core:3 또는 baseline으로만(core:2 금지). 상세는 `docs/dev-ecs-runbook.md`.
