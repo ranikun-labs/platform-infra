@@ -141,3 +141,14 @@ moved {
   from = aws_vpc_security_group_ingress_rule.core_claims
   to   = aws_vpc_security_group_ingress_rule.core_claims[0]
 }
+
+# Fails the plan when verify-full is requested but the datasource URL does not carry it (no-op when disabled).
+resource "terraform_data" "database_tls_contract" {
+  count = var.database_tls.enabled ? 1 : 0
+  lifecycle {
+    precondition {
+      condition     = can(regex("[?&]sslmode=verify-full(&|$)", lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""))) && strcontains(lookup(var.runtime.environment, "SPRING_DATASOURCE_URL", ""), "sslrootcert=${var.database_tls.root_cert_path}")
+      error_message = "With database_tls enabled, runtime.environment SPRING_DATASOURCE_URL must include sslmode=verify-full and sslrootcert=${var.database_tls.root_cert_path}."
+    }
+  }
+}

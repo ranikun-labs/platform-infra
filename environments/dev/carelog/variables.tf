@@ -147,6 +147,22 @@ variable "tags" {
   default = {}
 }
 
+# Client-side verify-full contract for the Carelog datasource (per service). Off by default: the live URL is not changed.
+# When on, runtime.environment SPRING_DATASOURCE_URL must carry sslmode=verify-full and sslrootcert=<root_cert_path>,
+# and the image must ship that CA bundle. The bundle is added in carelog-be (Dockerfile), not in this repo.
+variable "database_tls" {
+  description = "Opt-in verify-full contract for the datasource URL. Off keeps today's require-mode URL."
+  type = object({
+    enabled        = bool
+    root_cert_path = optional(string, "/run/rds-ca.pem")
+  })
+  default = { enabled = false }
+  validation {
+    condition     = can(regex("^/[A-Za-z0-9._/-]+$", var.database_tls.root_cert_path))
+    error_message = "database_tls.root_cert_path must be an absolute path made of safe characters."
+  }
+}
+
 variable "workload_public_ip" {
   type    = bool
   default = false
