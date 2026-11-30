@@ -665,6 +665,84 @@ run "cloudflared_non_run_command_is_rejected" {
   expect_failures = [var.gateway_additional_containers]
 }
 
+# Named Tunnel with a legitimate extra option (allow-list keeps the prefix and final run, not an exact match).
+run "tunnel_extra_loglevel_option_is_allowed" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "--loglevel", "info", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+
+  assert {
+    condition     = length(jsondecode(module.gateway.baseline_container_definitions)) == 2
+    error_message = "A structurally allowed container must be accepted and kept beside the app."
+  }
+}
+
+# Regression for the release false positive: a CORS JSON value containing "-url" must not count as a Quick Tunnel.
+run "app_style_cors_env_is_not_a_quick_tunnel" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name        = "helper"
+      image       = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      environment = [{ name = "SPRING_APPLICATION_JSON", value = "{\"spring\":{\"cloud\":{\"gateway\":{\"globalcors\":{\"add-to-simple-url-handler-mapping\":true}}}}}" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+
+  assert {
+    condition     = length(jsondecode(module.gateway.baseline_container_definitions)) == 2
+    error_message = "A structurally allowed container must be accepted and kept beside the app."
+  }
+}
+
+# Quick Tunnel flag in entryPoint with the = form (structural deny).
+run "quick_tunnel_url_in_entrypoint_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name       = "helper"
+      image      = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      entryPoint = ["cloudflared", "--url=http://localhost:8080"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [var.gateway_additional_containers]
+}
+
+# A --url flag inside the otherwise allowed named-tunnel shape (deny-list catches it).
+run "named_tunnel_with_url_flag_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [var.gateway_additional_containers]
+}
+
 run "sidecar_images_must_be_digest_pinned" {
   command = plan
 
