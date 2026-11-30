@@ -26,6 +26,12 @@ variable "gateway_additional_containers" {
     condition     = alltrue([for c in var.gateway_additional_containers : can(regex("@sha256:[0-9a-f]{64}$", try(c.image, "")))])
     error_message = "Every gateway_additional_containers image must be digest pinned (repo@sha256:<64 hex>)."
   }
+  # Quick Tunnel (cloudflared --url, trycloudflare.com) publishes a random public URL with no access control. Live
+  # gateway revisions :2 and :3 carry it, so a rollback to them would re-expose the Gateway. Reject it at plan time.
+  validation {
+    condition     = alltrue([for c in var.gateway_additional_containers : !can(regex("(?i)(cloudflared-quick|trycloudflare|--url)", jsonencode(c)))])
+    error_message = "Quick Tunnel containers (cloudflared-quick, --url, trycloudflare) are forbidden in the Gateway task. Use a named Tunnel with a token secret."
+  }
 }
 
 variable "gateway_additional_ecr_repository_arns" {

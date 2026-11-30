@@ -524,6 +524,54 @@ run "sidecar_paths_are_exclusive" {
   expect_failures = [var.gateway_cloudflared]
 }
 
+# Gateway rollback safety: no task definition the IaC can register may carry a Quick Tunnel. Live :2 and :3 do.
+run "gateway_baseline_has_no_quick_tunnel" {
+  command = plan
+
+  variables {
+    enable_alb             = false
+    workload_public_ip     = true
+    certificate_arn        = null
+    alb_ingress_cidrs      = []
+    gateway_readiness_path = null
+    gateway_cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      !strcontains(module.gateway.baseline_container_definitions, "cloudflared-quick"),
+      !strcontains(module.gateway.baseline_container_definitions, "trycloudflare"),
+      !strcontains(module.gateway.baseline_container_definitions, "--url"),
+    ])
+    error_message = "The Gateway baseline task definition must not contain a Quick Tunnel container or command."
+  }
+  assert {
+    condition     = [for c in jsondecode(module.gateway.baseline_container_definitions) : c.name] == ["test-dev-gateway", "cloudflared"]
+    error_message = "The Gateway baseline must be the app plus the named Tunnel connector only."
+  }
+}
+
+run "quick_tunnel_sidecar_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name      = "cloudflared-quick"
+      image     = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      essential = false
+      command   = ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [var.gateway_additional_containers]
+}
+
 run "sidecar_images_must_be_digest_pinned" {
   command = plan
 

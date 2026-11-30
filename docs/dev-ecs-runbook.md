@@ -49,6 +49,25 @@ aws ecs wait services-stable --region "$DEV_AWS_REGION" \
 
 Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 쓰는 경우 대상 그룹 상태를 확인하고, Tunnel인 경우 Gateway 컨테이너 헬스 및 Cloudflare Tunnel 연결 상태와 외부 API readiness를 확인한다. 이미 활동 중인 공용 서비스는 현재 용량을 유지한다. 외부에서 실제 로그인과 사용자 API가 성공해야 복귀 검증을 완료한다. 시간이 초과되면 ECS 이벤트·중단 이유·CloudWatch 로그·대상 상태를 확인해 승인된 기존 revision 복구 또는 수동 유지로 전환한다. 자동 종료 없이 테스트를 끝내고, 별도 승인된 드레이닝 절차에서만 0으로 내린다.
 
+## 롤백 금지 목록과 롤아웃 순서
+
+이 절은 DEV 라이브 상태를 기준으로 한다. 롤백은 이미지 태그만 되돌리는 작업이 아니다. 태스크 정의(설정·Secret 참조·IAM·Tunnel 컨테이너)가 함께 맞아야 한다.
+
+### Gateway
+
+- **금지:** `ranikun-platform-dev-gateway`의 revision `:2`, `:3`로 롤백하지 않는다. 두 revision에는 `cloudflared-quick`(Quick Tunnel, `--url`, 무인증 공개 URL)이 있어 롤백하면 Gateway가 공개 인터넷에 다시 노출된다.
+- **금지:** `:1`로 롤백하지 않는다. Quick Tunnel은 없지만 FE CORS용 `SPRING_APPLICATION_JSON`이 없다.
+- **롤백 목표:** Quick Tunnel이 없는 새 baseline revision이다. IaC가 `gateway_baseline_task_definition_arn`으로 출력하는 revision을 검토한 뒤 사용한다. 이 revision은 `named Tunnel(cloudflared, 토큰 Secret)` 또는 Tunnel 없음만 가진다. 현재 DEV에는 이 조건을 만족하는 활성 이력이 없으므로, 첫 롤아웃에서 이 revision을 먼저 COMPLETED로 만들어야 한다.
+- **Circuit breaker:** Gateway 서비스는 `deployment_circuit_breaker{enable=true, rollback=true}`다. 롤아웃이 실패하면 ECS는 **마지막 COMPLETED 배포의 revision으로 자동 롤백**한다. 그래서 자동 롤백 기준점을 먼저 quick-free revision으로 바꿔야 한다. rollback을 끄는 대안은 실패 배포 보호를 함께 잃으므로 채택하지 않는다.
+- **롤아웃 순서 (단일 운영자):**
+  1. 현재 상태 기록: `describe-services`로 `desiredCount`, `runningCount`, `taskDefinition`, `deployments`를 저장한다.
+  2. desired 0을 유지한 채 새 quick-free revision으로 갱신한다: `aws ecs update-service --cluster ... --service ... --task-definition <새 revision ARN> --desired-count 0`
+  3. `deployments[]`에서 해당 PRIMARY 배포가 `rolloutState=COMPLETED`인지 확인한다. COMPLETED가 되지 않으면 다음 단계로 가지 않는다.
+  4. 그다음 `--desired-count 1`로 올린다. `aws ecs wait services-stable`로 대기한다.
+  5. Gateway 컨테이너 헬스, Cloudflare Tunnel 연결, 외부 API readiness를 확인한다.
+- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 `cloudflared-quick`, `--url`, `trycloudflare`가 없는지 확인한다. IaC의 `tests/contract.tftest.hcl` `gateway_baseline_has_no_quick_tunnel`도 같은 조건을 plan 단계에서 검사한다.
+- **정리:** 이전 revision(`:2`, `:3`)은 서비스가 참조하지 않게 된 뒤에도 deregister하지 않는다. 참조 중인 서비스의 자동 롤백을 막지 못하므로, 보존 기간이 지난 뒤 릴리스 책임자가 목록에서 제외한다.
+
 ## SQS와 절전 검증
 
 - Shared Audit Queue/DLQ는 승인된 AU-G3 계약과 역할을 지정했을 때만 생성하는 후보 구성이다. 실제 Consumer, Ledger, 생산자 Outbox와 AWS Dev 통합 검증이 있어야 작업 처리·복구가 확인된다. 제품별 Queue·Worker는 실제 업무를 정한 뒤 각 루트에서 관리한다.
