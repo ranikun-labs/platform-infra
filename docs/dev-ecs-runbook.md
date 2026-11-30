@@ -59,7 +59,7 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - **금지:** `:1`로 롤백하지 않는다. Quick Tunnel은 없지만 FE CORS용 `SPRING_APPLICATION_JSON`이 없다.
 - **롤백 목표:** Quick Tunnel이 없는 새 baseline revision이다. IaC가 `gateway_baseline_task_definition_arn`으로 출력하는 revision을 검토한 뒤 사용한다. 이 revision은 `named Tunnel(cloudflared, 토큰 Secret)` 또는 Tunnel 없음만 가진다. 현재 DEV에는 이 조건을 만족하는 활성 이력이 없으므로, 첫 롤아웃에서 이 revision을 먼저 COMPLETED로 만들어야 한다.
 - **Circuit breaker:** Gateway 서비스는 `deployment_circuit_breaker{enable=true, rollback=true}`다. 롤아웃이 실패하면 ECS는 **마지막 COMPLETED 배포의 revision으로 자동 롤백**한다. 그래서 자동 롤백 기준점을 먼저 quick-free revision으로 바꿔야 한다. rollback을 끄는 대안은 실패 배포 보호를 함께 잃으므로 채택하지 않는다.
-- **전제 (릴리스 게이트):** baseline quick-free revision이 COMPLETED가 되기 전에는 gateway 릴리스 워크플로(`dev-ecs-release.yml`)를 실행하지 않는다. 워크플로는 `previous`(현재 revision)와 후보 정의에 Quick Tunnel 토큰(`cloudflared-quick`, `trycloudflare`, `-url`, `TUNNEL_URL`, `hello-world`)이 있으면 등록과 롤백을 모두 거부한다. 그래도 릴리스 전에 baseline 완료를 먼저 확인한다.
+- **전제 (릴리스 게이트):** baseline quick-free revision이 COMPLETED가 되기 전에는 gateway 릴리스 워크플로(`dev-ecs-release.yml`)를 실행하지 않는다. 워크플로는 `previous`(현재 revision)와 후보 정의를 컨테이너 단위 구조로 검사한다. `cloudflared-quick` 이름·이미지, command·entryPoint의 `--url`·`--hello-world`(=형식 포함), `TUNNEL_URL`·`TUNNEL_HELLO_WORLD` 환경변수, `trycloudflare` 값이 있으면 등록과 롤백을 모두 거부한다. 문자열 부분일치는 쓰지 않는다. CORS용 `SPRING_APPLICATION_JSON`에는 `-url` 문자열이 정상적으로 들어 있다. 그래도 릴리스 전에 baseline 완료를 먼저 확인한다.
 - **롤아웃 순서 (단일 운영자, 승인된 창):**
   1. 현재 상태 기록: `describe-services`로 `desiredCount`, `runningCount`, `taskDefinition`, `deployments`를 저장한다.
   2. desired 0을 유지한 채 새 quick-free revision으로 갱신한다: `aws ecs update-service --cluster ... --service ... --task-definition <새 revision ARN> --desired-count 0`. 현재 desired가 0이면 이 단계는 다운타임이 없다. 0이 아니면 의도된 다운타임이므로 승인 창에서만 한다.
