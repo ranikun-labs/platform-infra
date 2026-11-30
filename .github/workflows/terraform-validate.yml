@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, release/platform, release/carelog, release/finance]
+        root: [shared, platform, carelog, finance, finance-bootstrap, release/platform, release/carelog, release/finance]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -40,6 +40,12 @@ jobs:
       - name: Test release IAM policy boundaries
         if: matrix.root == 'release/platform'
         working-directory: modules/dev-release
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+      - name: Test shared Quick Tunnel rule module
+        if: matrix.root == 'platform'
+        working-directory: modules/gateway-quick-tunnel-rules
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
