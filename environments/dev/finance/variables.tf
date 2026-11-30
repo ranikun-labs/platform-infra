@@ -114,26 +114,3 @@ variable "preserve" {
     error_message = "Permissions boundaries must be IAM policy ARNs."
   }
 }
-
-# Candidate IaC (permission-candidates.tf). Off by default: nothing is created. Enabling requires Owner approval.
-variable "permission_candidates" {
-  description = "Finance permission boundaries and the infra apply role (candidate). enabled = false creates nothing."
-  type = object({
-    enabled                  = bool
-    github_oidc_provider_arn = optional(string)
-    apply_oidc_subject       = optional(string)
-  })
-  default = { enabled = false }
-  validation {
-    condition = !var.permission_candidates.enabled || (
-      can(regex("^arn:aws:iam::[0-9]{12}:oidc-provider/.+$", coalesce(var.permission_candidates.github_oidc_provider_arn, "")))
-    )
-    error_message = "permission_candidates.enabled requires github_oidc_provider_arn (an IAM OIDC provider ARN)."
-  }
-  validation {
-    condition = !var.permission_candidates.enabled || (
-      can(regex("^repo:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:environment:[a-z0-9-]+$", coalesce(var.permission_candidates.apply_oidc_subject, "")))
-    )
-    error_message = "apply_oidc_subject must be one exact environment subject, repo:<owner>/<repo>:environment:<name>. No wildcards."
-  }
-}
