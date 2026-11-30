@@ -57,4 +57,8 @@ run "force_ssl_group_when_enabled" {
     condition     = aws_rds_cluster_parameter_group.force_ssl[0].family == "aurora-postgresql16" && [for p in aws_rds_cluster_parameter_group.force_ssl[0].parameter : p.name == "rds.force_ssl" && p.value == "1" && p.apply_method == "pending-reboot"][0]
     error_message = "The opt-in group must be the Aurora PostgreSQL 16 family with rds.force_ssl=1 applied at reboot."
   }
+  assert {
+    condition     = aws_rds_cluster.database.db_cluster_parameter_group_name == aws_rds_cluster_parameter_group.force_ssl[0].name
+    error_message = "When enabled, the cluster must attach the opt-in group (not the default group)."
+  }
 }
