@@ -47,7 +47,7 @@ aws ecs wait services-stable --region "$DEV_AWS_REGION" \
   --cluster "$DEV_CLUSTER_ARN" --services "$DEV_SERVICE_NAME"
 ```
 
-Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 쓰는 경우 대상 그룹 상태를 확인하고, Tunnel인 경우 Gateway 컨테이너 헬스 및 Cloudflare Tunnel 연결 상태와 외부 API readiness를 확인한다. 이미 활동 중인 공용 서비스는 현재 용량을 유지한다. 외부에서 실제 로그인과 사용자 API가 성공해야 복귀 검증을 완료한다. 시간이 초과되면 ECS 이벤트·중단 이유·CloudWatch 로그·대상 상태를 확인해 승인된 기존 revision 복구 또는 수동 유지로 전환한다. 자동 종료 없이 테스트를 끝내고, 별도 승인된 드레이닝 절차에서만 0으로 내린다.
+Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 쓰는 경우 대상 그룹 상태를 확인하고, Tunnel인 경우 Gateway 컨테이너 헬스 및 Cloudflare Tunnel 연결 상태와 외부 API readiness를 확인한다. 이 절은 desired 0인 서비스의 기동만 다룬다. 활동 중인 서비스의 desired를 0으로 내리는 것은 의도된 다운타임이므로 별도 승인된 창에서만 한다. 외부에서 실제 로그인과 사용자 API가 성공해야 복귀 검증을 완료한다. 시간이 초과되면 ECS 이벤트·중단 이유·CloudWatch 로그·대상 상태를 확인해 승인된 기존 revision 복구 또는 수동 유지로 전환한다. 자동 종료 없이 테스트를 끝내고, 별도 승인된 드레이닝 절차에서만 0으로 내린다.
 
 ## 롤백 금지 목록과 롤아웃 순서
 
@@ -59,14 +59,16 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - **금지:** `:1`로 롤백하지 않는다. Quick Tunnel은 없지만 FE CORS용 `SPRING_APPLICATION_JSON`이 없다.
 - **롤백 목표:** Quick Tunnel이 없는 새 baseline revision이다. IaC가 `gateway_baseline_task_definition_arn`으로 출력하는 revision을 검토한 뒤 사용한다. 이 revision은 `named Tunnel(cloudflared, 토큰 Secret)` 또는 Tunnel 없음만 가진다. 현재 DEV에는 이 조건을 만족하는 활성 이력이 없으므로, 첫 롤아웃에서 이 revision을 먼저 COMPLETED로 만들어야 한다.
 - **Circuit breaker:** Gateway 서비스는 `deployment_circuit_breaker{enable=true, rollback=true}`다. 롤아웃이 실패하면 ECS는 **마지막 COMPLETED 배포의 revision으로 자동 롤백**한다. 그래서 자동 롤백 기준점을 먼저 quick-free revision으로 바꿔야 한다. rollback을 끄는 대안은 실패 배포 보호를 함께 잃으므로 채택하지 않는다.
-- **롤아웃 순서 (단일 운영자):**
+- **전제 (릴리스 게이트):** baseline quick-free revision이 COMPLETED가 되기 전에는 gateway 릴리스 워크플로(`dev-ecs-release.yml`)를 실행하지 않는다. 워크플로는 `previous`(현재 revision)와 후보 정의에 Quick Tunnel 토큰(`cloudflared-quick`, `trycloudflare`, `-url`, `TUNNEL_URL`, `hello-world`)이 있으면 등록과 롤백을 모두 거부한다. 그래도 릴리스 전에 baseline 완료를 먼저 확인한다.
+- **롤아웃 순서 (단일 운영자, 승인된 창):**
   1. 현재 상태 기록: `describe-services`로 `desiredCount`, `runningCount`, `taskDefinition`, `deployments`를 저장한다.
-  2. desired 0을 유지한 채 새 quick-free revision으로 갱신한다: `aws ecs update-service --cluster ... --service ... --task-definition <새 revision ARN> --desired-count 0`
-  3. `deployments[]`에서 해당 PRIMARY 배포가 `rolloutState=COMPLETED`인지 확인한다. COMPLETED가 되지 않으면 다음 단계로 가지 않는다.
-  4. 그다음 `--desired-count 1`로 올린다. `aws ecs wait services-stable`로 대기한다.
-  5. Gateway 컨테이너 헬스, Cloudflare Tunnel 연결, 외부 API readiness를 확인한다.
-- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 `cloudflared-quick`, `--url`, `trycloudflare`가 없는지 확인한다. IaC의 `tests/contract.tftest.hcl` `gateway_baseline_has_no_quick_tunnel`도 같은 조건을 plan 단계에서 검사한다.
-- **정리:** 이전 revision(`:2`, `:3`)은 서비스가 참조하지 않게 된 뒤에도 deregister하지 않는다. 참조 중인 서비스의 자동 롤백을 막지 못하므로, 보존 기간이 지난 뒤 릴리스 책임자가 목록에서 제외한다.
+  2. desired 0을 유지한 채 새 quick-free revision으로 갱신한다: `aws ecs update-service --cluster ... --service ... --task-definition <새 revision ARN> --desired-count 0`. 현재 desired가 0이면 이 단계는 다운타임이 없다. 0이 아니면 의도된 다운타임이므로 승인 창에서만 한다.
+  3. 확인 조건을 **모두** 만족해야 다음 단계로 간다: `deployments | length == 1`, `deployments[0].taskDefinition == <새 revision ARN>`, `deployments[0].rolloutState == "COMPLETED"`, `desiredCount == 0`. 하나라도 다르면 중단한다. `:3` 배포가 남아 있으면 circuit breaker의 자동 롤백 기준점이 아직 quick 포함 revision이다.
+  4. `--desired-count 1`로 올리고 `aws ecs wait services-stable`로 대기한다.
+  5. 4단계가 실패하면(timeout, runningCount 미달, 헬스 실패): ECS 이벤트와 task `stoppedReason`을 확인하고 원인을 고친다. **재시도를 반복하지 않는다.** 원인을 확인하지 못했으면 `--desired-count 0`으로 되돌린다. 이 단계는 배포가 아니므로 circuit breaker가 감시하지 않아 자동 롤백도 없다. `:2`·`:3`·`:1`로 되돌리지 않는다.
+  6. Gateway 컨테이너 헬스, Cloudflare Tunnel 연결, 외부 API readiness를 확인한다.
+- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 Quick Tunnel 토큰이 없는지 확인한다. IaC `gateway_baseline_has_no_quick_tunnel`은 mock provider 기반 회귀 테스트다. 실제 plan 차단은 `gateway-tunnel.tf`의 deny-list·allow-list validation이 맡는다.
+- **정리:** 이전 revision(`:2`, `:3`)은 서비스 참조 여부와 관계없이 deregister하지 않는다. deregister는 이미 참조 중인 서비스의 자동 롤백 대상 지정을 막지 못하기 때문이다. 목록에서 제외하는 작업은 보존 기간이 지난 뒤 릴리스 책임자가 한다.
 
 ### Core
 
@@ -89,6 +91,8 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 | 클라이언트 verify-full | Carelog `database_tls`(기본 off)가 URL에 `sslmode=verify-full`과 `sslrootcert=/run/rds-ca.pem`을 요구한다. | 이미지에 RDS CA 번들을 넣는 변경은 carelog-be Dockerfile 소관이다. Core·Finance는 계약 근거가 없어 적용하지 않았다. |
 | 서버 측 SSL 강제 (`rds.force_ssl`) | `shared`의 `enforce_ssl_parameter_group`(기본 off)일 때만 커스텀 클러스터 그룹을 만든다. | 활성화는 수동 스냅샷 후 별도 DB 변경 창에서 재부팅과 함께 한다. verify-full과 묶지 않는다. |
 | Finance IAM | execution·task boundary와 `aws:SourceAccount`/`SourceArn` 조건을 입력에서 필수로 강제한다. | boundary 정책은 이 루트가 만들지 않으므로 존재를 먼저 확인한다. |
+
+**`rds.force_ssl` 되돌림 절차와 한계 (W7):** 이 옵션은 일방통행이다. `enforce_ssl_parameter_group`을 `false`로 바꾸면 클러스터 속성은 null(변경 없음)이 되어 커스텀 그룹이 클러스터에 그대로 붙어 있고, 그룹 destroy는 "사용 중" 오류로 실패한다. 되돌리려면 먼저 클러스터의 `db_cluster_parameter_group_name`을 `default.aurora-postgresql16`으로 **명시한** 변경을 적용한 뒤 그룹을 삭제한다. `aws_rds_cluster`에는 `apply_immediately`가 없으므로 그룹 변경은 다음 maintenance window까지 미뤄질 수 있다. 활성화와 되돌림 모두 재부팅과 maintenance window를 포함한 변경 창에서 확인한다.
 
 ## SQS와 절전 검증
 
