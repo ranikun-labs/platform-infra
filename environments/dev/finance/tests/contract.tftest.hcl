@@ -1,4 +1,7 @@
 mock_provider "aws" {
+  mock_data "aws_service_discovery_service" {
+    defaults = { arn = "arn:aws:servicediscovery:ap-northeast-2:111122223333:service/srv-0123456789abcdef" }
+  }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
@@ -13,6 +16,7 @@ variables {
     cluster_arn        = "arn:aws:ecs:ap-northeast-2:111122223333:cluster/test-dev"
     namespace_id       = "ns-0123456789abcdef0"
   }
+  finance_discovery_service_arn = "arn:aws:servicediscovery:ap-northeast-2:111122223333:service/srv-0123456789abcdef"
   gateway_security_group_id = "sg-0123456789abcdef0"
   tags                      = { Owner = "finance", Environment = "dev" }
   finance_roles = {
@@ -44,7 +48,7 @@ run "finance_name_matches_release_contract" {
   command = plan
 
   assert {
-    condition     = output.service_name == "ranikun-finance-dev-api" && var.runtime.initial_desired_count == 0
+    condition     = output.service_name == "ranikun-finance-dev-api" && output.discovery_service_arn == var.finance_discovery_service_arn && var.runtime.initial_desired_count == 0
     error_message = "Finance service name must match the release role contract and start at zero tasks."
   }
 }
@@ -246,6 +250,14 @@ run "finance_roles_must_use_service_role_names" {
       execution_role_arn = "arn:aws:iam::111122223333:role/some-other-execution"
       task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
     }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}
+
+run "reject_other_discovery_service" {
+  command = plan
+  variables {
+    finance_discovery_service_arn = "arn:aws:servicediscovery:ap-northeast-2:111122223333:service/srv-aaaaaaaaaaaaaaaa"
   }
   expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
 }

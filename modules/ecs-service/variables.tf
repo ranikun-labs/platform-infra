@@ -162,3 +162,9 @@ variable "existing_task_role_arn" {
     error_message = "existing_task_role_arn must be an IAM role ARN without a path."
   }
 }
+
+variable "existing_discovery_service_arn" {
+  description = "Existing Cloud Map service ARN; caller owns its lifecycle. Null creates a service in this module."
+  type        = string
+  default     = null
+}

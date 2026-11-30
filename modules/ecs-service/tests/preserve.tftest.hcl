@@ -47,7 +47,7 @@ run "defaults_match_previous_behavior" {
     error_message = "Without preservation inputs the roles must carry no permissions boundary."
   }
   assert {
-    condition     = length(aws_service_discovery_service.service.health_check_custom_config) == 1
+    condition     = length(aws_service_discovery_service.service[0].health_check_custom_config) == 1
     error_message = "Main always declares the Cloud Map custom health check; the default must keep it."
   }
   assert {
@@ -80,7 +80,7 @@ run "live_preserve_inputs_reach_resources" {
     error_message = "Trust policy must carry both source conditions when enabled."
   }
   assert {
-    condition     = length(aws_service_discovery_service.service.health_check_custom_config) == 0
+    condition     = length(aws_service_discovery_service.service[0].health_check_custom_config) == 0
     error_message = "The custom health check block must be omitted when the input is false."
   }
   assert {

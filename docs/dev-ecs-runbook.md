@@ -226,3 +226,9 @@ aws accessanalyzer validate-policy \
 - 초기 AWS plan/apply, 실행 시뮬레이션 밖의 격리 테스트, 실제 OAuth/API, SQS 처리, 절전 복구와 비용 실측은 DEV 실행 승인과 인벤토리 확인 이후 증거를 남긴다.
 
 [플랫폼 소유권 계약](ownership-and-isolation.md) · [Confluence AWS 실험 허브](https://ranikunlabs.atlassian.net/wiki/spaces/RLAB/pages/26935297) · [ADR-0023 SQS](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0023-sqs-messaging-and-environment-isolation.md)
+
+## Finance Cloud Map ownership candidate
+
+The separately approved Finance bootstrap root owns the Finance Cloud Map service in the existing shared namespace. Bootstrap must create or explicitly import and review this service under administrator ownership before the Finance root is planned; it must not create a second service of the same name. Copy its `finance_discovery_service_arn` output into the protected Finance input of the same name. The Finance root looks up the canonical service name in the supplied namespace and rejects an ARN mismatch; ECS registers tasks with that ARN. Finance's apply role has no Cloud Map write grants. Confirm the ECS service-linked role and registration against the approved runtime separately.
+
+The ECS module retains a default-managed Cloud Map service for other callers, and uses a state `moved` address for that default. Supplying an existing ARN to a module that already owns a discovery service makes the managed resource count zero and can plan destruction: do not pass this input for an existing service until a separately reviewed ownership and state migration is complete. Review all affected root plans and verify no discovery service is destroyed or replaced. Bootstrap uses `prevent_destroy`; relinquishing or migrating its ownership requires separate review.

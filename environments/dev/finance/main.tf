@@ -22,10 +22,16 @@ module "naming" {
   source = "../../../modules/finance-naming"
 }
 
+data "aws_service_discovery_service" "finance" {
+  name         = module.naming.service_name
+  namespace_id = var.shared.namespace_id
+}
+
 module "service" {
   source                                = "../../../modules/ecs-service"
   region                                = var.region
   name                                  = module.naming.service_name
+  existing_discovery_service_arn        = var.finance_discovery_service_arn
   existing_execution_role_arn           = var.finance_roles.execution_role_arn
   existing_task_role_arn                = var.finance_roles.task_role_arn
   cluster_arn                           = var.shared.cluster_arn
@@ -55,6 +61,10 @@ module "service" {
 }
 resource "aws_vpc_security_group_ingress_rule" "gateway" {
   lifecycle {
+    precondition {
+      condition     = data.aws_service_discovery_service.finance.arn == var.finance_discovery_service_arn
+      error_message = "Finance Cloud Map ARN must match the service name in the shared namespace."
+    }
     # Owner must match the naming module: the infra apply role scopes security groups by this tag.
     precondition {
       condition     = try(var.tags["Owner"], "") == module.naming.owner_tag

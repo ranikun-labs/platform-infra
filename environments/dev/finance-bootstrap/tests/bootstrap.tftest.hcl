@@ -27,7 +27,7 @@ run "disabled_creates_nothing" {
   command = plan
 
   assert {
-    condition     = length(aws_iam_role.apply) == 0 && length(aws_iam_policy.boundary_apply) == 0 && length(aws_iam_policy.boundary_execution) == 0 && output.boundary_arns == null
+    condition     = length(aws_service_discovery_service.finance) == 0 && length(aws_iam_role.apply) == 0 && length(aws_iam_policy.boundary_apply) == 0 && length(aws_iam_policy.boundary_execution) == 0 && output.boundary_arns == null
     error_message = "With enabled = false (default) the bootstrap root must plan nothing."
   }
 }
@@ -48,6 +48,16 @@ run "enabled_contract" {
       !anytrue([for v in c.values : strcontains(v, "*")]) && (c.variable != "token.actions.githubusercontent.com:sub" || [for v in c.values : v] == ["repo:example-owner@1000001/example-repo@2000002:environment:dev-finance-infra-apply"])
     ])
     error_message = "The apply role must trust exactly the immutable environment subject (no wildcard)."
+  }
+  assert {
+    condition     = aws_service_discovery_service.finance[0].name == "ranikun-finance-dev-api" && aws_service_discovery_service.finance[0].dns_config[0].namespace_id == var.shared.namespace_id
+    error_message = "The administrator must own the named service in the shared namespace."
+  }
+  assert {
+    condition = !anytrue([for st in data.aws_iam_policy_document.apply_grants.statement :
+      anytrue([for action in st.actions : contains(["servicediscovery:CreateService", "servicediscovery:UpdateService", "servicediscovery:DeleteService", "servicediscovery:TagResource", "servicediscovery:UntagResource"], action)])
+    ])
+    error_message = "Finance apply must not have Cloud Map write actions."
   }
   # Role lifecycle is bootstrap-only: no Allow grants CreateRole, DeleteRole, UpdateAssumeRolePolicy or boundary changes.
   assert {

@@ -1,7 +1,7 @@
 output "service_name" { value = aws_ecs_service.service.name }
 output "service_arn" { value = aws_ecs_service.service.id }
 output "security_group_id" { value = aws_security_group.service.id }
-output "discovery_service_arn" { value = aws_service_discovery_service.service.arn }
+output "discovery_service_arn" { value = local.discovery_service_arn }
 output "task_role_arn" { value = local.task_role_arn }
 output "execution_role_arn" { value = local.execution_role_arn }
 output "log_group_name" { value = aws_cloudwatch_log_group.service.name }

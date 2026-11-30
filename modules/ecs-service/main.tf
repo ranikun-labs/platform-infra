@@ -1,4 +1,8 @@
 locals {
+  discovery_service_arn = var.existing_discovery_service_arn != null ? var.existing_discovery_service_arn : aws_service_discovery_service.service[0].arn
+}
+
+locals {
   execution_secret_arns = var.cloudflared == null ? var.execution_secret_arns : setunion(
     var.execution_secret_arns, toset([var.cloudflared.token_secret_arn])
   )
@@ -121,8 +125,14 @@ resource "aws_security_group" "service" {
   }
   tags = var.tags
 }
+moved {
+  from = aws_service_discovery_service.service
+  to   = aws_service_discovery_service.service[0]
+}
+
 resource "aws_service_discovery_service" "service" {
-  name = var.name
+  count = var.existing_discovery_service_arn == null ? 1 : 0
+  name  = var.name
   dns_config {
     namespace_id = var.namespace_id
     dns_records {
@@ -203,7 +213,7 @@ resource "aws_ecs_service" "service" {
     security_groups  = [aws_security_group.service.id]
     assign_public_ip = var.assign_public_ip
   }
-  service_registries { registry_arn = aws_service_discovery_service.service.arn }
+  service_registries { registry_arn = local.discovery_service_arn }
   dynamic "load_balancer" {
     for_each = var.target_group_arn == null ? [] : [var.target_group_arn]
     content {

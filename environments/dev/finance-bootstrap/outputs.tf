@@ -17,3 +17,8 @@ output "finance_roles" {
     task_role_arn      = aws_iam_role.finance_task[0].arn
   } : null
 }
+
+output "finance_discovery_service_arn" {
+  description = "Administrator-owned Finance Cloud Map service ARN for the Finance root."
+  value       = var.enabled ? aws_service_discovery_service.finance[0].arn : null
+}

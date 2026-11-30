@@ -125,27 +125,6 @@ data "aws_iam_policy_document" "apply_grants" {
     actions   = ["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition", "ecs:TagResource"]
     resources = [local.td_arn]
   }
-  # Cloud Map: create in this namespace (Owner request tag); update/delete only services carrying the Owner tag.
-  statement {
-    sid       = "CloudMapCreateInNamespaceWithOwnerTag"
-    actions   = ["servicediscovery:CreateService"]
-    resources = [local.ns_arn]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:RequestTag/Owner"
-      values   = [local.owner]
-    }
-  }
-  statement {
-    sid       = "CloudMapOwnedServicesOnly"
-    actions   = ["servicediscovery:UpdateService", "servicediscovery:DeleteService", "servicediscovery:TagResource", "servicediscovery:UntagResource"]
-    resources = ["arn:aws:servicediscovery:${var.region}:${local.acct}:service/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:ResourceTag/Owner"
-      values   = [local.owner]
-    }
-  }
   statement {
     sid       = "LogGroupOfService"
     actions   = ["logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy", "logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource"]
@@ -287,11 +266,6 @@ data "aws_iam_policy_document" "apply_boundary_coarse" {
     resources = [local.service_arn, local.td_arn, local.cluster_arn]
   }
   statement {
-    sid       = "CloudMapOfThisService"
-    actions   = ["servicediscovery:*"]
-    resources = [local.ns_arn, "arn:aws:servicediscovery:${var.region}:${local.acct}:service/*"]
-  }
-  statement {
     sid       = "Ec2SecurityGroupsAndTags"
     actions   = ["ec2:*SecurityGroup*", "ec2:*Tags"]
     resources = ["*"]
@@ -424,4 +398,21 @@ resource "aws_iam_role_policy" "apply" {
   name   = "finance-infra-apply"
   role   = aws_iam_role.apply[0].id
   policy = data.aws_iam_policy_document.apply.json
+}
+
+# Admin-owned Cloud Map service; Finance's apply role has no discovery write permissions.
+resource "aws_service_discovery_service" "finance" {
+  count = var.enabled ? 1 : 0
+  name  = local.svc
+  dns_config {
+    namespace_id = var.shared.namespace_id
+    dns_records {
+      ttl  = 10
+      type = "A"
+    }
+    routing_policy = "MULTIVALUE"
+  }
+  health_check_custom_config {}
+  tags = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
+  lifecycle { prevent_destroy = true }
 }
