@@ -66,8 +66,9 @@ run "enabled_adds_one_secret_and_one_statement" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
     }
   }
 
@@ -94,9 +95,10 @@ run "json_key_selector_keeps_iam_resource_exact" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
-      json_key   = "api_key"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      json_key                     = "api_key"
     }
   }
 
@@ -115,9 +117,10 @@ run "cmk_adds_scoped_decrypt_statement" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled     = true
-      secret_arn  = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
-      kms_key_arn = "arn:aws:kms:ap-northeast-2:111122223333:key/11111111-2222-3333-4444-555555555555"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      kms_key_arn                  = "arn:aws:kms:ap-northeast-2:111122223333:key/11111111-2222-3333-4444-555555555555"
     }
   }
 
@@ -137,7 +140,7 @@ run "cmk_adds_scoped_decrypt_statement" {
 run "rejects_enabled_without_secret" {
   command = plan
   variables {
-    core_openai_secret = { enabled = true }
+    core_openai_secret = { enabled = true, boundary_permission_verified = true }
   }
   expect_failures = [var.core_openai_secret]
 }
@@ -146,8 +149,9 @@ run "rejects_shared_or_admin_secret_name" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -157,8 +161,9 @@ run "rejects_other_service_secret_name" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-ai/openai-AbCdEf"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-ai/openai-AbCdEf"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -168,8 +173,9 @@ run "rejects_wrong_account" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:ranikun/dev/core/openai-AbCdEf"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:ranikun/dev/core/openai-AbCdEf"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -179,8 +185,9 @@ run "rejects_wrong_region" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -190,8 +197,9 @@ run "rejects_version_suffix_or_wildcard_arn" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-??????"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-??????"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -201,8 +209,9 @@ run "rejects_missing_random_suffix" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -212,9 +221,10 @@ run "rejects_bad_json_key" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled    = true
-      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
-      json_key   = "api key:bad"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      json_key                     = "api key:bad"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -224,9 +234,10 @@ run "rejects_kms_alias_arn" {
   command = plan
   variables {
     core_openai_secret = {
-      enabled     = true
-      secret_arn  = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
-      kms_key_arn = "arn:aws:kms:ap-northeast-2:111122223333:alias/aws/secretsmanager"
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+      kms_key_arn                  = "arn:aws:kms:ap-northeast-2:111122223333:alias/aws/secretsmanager"
     }
   }
   expect_failures = [var.core_openai_secret]
@@ -279,9 +290,73 @@ run "rejects_duplicate_openai_key_in_core_secrets" {
       secrets = { OPENAI_API_KEY = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf" }
     })
     core_openai_secret = {
+      enabled                      = true
+      boundary_permission_verified = true
+      secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
+    }
+  }
+  expect_failures = [var.core_openai_secret, var.core_runtime]
+}
+
+# Regression cases are review candidates; hosted CI must run them at the exact head.
+run "rejects_enabled_without_boundary_attestation" {
+  command = plan
+  variables {
+    core_openai_secret = {
       enabled    = true
       secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
     }
   }
   expect_failures = [var.core_openai_secret]
+}
+run "rejects_core_relaxed_property_alias" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, { environment = { PLATFORM_SHARED_AI_OPENAI_API_KEY = "test-only" } })
+  }
+  expect_failures = [var.core_runtime]
+}
+run "rejects_disabled_core_secret_bypass" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, { secrets = { ALIAS = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf" } })
+  }
+  expect_failures = [var.core_runtime]
+}
+run "rejects_gateway_dedicated_secret_alias" {
+  command = plan
+  variables {
+    gateway_runtime = merge(var.gateway_runtime, { secrets = { ALIAS = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf" } })
+  }
+  expect_failures = [var.gateway_runtime]
+}
+run "rejects_spring_application_json_key" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, { environment = { SPRING_APPLICATION_JSON = "{\"platform\":{\"shared-ai\":{\"openai\":{\"api-key\":\"test-only\"}}}}" } })
+  }
+  expect_failures = [var.core_runtime]
+}
+run "rejects_gateway_sidecar_key_alias" {
+  command = plan
+  variables {
+    gateway_additional_containers = [{ name = "sidecar", image = "test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", environment = [{ name = "PLATFORM_SHARED_AI_OPENAI_API_KEY", value = "test-only" }] }]
+  }
+  expect_failures = [var.gateway_additional_containers]
+}
+
+run "rejects_gateway_sidecar_dedicated_secret_alias" {
+  command = plan
+  variables {
+    gateway_additional_containers = [{ name = "sidecar", image = "test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", secrets = [{ name = "OTHER", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf" }] }]
+  }
+  expect_failures = [var.gateway_additional_containers]
+}
+
+run "rejects_jvm_openai_override" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, { environment = { JAVA_TOOL_OPTIONS = "-Dplatform.shared-ai.openai.api-key=test-only" } })
+  }
+  expect_failures = [var.core_runtime]
 }

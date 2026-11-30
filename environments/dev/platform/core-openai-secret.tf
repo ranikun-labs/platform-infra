@@ -6,16 +6,22 @@
 variable "core_openai_secret" {
   description = "Opt-in Core OpenAI key injection. secret_arn is the exact Core-dedicated Secrets Manager ARN (ranikun/dev/core/openai-XXXXXX). json_key optionally selects a JSON field. kms_key_arn is needed only for a customer-managed KMS key."
   type = object({
-    enabled     = optional(bool, false)
-    secret_arn  = optional(string)
-    json_key    = optional(string)
-    kms_key_arn = optional(string)
+    enabled                      = optional(bool, false)
+    boundary_permission_verified = optional(bool, false)
+    secret_arn                   = optional(string)
+    json_key                     = optional(string)
+    kms_key_arn                  = optional(string)
   })
   default = {}
 
   validation {
     condition     = !var.core_openai_secret.enabled || var.core_openai_secret.secret_arn != null
     error_message = "core_openai_secret.secret_arn is required when core_openai_secret.enabled is true."
+  }
+  # This is an explicit owner attestation, not proof that the live IAM boundary allows the action.
+  validation {
+    condition     = !var.core_openai_secret.enabled || var.core_openai_secret.boundary_permission_verified
+    error_message = "Before enabling, verify the live execution role permissions boundary permits GetSecretValue and required KMS decrypt, then explicitly attest boundary_permission_verified."
   }
   # Exact Core-dedicated name and this root's account and region. Name is exact, so shared, admin and other-service
   # secrets (for example ranikun/dev/shared-db-admin) cannot match. The 6-character suffix is the Secrets Manager ARN suffix.
@@ -37,8 +43,8 @@ variable "core_openai_secret" {
   }
   # The key must come only from secrets[]; a same-named entry in core_runtime.secrets would be silently overridden by merge.
   validation {
-    condition     = !var.core_openai_secret.enabled || !contains(keys(var.core_runtime.secrets), "OPENAI_API_KEY")
-    error_message = "core_runtime.secrets must not contain OPENAI_API_KEY when core_openai_secret.enabled is true."
+    condition     = !contains(keys(var.core_runtime.secrets), "OPENAI_API_KEY")
+    error_message = "core_runtime.secrets must not contain OPENAI_API_KEY; use core_openai_secret."
   }
 }
 

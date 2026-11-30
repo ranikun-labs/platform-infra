@@ -22,6 +22,16 @@ variable "gateway_additional_containers" {
   description = "Raw ECS container definitions beside the Gateway app (for example a cloudflared sidecar copied from the live task). Use instead of gateway_cloudflared, not with it."
   type        = list(any)
   default     = []
+  # Sidecar definitions are raw ECS JSON: reject known key aliases and dedicated secret references.
+  validation {
+    condition = alltrue(flatten([for c in var.gateway_additional_containers : [
+      for item in concat(try(c.environment, []), try(c.secrets, [])) :
+      !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(try(item.name, "")), "/[^a-z0-9]/", "")) &&
+      (!contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(try(item.name, "")), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", try(item.value, "")))) &&
+      !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", try(item.valueFrom, "")))
+    ]]))
+    error_message = "Gateway sidecars must not receive OpenAI key aliases or reference the Core OpenAI secret."
+  }
   validation {
     condition     = alltrue([for c in var.gateway_additional_containers : can(regex("@sha256:[0-9a-f]{64}$", try(c.image, "")))])
     error_message = "Every gateway_additional_containers image must be digest pinned (repo@sha256:<64 hex>)."

@@ -222,12 +222,12 @@ aws accessanalyzer validate-policy \
 
 기본값 `core_openai_secret.enabled = false`에서는 plan 차이가 없다. 활성화하면 Core Task의 `secrets[]`에 `OPENAI_API_KEY` 1개와 Core 실행 역할의 inline 정책 1개가 추가된다. Gateway와 Carelog에는 주입하지 않는다. 이 루트는 시크릿을 만들지 않으며, 입력은 ARN과 키 이름뿐이다. 키 값은 tfvars, PR, 로그, state 입력에 남기지 않는다.
 
-**입력:** `core_openai_secret = { enabled, secret_arn, json_key, kms_key_arn }`
+**입력:** `core_openai_secret = { enabled, boundary_permission_verified, secret_arn, json_key, kms_key_arn }` (`boundary_permission_verified` 기본 false). 이 값은 Owner의 확인 선언이지 실제 IAM 권한을 증명하지 않는다.
 
 **plan 단계 거부 규칙:**
 - `secret_arn`은 이 루트의 계정·리전에 있는 정확한 `ranikun/dev/core/openai-XXXXXX` ARN이어야 한다. 버전 접미사·와일드카드·공유/관리용 이름(예: `shared-db-admin`)은 거부한다.
 - `core_runtime.environment`와 `gateway_runtime.environment`에는 평문 `OPENAI_API_KEY`를 둘 수 없다. `gateway_runtime`에 이 키 Secret도 둘 수 없다.
-- `core_runtime.secrets`에 같은 이름이 있으면 거부한다(merge에서 조용히 덮어쓰기 때문).
+- Core·Gateway runtime과 Gateway sidecar의 알려진 relaxed-binding 키 별칭, 전용 Secret ARN을 다른 이름으로 주입하는 경로 및 알려진 Spring/JVM 설정을 통한 OpenAI 키 삽입을 거부한다. 임의 이름의 다른 Secret 내용이나 이미지 내부 설정까지 검사할 수는 없다.
 - `json_key`는 활성화 상태에서만, `kms_key_arn`은 고객 관리형 키 ID ARN(alias 아님)일 때만 허용한다.
 
 **IAM 범위:** Core 실행 역할의 inline 정책 `core-openai-secret-read`에 `secretsmanager:GetSecretValue` 1문만 있다(대상은 그 ARN 하나). 고객 관리형 키를 쓸 때만 `kms:Decrypt` 1문이 추가되며, 조건은 `kms:ViaService = secretsmanager.<region>.amazonaws.com`과 `kms:EncryptionContext:SecretARN = <secret ARN>`이다. AWS 관리 키(`aws/secretsmanager`)는 KMS 문이 필요 없다.
@@ -239,9 +239,9 @@ aws accessanalyzer validate-policy \
 
 1. 시크릿 생성: 이름 `ranikun/dev/core/openai`, 태그는 DEV 표준(Owner, Environment=dev, Service=core), 암호화는 기본 키 또는 고객 관리형 키 중 선택. 고객 관리형 키면 키 정책에 Core 실행 역할을 허용한다. 로테이션 Lambda는 아직 없다.
 2. 값 입력: 승인된 경로로 AWSCURRENT 버전 1개만 만든다. 값을 채팅, PR, 로그에 붙이지 않는다.
-3. Core 실행 역할에 permissions boundary가 걸려 있으면 `secretsmanager:GetSecretValue`(고객 관리형 키면 `kms:Decrypt`)가 boundary에서 허용되는지 먼저 확인한다.
-4. `core_openai_secret.secret_arn`(과 필요 시 `kms_key_arn`)을 설정하고 `enabled = true`로 plan을 본다. 기대 변경은 Core 실행 역할 inline 정책 1개와 Core Task revision의 `secrets[]` 항목 1개뿐이다.
-5. 활성화 전에 아래 "OpenAI 귀속 확인" 항목을 닫는다.
+3. 기존 Core 실행 역할의 실제 permissions boundary와 identity policy, Secret resource policy 및 고객 관리형 KMS key policy의 교집합을 읽고 정확한 Secret에 대한 `secretsmanager:GetSecretValue`와 필요한 `kms:Decrypt` 허용을 검증한다. 명시적 Deny도 확인한다. 확인 불가 또는 거부면 활성화 중단; 경계 정책을 이 PR에서 변경하지 않는다. 검증 기록을 남긴 뒤에만 `boundary_permission_verified = true`로 선언한다. 이 bool은 실시간 IAM 검사가 아니다.
+4. `core_openai_secret.secret_arn`(과 필요 시 `kms_key_arn`)을 설정하고 `enabled = true`로 plan을 본다. 기대 변경은 Core 실행 역할 inline 정책과 Core Task Definition revision이다. KMS 사용 시 추가 문이 있다. 서비스 변경·교체·삭제와 그 외 drift는 별도 검토한다.
+5. 활성화 전에 아래 "OpenAI 귀속 확인"과 네트워크 경로를 검증한다. Terraform 서비스는 `task_definition` 변경을 ignore하므로 새 revision 등록만으로 실행 Task에 적용되지 않는다. 명시 승인된 배포 경로로 실제 서비스의 선택 revision을 갱신하고 새 Task 건강 상태와 주입을 확인한다. 단순 force-new-deployment는 현재 서비스 revision만 재시작하므로 새 revision 선택을 대신하지 않는다. 롤백은 이전에 검증된 호환 revision과 키 상태를 확인한 후 수행한다.
 
 ### 수동 로테이션과 폐기 계약 (로테이션 Lambda 없음)
 
@@ -264,7 +264,7 @@ aws accessanalyzer validate-policy \
 ### 전송 경로 (TLS)
 
 - **내부 홉은 평문 HTTP다.** Gateway→Core, Gateway→Carelog, Core→Carelog가 해당한다. DEV에는 사설 CA(ACM PCA)와 내부 TLS 인증서가 없다는 것을 TLS·PKI 점검 기록(Owner 보관)에서 확인했다. 이 키는 내부 홉을 지나지 않는다.
-- **OpenAI 호출은 Core 태스크에서 `api.openai.com`으로 HTTPS 직접 나간다.** 이 경로는 공인 IP 또는 NAT가 필요하다. 현재 `workload_public_ip` 기본값은 false이므로 private subnet에서는 NAT 경로가 있는지 활성화 전에 확인한다.
+- **두 외부 경로를 따로 확인한다.** ECS 실행 역할의 Secrets Manager 읽기는 Secrets Manager에 대한 HTTPS 경로(승인된 NAT 또는 적절한 VPC endpoint)와 IAM·endpoint 정책이 필요하다. Core 애플리케이션의 `api.openai.com` 호출은 별도의 HTTPS 인터넷 egress(NAT 또는 승인된 프록시 등)가 필요하다. Secrets Manager VPC endpoint만으로 OpenAI API에 도달하지 못한다. `workload_public_ip` 기본값은 false이며 실제 라우팅·DNS·방화벽·프록시와 공개 IP 여부는 미검증이다.
 
 ## SQS와 절전 검증
 

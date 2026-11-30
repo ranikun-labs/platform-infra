@@ -26,6 +26,15 @@ variable "gateway_runtime" {
     ] : contains(keys(var.gateway_runtime.secrets), k)])
     error_message = "With dev_dual_auth enabled, gateway_runtime.secrets must reference PLATFORM_GATEWAY_INTERNAL_SECRET and PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET."
   }
+  # Reject relaxed-binding aliases and indirect references to the dedicated secret.
+  validation {
+    condition = alltrue([for k in concat(keys(var.gateway_runtime.environment), keys(var.gateway_runtime.secrets)) :
+      !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(k), "/[^a-z0-9]/", ""))
+      ]) && alltrue([for k, v in var.gateway_runtime.environment :
+      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", v))
+    ]) && alltrue([for arn in values(var.gateway_runtime.secrets) : !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", arn))])
+    error_message = "Gateway must not receive an OpenAI key alias or reference the Core OpenAI secret."
+  }
   # The Core-dedicated OpenAI key must never reach the Gateway task.
   validation {
     condition     = !contains(keys(var.gateway_runtime.environment), "OPENAI_API_KEY") && !contains(keys(var.gateway_runtime.secrets), "OPENAI_API_KEY")
@@ -58,6 +67,15 @@ variable "core_runtime" {
   validation {
     condition     = !var.dev_dual_auth.enabled || var.core_truststore == null || !contains(concat(keys(var.core_runtime.environment), keys(var.core_runtime.secrets)), "JAVA_TOOL_OPTIONS")
     error_message = "core_runtime must not set JAVA_TOOL_OPTIONS when core_truststore is set; the truststore setting owns it."
+  }
+  # Spring relaxed property names and alternate secret names must not bypass the dedicated binding.
+  validation {
+    condition = alltrue([for k in concat(keys(var.core_runtime.environment), keys(var.core_runtime.secrets)) :
+      !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(k), "/[^a-z0-9]/", ""))
+      ]) && alltrue([for k, v in var.core_runtime.environment :
+      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", v))
+    ]) && alltrue([for arn in values(var.core_runtime.secrets) : !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", arn))])
+    error_message = "Core runtime must not supply OpenAI key aliases or reference the dedicated secret outside core_openai_secret."
   }
   # OpenAI key is injected only through core_openai_secret (secrets[]). A plaintext env value would leak into the task
   # definition and bypass the Secrets Manager read scope.
