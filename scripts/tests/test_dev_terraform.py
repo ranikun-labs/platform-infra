@@ -7,6 +7,7 @@ BSD-compatible chmod call. No AWS or Terraform binary is needed.
 
 import hashlib
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -86,6 +87,31 @@ class DevTerraformScriptTest(unittest.TestCase):
         result = self.run_script("apply", "shared", str(plan), wrong)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Plan context does not match", result.stderr)
+
+
+    def test_shasum_fallback_when_sha256sum_is_absent(self):
+        # Force the macOS path: a PATH with shasum but no sha256sum. Only the tools the script needs are linked.
+        shasum = shutil.which("shasum")
+        if shasum is None:
+            self.skipTest("shasum is not installed (Linux without perl shasum)")
+        fallback = self.tmp / "fallback-bin"
+        fallback.mkdir()
+        for tool in ("bash", "dirname", "basename", "mktemp", "cat", "cp", "rm", "chmod", "tr", "mkdir"):
+            found = shutil.which(tool)
+            self.assertIsNotNone(found, tool)
+            (fallback / tool).symlink_to(found)
+        (fallback / "shasum").symlink_to(shasum)
+        for name in ("aws", "terraform"):
+            (fallback / name).write_text((self.bin / name).read_text())
+            (fallback / name).chmod(0o755)
+        self.assertIsNone(shutil.which("sha256sum", path=str(fallback)))
+        env = {**self.env, "PATH": str(fallback)}
+        plan = self.plans / "shared.tfplan"
+        result = subprocess.run(["bash", str(SCRIPT), "plan", "shared", str(plan)], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        self.assertIn(expected, result.stdout)
+        self.assertEqual((self.plans / "shared.tfplan.dev-context").read_text().splitlines()[-1], expected)
 
 
 if __name__ == "__main__":
