@@ -1,7 +1,12 @@
-mock_provider "aws" {
-  mock_data "aws_iam_policy_document" {
-    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
-  }
+# Real local computation of the policy documents (size checks), without any credential or account lookup.
+provider "aws" {
+  region                      = "ap-northeast-2"
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = "true"
+  skip_region_validation      = true
+  access_key                  = "offline-test"
+  secret_key                  = "offline-test"
 }
 
 variables {
@@ -46,7 +51,7 @@ run "enabled_contract" {
   }
   # Every CreateRole grant names one exact Finance role ARN and only that role's exact boundary.
   assert {
-    condition = alltrue([for s in data.aws_iam_policy_document.apply.statement :
+    condition = alltrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
       !contains(s.actions, "iam:CreateRole") || try(
         length(s.resources) == 1 && (
           (tolist(s.resources)[0] == "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-execution" && tolist(s.condition)[0].values[0] == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-execution" && tolist(s.condition)[0].variable == "iam:PermissionsBoundary")
@@ -57,23 +62,23 @@ run "enabled_contract" {
   }
   # No Allow grants any boundary write, even through a wildcard resource.
   assert {
-    condition = alltrue([for s in data.aws_iam_policy_document.apply.statement :
+    condition = alltrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
       s.effect == "Deny" || !anytrue([for a in s.actions : contains(["iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy", "iam:DeleteRolePermissionsBoundary", "iam:*", "*"], a)])
     ])
     error_message = "The apply role must not be allowed any boundary write, boundary removal, iam:* or *. Escalation path: boundary rewrite -> inline * -> task run."
   }
   # Explicit denies exist for boundary tampering and boundary removal.
   assert {
-    condition = anytrue([for s in data.aws_iam_policy_document.apply.statement :
+    condition = anytrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
       s.effect == "Deny" && contains(s.actions, "iam:CreatePolicyVersion") && contains(s.actions, "iam:SetDefaultPolicyVersion") && contains(s.resources, "arn:aws:iam::111122223333:policy/dev-boundary/*")
-      ]) && anytrue([for s in data.aws_iam_policy_document.apply.statement :
+      ]) && anytrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
       s.effect == "Deny" && contains(s.actions, "iam:DeleteRolePermissionsBoundary")
     ])
     error_message = "Explicit Deny statements for boundary tampering and boundary removal are required."
   }
   # Write actions on Finance roles never use a wildcard resource.
   assert {
-    condition = alltrue([for s in data.aws_iam_policy_document.apply.statement :
+    condition = alltrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
       s.effect == "Deny" || !anytrue([for a in s.actions : startswith(a, "iam:") && !startswith(a, "iam:Get") && !startswith(a, "iam:List")]) || !contains(s.resources, "*")
     ])
     error_message = "IAM write actions must not use a wildcard resource."
@@ -128,4 +133,81 @@ run "execution_secrets_reject_wildcards" {
     execution_secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/*"]
   }
   expect_failures = [var.execution_secret_arns]
+}
+
+# IAM quotas (non-whitespace characters): managed policy 6,144; role inline policies 10,240 in total.
+run "policy_document_quotas" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = length(replace(data.aws_iam_policy_document.apply_boundary.json, "/\\s/", "")) <= 6144
+    error_message = "The apply role's managed boundary exceeds the 6,144-character managed policy quota."
+  }
+  assert {
+    condition     = length(replace(data.aws_iam_policy_document.apply.json, "/\\s/", "")) <= 10240
+    error_message = "The apply role's inline grant set exceeds the 10,240-character role inline policy quota."
+  }
+  assert {
+    condition     = length(replace(data.aws_iam_policy_document.boundary_execution.json, "/\\s/", "")) <= 6144 && length(replace(data.aws_iam_policy_document.boundary_task.json, "/\\s/", "")) <= 6144
+    error_message = "A Finance boundary exceeds the managed policy quota."
+  }
+}
+
+# The boundary must not be narrower than the inline grant set: every grant service has its boundary counterpart.
+run "boundary_covers_inline_grants" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  # Action-level coverage: each inline grant action matches at least one coarse-boundary Allow pattern (* = any run).
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.apply_grants.statement :
+      s.effect == "Deny" || alltrue([for a in s.actions :
+        anytrue([for b in flatten([for bs in data.aws_iam_policy_document.apply_boundary_coarse.statement : [for x in bs.actions : x]]) :
+          can(regex("^${replace(b, "*", ".*")}$", a))
+        ])
+      ])
+    ])
+    error_message = "Every inline grant action must match a coarse-boundary Allow pattern."
+  }
+}
+
+# Trust changes belong to bootstrap: the apply role has no UpdateAssumeRolePolicy grant, and it is explicitly denied.
+run "apply_role_cannot_change_trust" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = !anytrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) : s.effect != "Deny" && contains(s.actions, "iam:UpdateAssumeRolePolicy")]) && anytrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) : s.effect == "Deny" && contains(s.actions, "iam:UpdateAssumeRolePolicy")])
+    error_message = "UpdateAssumeRolePolicy must not be granted to the apply role and must be explicitly denied."
+  }
+  assert {
+    condition     = !anytrue([for s in data.aws_iam_policy_document.apply_boundary_coarse.statement : contains(s.actions, "iam:UpdateAssumeRolePolicy")])
+    error_message = "The coarse boundary must not allow UpdateAssumeRolePolicy."
+  }
+}
+
+# The ECS CreateService grant carries the family revision condition (cannot create a service with other revisions).
+run "create_service_is_family_scoped" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition = anytrue([for s in data.aws_iam_policy_document.apply_grants.statement :
+      contains(s.actions, "ecs:CreateService") && try(tolist(s.condition)[0].variable == "ecs:task-definition" && tolist(s.condition)[0].test == "ArnLike", false)
+    ])
+    error_message = "ecs:CreateService must require the finance task-definition family."
+  }
 }

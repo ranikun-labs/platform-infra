@@ -43,5 +43,5 @@ runtime = {
 
 tags = {
   Environment = "dev"
-  Owner       = "REPLACE"
+  Owner       = "finance"  # must equal finance-bootstrap service_owner_tag (validation enforces it)
 }

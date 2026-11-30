@@ -2,8 +2,11 @@
 #
 # Design:
 #   - Boundaries live here, not in the Finance root, so the infra apply role cannot rewrite them.
-#   - The apply role's grant set and its permission boundary are the SAME document (boundary = upper bound). The document
-#     contains explicit Deny statements for boundary tampering, boundary removal and changes to the apply role itself.
+#   - Two documents for the apply role, sized for their IAM quotas:
+#       * managed boundary (aws_iam_policy.boundary_apply, quota 6,144 non-whitespace characters): a coarse upper bound,
+#         service-level Allow plus the shared IAM and explicit Deny statements.
+#       * inline grant set (aws_iam_role_policy.apply, role inline quota 10,240): the exact permissions.
+#     Effective permissions = intersection. The explicit Deny statements constrain both documents.
 #   - Role writes are limited to the two exact Finance role ARNs and to the exact boundary for each role.
 #   - Security groups and Cloud Map services are scoped by the Owner resource tag (service_owner_tag).
 #   - Every name below is a live-pattern name: policy/dev-boundary/<role-name> with the live path /dev-boundary/.
@@ -78,25 +81,36 @@ data "aws_iam_policy_document" "boundary_task" {
   }
 }
 
-# ---- Infra apply role: grant set (identity policy) + explicit Deny statements. The boundary document is the same.
-data "aws_iam_policy_document" "apply" {
+# ---- Exact grant set of the apply role (inline policy). Role writes are in apply_iam; denies in apply_denies.
+data "aws_iam_policy_document" "apply_grants" {
   statement {
     sid       = "ReadOnlyRefresh"
     actions   = ["sts:GetCallerIdentity", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:DescribeTaskDefinition", "logs:DescribeLogGroups", "ec2:Describe*", "servicediscovery:GetOperation", "servicediscovery:GetService", "servicediscovery:ListServices", "servicediscovery:ListTagsForResource", "servicediscovery:GetNamespace"]
     resources = ["*"]
   }
-  # ECS service of this root only. UpdateService may only point at revisions of this family (live deploy pattern).
+  # Service-level lifecycle on the one service of this root. CreateService requires the family revision; UpdateService
+  # requires it when the request carries a task definition (ignore_changes on task_definition sends none).
   statement {
     sid       = "EcsServiceLifecycle"
-    actions   = ["ecs:CreateService", "ecs:DeleteService", "ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]
+    actions   = ["ecs:DeleteService", "ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]
     resources = [local.service_arn]
   }
   statement {
-    sid       = "EcsUpdateServiceRevisionsOfFamilyOnly"
-    actions   = ["ecs:UpdateService"]
+    sid       = "EcsCreateServiceFamilyRevisionOnly"
+    actions   = ["ecs:CreateService"]
     resources = [local.service_arn]
     condition {
       test     = "ArnLike"
+      variable = "ecs:task-definition"
+      values   = [local.td_arn]
+    }
+  }
+  statement {
+    sid       = "EcsUpdateServiceFamilyRevisionOnly"
+    actions   = ["ecs:UpdateService"]
+    resources = [local.service_arn]
+    condition {
+      test     = "ArnLikeIfExists"
       variable = "ecs:task-definition"
       values   = [local.td_arn]
     }
@@ -106,11 +120,16 @@ data "aws_iam_policy_document" "apply" {
     actions   = ["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition", "ecs:TagResource"]
     resources = [local.td_arn]
   }
-  # Cloud Map: create in this namespace; update/delete only services carrying the Finance Owner tag.
+  # Cloud Map: create in this namespace (Owner request tag); update/delete only services carrying the Owner tag.
   statement {
-    sid       = "CloudMapCreateInNamespace"
+    sid       = "CloudMapCreateInNamespaceWithOwnerTag"
     actions   = ["servicediscovery:CreateService"]
     resources = [local.ns_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Owner"
+      values   = [var.service_owner_tag]
+    }
   }
   statement {
     sid       = "CloudMapOwnedServicesOnly"
@@ -163,7 +182,25 @@ data "aws_iam_policy_document" "apply" {
       values   = [var.service_owner_tag]
     }
   }
-  # Finance roles: exact ARNs only. Creation and boundary changes require the exact boundary for that role.
+  statement {
+    sid       = "TerraformStateOfThisRootOnly"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_arn}/dev/finance/*"]
+  }
+  statement {
+    sid       = "TerraformStateListPrefixOnly"
+    actions   = ["s3:ListBucket"]
+    resources = [local.state_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["dev/finance/", "dev/finance/*"]
+    }
+  }
+}
+
+# ---- IAM statements (shared by the inline grant set and the managed boundary: the exact role and boundary limits).
+data "aws_iam_policy_document" "apply_iam" {
   statement {
     sid       = "FinanceRolesReadOnly"
     actions   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"]
@@ -189,9 +226,10 @@ data "aws_iam_policy_document" "apply" {
       values   = [local.task_boundary]
     }
   }
+  # Trust is not in this list: UpdateAssumeRolePolicy is denied below and trust changes go through bootstrap only.
   statement {
     sid       = "FinanceRolesManage"
-    actions   = ["iam:DeleteRole", "iam:TagRole", "iam:UntagRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+    actions   = ["iam:DeleteRole", "iam:TagRole", "iam:UntagRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"]
     resources = [local.exec_role_arn, local.task_role_arn]
   }
   statement {
@@ -204,28 +242,15 @@ data "aws_iam_policy_document" "apply" {
       values   = ["ecs-tasks.amazonaws.com"]
     }
   }
-  # Read-only refresh of the two boundaries (no write action on them is granted anywhere).
   statement {
     sid       = "BoundariesReadOnly"
     actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions"]
-    resources = [local.exec_boundary, local.task_boundary, local.apply_boundary]
+    resources = [local.exec_boundary, local.task_boundary]
   }
-  statement {
-    sid       = "TerraformStateOfThisRootOnly"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${local.state_arn}/dev/finance/*"]
-  }
-  statement {
-    sid       = "TerraformStateListPrefixOnly"
-    actions   = ["s3:ListBucket"]
-    resources = [local.state_arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["dev/finance", "dev/finance/*"]
-    }
-  }
-  # ---- Explicit denies: boundary tampering, boundary removal, and changes to the apply role itself.
+}
+
+# ---- Explicit denies, shared by both apply-role documents.
+data "aws_iam_policy_document" "apply_denies" {
   statement {
     sid       = "DenyBoundaryTampering"
     effect    = "Deny"
@@ -236,6 +261,12 @@ data "aws_iam_policy_document" "apply" {
     sid       = "DenyBoundaryRemoval"
     effect    = "Deny"
     actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "DenyTrustChangesOutsideBootstrap"
+    effect    = "Deny"
+    actions   = ["iam:UpdateAssumeRolePolicy"]
     resources = ["*"]
   }
   statement {
@@ -257,7 +288,58 @@ data "aws_iam_policy_document" "apply" {
   }
 }
 
-# Boundary of the apply role = the same document (the explicit Deny statements constrain the boundary as well).
+# ---- Coarse managed boundary: service-level Allow, then the shared IAM statements and denies. Kept under 6,144 characters.
+data "aws_iam_policy_document" "apply_boundary_coarse" {
+  statement {
+    sid       = "ReadOnlyBroad"
+    actions   = ["sts:GetCallerIdentity", "ecs:Describe*", "ecs:List*", "logs:Describe*", "ec2:Describe*", "servicediscovery:Get*", "servicediscovery:List*"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "EcsOfThisService"
+    actions   = ["ecs:*"]
+    resources = [local.service_arn, local.td_arn, local.cluster_arn]
+  }
+  statement {
+    sid       = "CloudMapOfThisService"
+    actions   = ["servicediscovery:*"]
+    resources = [local.ns_arn, "arn:aws:servicediscovery:${var.region}:${local.acct}:service/*"]
+  }
+  statement {
+    sid       = "Ec2SecurityGroupsAndTags"
+    actions   = ["ec2:*SecurityGroup*", "ec2:*Tags"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "LogGroupOfService"
+    actions   = ["logs:*"]
+    resources = [local.log_group, "${local.log_group}:*"]
+  }
+  statement {
+    sid       = "TerraformStateOfThisRoot"
+    actions   = ["s3:*"]
+    resources = ["${local.state_arn}/dev/finance/*", local.state_arn]
+  }
+}
+
+# ---- Infra apply role inline grant set = exact grants + IAM + denies. Size checked by the tests (<= 10,240).
+data "aws_iam_policy_document" "apply" {
+  source_policy_documents = [
+    data.aws_iam_policy_document.apply_grants.json,
+    data.aws_iam_policy_document.apply_iam.json,
+    data.aws_iam_policy_document.apply_denies.json,
+  ]
+}
+
+# ---- Managed boundary of the apply role: coarse upper bound + the same IAM and deny statements.
+data "aws_iam_policy_document" "apply_boundary" {
+  source_policy_documents = [
+    data.aws_iam_policy_document.apply_boundary_coarse.json,
+    data.aws_iam_policy_document.apply_iam.json,
+    data.aws_iam_policy_document.apply_denies.json,
+  ]
+}
+
 resource "aws_iam_policy" "boundary_execution" {
   count       = local.on
   name        = "${local.svc}-execution"
@@ -280,8 +362,8 @@ resource "aws_iam_policy" "boundary_apply" {
   count       = local.on
   name        = local.apply_name
   path        = "/dev-boundary/"
-  description = "Permission boundary (candidate) for the Finance infra apply role."
-  policy      = data.aws_iam_policy_document.apply.json
+  description = "Permission boundary (candidate) for the Finance infra apply role. Coarse upper bound."
+  policy      = data.aws_iam_policy_document.apply_boundary.json
   tags        = { Owner = var.service_owner_tag, ManagedBy = "terraform-bootstrap" }
 }
 

@@ -71,6 +71,11 @@ variable "runtime" {
 variable "tags" {
   type    = map(string)
   default = {}
+  # The finance-bootstrap apply role scopes security groups and Cloud Map services by this Owner tag. Must match.
+  validation {
+    condition     = try(var.tags["Owner"], "") == "finance"
+    error_message = "tags.Owner must be \"finance\": the infra apply role scopes security groups and Cloud Map services by this tag."
+  }
 }
 
 variable "workload_public_ip" {

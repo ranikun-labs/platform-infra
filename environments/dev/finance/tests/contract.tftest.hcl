@@ -14,6 +14,7 @@ variables {
     namespace_id       = "ns-0123456789abcdef0"
   }
   gateway_security_group_id = "sg-0123456789abcdef0"
+  tags                      = { Owner = "finance", Environment = "dev" }
   preserve = {
     assign_public_ip                   = true
     execution_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary-execution"
@@ -201,4 +202,13 @@ run "db_admin_secret_is_rejected_for_finance" {
     }
   }
   expect_failures = [var.runtime]
+}
+
+run "owner_tag_must_be_finance" {
+  command = plan
+
+  variables {
+    tags = { Owner = "REPLACE" }
+  }
+  expect_failures = [var.tags]
 }
