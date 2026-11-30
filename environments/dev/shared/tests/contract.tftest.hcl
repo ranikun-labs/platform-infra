@@ -35,3 +35,30 @@ run "optional_warm_capacity" {
     error_message = "An explicit warm minimum must override the 0 ACU default."
   }
 }
+
+# Force-SSL is opt-in. Off keeps the live cluster on the default parameter group with no new group resource.
+run "force_ssl_group_is_opt_in" {
+  command = plan
+
+  assert {
+    condition     = length(aws_rds_cluster_parameter_group.force_ssl) == 0
+    error_message = "With enforce_ssl_parameter_group off, no custom parameter group may be created or attached."
+  }
+}
+
+run "force_ssl_group_when_enabled" {
+  command = plan
+
+  variables {
+    enforce_ssl_parameter_group = true
+  }
+
+  assert {
+    condition     = aws_rds_cluster_parameter_group.force_ssl[0].family == "aurora-postgresql16" && [for p in aws_rds_cluster_parameter_group.force_ssl[0].parameter : p.name == "rds.force_ssl" && p.value == "1" && p.apply_method == "pending-reboot"][0]
+    error_message = "The opt-in group must be the Aurora PostgreSQL 16 family with rds.force_ssl=1 applied at reboot."
+  }
+  assert {
+    condition     = aws_rds_cluster.database.db_cluster_parameter_group_name == aws_rds_cluster_parameter_group.force_ssl[0].name
+    error_message = "When enabled, the cluster must attach the opt-in group (not the default group)."
+  }
+}

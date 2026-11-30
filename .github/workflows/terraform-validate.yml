@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, release/platform, release/carelog, release/finance]
+        root: [shared, platform, carelog, finance, finance-bootstrap, release/platform, release/carelog, release/finance]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -43,3 +43,19 @@ jobs:
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
+      - name: Test shared ECS service module (role inputs, preservation)
+        if: matrix.root == 'platform'
+        working-directory: modules/ecs-service
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+      - name: Test shared Quick Tunnel rule module
+        if: matrix.root == 'platform'
+        working-directory: modules/gateway-quick-tunnel-rules
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+      - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
+        if: matrix.root == 'platform'
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v

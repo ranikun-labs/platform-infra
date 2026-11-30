@@ -88,6 +88,20 @@ resource "aws_db_subnet_group" "shared" {
   subnet_ids = aws_subnet.private[*].id
   tags       = local.tags
 }
+# Count 0 by default, so the live cluster keeps the default parameter group and plans no change.
+resource "aws_rds_cluster_parameter_group" "force_ssl" {
+  count       = var.enforce_ssl_parameter_group ? 1 : 0
+  name        = "${local.name}-force-ssl"
+  family      = "aurora-postgresql${split(".", var.database_engine_version)[0]}"
+  description = "Aurora PostgreSQL cluster parameters with rds.force_ssl enabled"
+  parameter {
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot"
+  }
+  tags = local.tags
+}
+
 resource "aws_rds_cluster" "database" {
   cluster_identifier          = local.name
   engine                      = "aurora-postgresql"
@@ -96,12 +110,14 @@ resource "aws_rds_cluster" "database" {
   master_username             = var.database_master_username
   manage_master_user_password = true
   db_subnet_group_name        = aws_db_subnet_group.shared.name
-  vpc_security_group_ids      = [aws_security_group.database.id]
-  storage_encrypted           = true
-  backup_retention_period     = 7
-  deletion_protection         = true
-  skip_final_snapshot         = false
-  final_snapshot_identifier   = "${local.name}-final"
+  # null keeps the provider's default group (no diff) unless the opt-in custom group is enabled.
+  db_cluster_parameter_group_name = var.enforce_ssl_parameter_group ? aws_rds_cluster_parameter_group.force_ssl[0].name : null
+  vpc_security_group_ids          = [aws_security_group.database.id]
+  storage_encrypted               = true
+  backup_retention_period         = 7
+  deletion_protection             = true
+  skip_final_snapshot             = false
+  final_snapshot_identifier       = "${local.name}-final"
   serverlessv2_scaling_configuration {
     min_capacity             = var.database_min_capacity
     max_capacity             = 2

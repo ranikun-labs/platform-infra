@@ -15,8 +15,16 @@ shared = {
 
 gateway_security_group_id = "sg-0000000000000000a"
 
-# Finance preserve (optional). Same fields as carelog preserve; add a preserve = { ... } block only from live facts
-# shown by the OFF plan. Defaults = main behavior.
+# Finance network (required). DEV subnets are IGW-backed with no NAT or VPC endpoints, so the task needs a public IP
+# (same as the live core and carelog services). assign_public_ip must be true; the root rejects false.
+# Boundary ARNs and assume_role_source_conditions follow the live carelog/core roles. The finance boundary policy
+# must already exist (this root does not create it). Placeholders only.
+preserve = {
+  assign_public_ip                   = true
+  execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/REPLACE-dev-boundary-execution"
+  task_permissions_boundary_arn      = "arn:aws:iam::123456789012:policy/REPLACE-dev-boundary-task"
+  assume_role_source_conditions      = true
+}
 
 runtime = {
   image                 = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/ranikun/finance/api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -35,5 +43,5 @@ runtime = {
 
 tags = {
   Environment = "dev"
-  Owner       = "REPLACE"
+  Owner       = "finance"  # must equal finance-bootstrap service_owner_tag (validation enforces it)
 }

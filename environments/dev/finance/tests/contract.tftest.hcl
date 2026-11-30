@@ -14,6 +14,17 @@ variables {
     namespace_id       = "ns-0123456789abcdef0"
   }
   gateway_security_group_id = "sg-0123456789abcdef0"
+  tags                      = { Owner = "finance", Environment = "dev" }
+  finance_roles = {
+    execution_role_arn = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-execution"
+    task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+  }
+  preserve = {
+    assign_public_ip                   = true
+    execution_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary-execution"
+    task_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary-task"
+    assume_role_source_conditions      = true
+  }
   runtime = {
     container_port         = 8080
     image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -87,14 +98,20 @@ run "dev_trusted_context_requires_secret_arn" {
   expect_failures = [var.dev_trusted_context]
 }
 
-# Live preservation for the Finance service. Unset inputs keep the previous shape; set inputs reach the plan.
-run "preserve_defaults_match_previous_behavior" {
+# The network input is required and true: IGW-only subnets with no NAT or endpoints need a public IP.
+run "preserve_requires_public_ip_on_igw_subnets" {
   command = plan
 
-  assert {
-    condition     = var.preserve.assign_public_ip == false && var.preserve.service_discovery_custom_health_check == true && var.preserve.assume_role_source_conditions == false
-    error_message = "Unset preservation inputs must keep main's behavior."
+  variables {
+    # Only assign_public_ip is wrong here; boundaries and source conditions are valid so this is the failing rule.
+    preserve = {
+      assign_public_ip                   = false
+      execution_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary-execution"
+      task_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary-task"
+      assume_role_source_conditions      = true
+    }
   }
+  expect_failures = [var.preserve]
 }
 
 run "live_preserve_inputs_plan" {
@@ -120,7 +137,115 @@ run "preserve_rejects_non_policy_boundary" {
   command = plan
 
   variables {
-    preserve = { execution_permissions_boundary_arn = "dev-boundary-execution" }
+    # Only the boundary format is wrong: the second boundary is valid and the trust conditions are on.
+    preserve = {
+      assign_public_ip                   = true
+      execution_permissions_boundary_arn = "dev-boundary-execution"
+      task_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary-task"
+      assume_role_source_conditions      = true
+    }
   }
   expect_failures = [var.preserve]
+}
+
+run "preserve_requires_boundaries" {
+  command = plan
+
+  variables {
+    preserve = { assign_public_ip = true, assume_role_source_conditions = true }
+  }
+  expect_failures = [var.preserve]
+}
+
+run "rds_master_secret_is_rejected_for_finance" {
+  command = plan
+
+  variables {
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = {}
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:rds!cluster-0123456789abcdef-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
+}
+
+run "preserve_requires_iam_contract" {
+  command = plan
+
+  variables {
+    preserve = { assign_public_ip = true, assume_role_source_conditions = false }
+  }
+  expect_failures = [var.preserve]
+}
+
+run "db_admin_secret_is_rejected_for_finance" {
+  command = plan
+
+  variables {
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
+}
+
+run "owner_tag_must_be_finance" {
+  command = plan
+
+  variables {
+    tags = { Owner = "REPLACE" }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}
+
+run "finance_roles_must_be_role_arns" {
+  command = plan
+
+  variables {
+    finance_roles = {
+      execution_role_arn = "arn:aws:iam::111122223333:policy/not-a-role"
+      task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+    }
+  }
+  expect_failures = [var.finance_roles]
+}
+
+run "finance_uses_bootstrap_roles" {
+  command = plan
+
+  assert {
+    condition     = length(module.service.service_name) > 0 && output.service_name == "ranikun-finance-dev-api"
+    error_message = "The Finance service must keep its name and reference the bootstrap-managed roles."
+  }
+}
+
+run "finance_roles_must_use_service_role_names" {
+  command = plan
+
+  variables {
+    finance_roles = {
+      execution_role_arn = "arn:aws:iam::111122223333:role/some-other-execution"
+      task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+    }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
 }

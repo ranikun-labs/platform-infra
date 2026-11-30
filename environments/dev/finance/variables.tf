@@ -59,10 +59,35 @@ variable "runtime" {
     })
     log_retention_days = number
   })
+  # New Finance service: DB credentials must come from the app role secret. Reject the shared admin secret and the RDS
+  # managed master secret (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads.
+  validation {
+    condition = !anytrue([for v in concat(values(var.runtime.secrets), tolist(var.runtime.execution_secret_arns)) :
+      strcontains(v, "shared-db-admin") || strcontains(v, "secret:rds!")
+    ])
+    error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the shared DB admin secret (shared-db-admin) or the RDS managed master secret (rds!cluster-…). Use the Finance application DB role secret."
+  }
 }
 variable "tags" {
   type    = map(string)
   default = {}
+}
+
+# Roles are created and bound to permission boundaries by the finance-bootstrap root (administrator). This root only
+# attaches inline policies to them. Copy the bootstrap outputs here after the bootstrap apply.
+variable "finance_roles" {
+  type = object({
+    execution_role_arn = string
+    task_role_arn      = string
+  })
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", var.finance_roles.execution_role_arn))
+    error_message = "finance_roles.execution_role_arn must be an IAM role ARN without a path."
+  }
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", var.finance_roles.task_role_arn))
+    error_message = "finance_roles.task_role_arn must be an IAM role ARN without a path."
+  }
 }
 
 variable "workload_public_ip" {
@@ -78,18 +103,27 @@ variable "workload_public_subnet_ids" {
   }
 }
 
-# Live DEV preservation for the Finance service (same meaning as carelog's preserve). Defaults equal the module's
-# previous behavior; set only from live facts in dev-live-preserve.auto.tfvars.
+# Network and live-preservation inputs for the Finance service. Required (no default): an unset value must not silently
+# fall back to a private, IP-less task. DEV has no NAT and no VPC endpoints, so tasks in the IGW-backed subnets need a
+# public IP to reach ECR, Secrets Manager and CloudWatch Logs. Same policy as the live core and carelog services.
 variable "preserve" {
-  description = "Live-service preservation inputs. Defaults reproduce the previous behavior."
+  description = "Finance network and preservation inputs. assign_public_ip is required and must be true in DEV (IGW-only subnets, no NAT or endpoints)."
   type = object({
-    assign_public_ip                      = optional(bool, false)
+    assign_public_ip                      = bool
     execution_permissions_boundary_arn    = optional(string)
     task_permissions_boundary_arn         = optional(string)
     assume_role_source_conditions         = optional(bool, false)
     service_discovery_custom_health_check = optional(bool, true)
   })
-  default = {}
+  validation {
+    condition     = var.preserve.assign_public_ip == true
+    error_message = "preserve.assign_public_ip must be true in DEV: the Finance subnets have an IGW route and no NAT or VPC endpoints, so a task without a public IP cannot pull its image or reach Secrets Manager and Logs."
+  }
+  # Same IAM contract as the live core and carelog roles: boundary attached, confused-deputy trust conditions on.
+  validation {
+    condition     = var.preserve.execution_permissions_boundary_arn != null && var.preserve.task_permissions_boundary_arn != null && var.preserve.assume_role_source_conditions == true
+    error_message = "Finance roles must attach the DEV permission boundaries and aws:SourceAccount/SourceArn trust conditions (assume_role_source_conditions = true), matching the live core and carelog roles. The boundary policies must already exist."
+  }
   validation {
     condition = alltrue([for a in [
       var.preserve.execution_permissions_boundary_arn, var.preserve.task_permissions_boundary_arn,

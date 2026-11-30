@@ -18,10 +18,16 @@ locals {
   container_execution_arns = setunion(var.runtime.execution_secret_arns, toset(values(local.dev_trusted_context_secrets)))
 }
 
+module "naming" {
+  source = "../../../modules/finance-naming"
+}
+
 module "service" {
   source                                = "../../../modules/ecs-service"
   region                                = var.region
-  name                                  = "ranikun-finance-dev-api"
+  name                                  = module.naming.service_name
+  existing_execution_role_arn           = var.finance_roles.execution_role_arn
+  existing_task_role_arn                = var.finance_roles.task_role_arn
   cluster_arn                           = var.shared.cluster_arn
   vpc_id                                = var.shared.vpc_id
   private_subnet_ids                    = var.workload_public_ip ? var.workload_public_subnet_ids : var.shared.private_subnet_ids
@@ -48,6 +54,18 @@ module "service" {
   tags                                  = var.tags
 }
 resource "aws_vpc_security_group_ingress_rule" "gateway" {
+  lifecycle {
+    # Owner must match the naming module: the infra apply role scopes security groups by this tag.
+    precondition {
+      condition     = try(var.tags["Owner"], "") == module.naming.owner_tag
+      error_message = "tags.Owner must be \"${module.naming.owner_tag}\": the infra apply role scopes security groups and Cloud Map services by this tag."
+    }
+    # The bootstrap roles must be the ones this service uses: the apply role's IAM grants name these exact role names.
+    precondition {
+      condition     = endswith(var.finance_roles.execution_role_arn, "/${module.naming.service_name}-execution") && endswith(var.finance_roles.task_role_arn, "/${module.naming.service_name}-task")
+      error_message = "finance_roles must name the roles ${module.naming.service_name}-execution and ${module.naming.service_name}-task (the names bootstrap creates and the apply role is scoped to)."
+    }
+  }
   security_group_id            = module.service.security_group_id
   referenced_security_group_id = var.gateway_security_group_id
   ip_protocol                  = "tcp"

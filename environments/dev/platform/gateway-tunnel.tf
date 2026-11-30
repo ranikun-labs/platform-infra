@@ -28,6 +28,24 @@ variable "gateway_additional_containers" {
   }
 }
 
+# Quick Tunnel rules (rollback safety): see modules/gateway-quick-tunnel-rules. The verdicts are checked by a
+# precondition (not a variable validation) so the same rule module serves the shared fixture test.
+module "gateway_quick_tunnel_rules" {
+  source             = "../../../modules/gateway-quick-tunnel-rules"
+  app_container_name = "${var.name_prefix}-gateway"
+  containers         = { for i, c in var.gateway_additional_containers : tostring(i) => c }
+}
+
+resource "terraform_data" "gateway_quick_tunnel_policy" {
+  count = length(var.gateway_additional_containers) == 0 ? 0 : 1
+  lifecycle {
+    precondition {
+      condition     = alltrue(values(module.gateway_quick_tunnel_rules.allowed))
+      error_message = "Gateway sidecar containers violate the Quick Tunnel rules: no cloudflared-quick, no --url/--hello-world or TUNNEL_URL/TUNNEL_HELLO_WORLD, no trycloudflare. A cloudflared sidecar must be a named Tunnel (command tunnel --no-autoupdate [allowed options] run, TUNNEL_TOKEN secret, no entryPoint)."
+    }
+  }
+}
+
 variable "gateway_additional_ecr_repository_arns" {
   description = "ECR repositories the Gateway execution role may pull for gateway_additional_containers images."
   type        = set(string)

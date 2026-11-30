@@ -52,6 +52,16 @@ variable "database_engine_version" {
   description = "Explicit Aurora PostgreSQL version supported by Serverless v2 in the selected region."
   type        = string
 }
+# Opt-in and OFF by default. Forces TLS on the Aurora server (rds.force_ssl). The default cluster parameter group cannot
+# change this parameter, so the custom group is needed. Enabling it modifies the live cluster and needs a DB reboot
+# (pending-reboot). Enable only in a separate, approved DB change window with a manual snapshot taken first. Client
+# verify-full is a separate per-service contract (carelog database_tls); do not couple the two.
+variable "enforce_ssl_parameter_group" {
+  description = "Create and attach a custom Aurora cluster parameter group with rds.force_ssl=1. Disabled by default."
+  type        = bool
+  default     = false
+}
+
 variable "database_name" {
   type    = string
   default = "app"

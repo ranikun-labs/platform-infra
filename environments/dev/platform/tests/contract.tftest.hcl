@@ -492,6 +492,7 @@ run "gateway_sidecar_alternative_path_keeps_two_containers" {
       image     = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       essential = true
       command   = ["tunnel", "--no-autoupdate", "run"]
+      secrets   = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
@@ -512,8 +513,10 @@ run "sidecar_paths_are_exclusive" {
   variables {
     enable_alb = false
     gateway_additional_containers = [{
-      name  = "cloudflared"
-      image = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
     }]
     gateway_cloudflared = {
       image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -522,6 +525,219 @@ run "sidecar_paths_are_exclusive" {
     }
   }
   expect_failures = [var.gateway_cloudflared]
+}
+
+# Gateway rollback safety: no task definition the IaC can register may carry a Quick Tunnel. Live :2 and :3 do.
+run "gateway_baseline_has_no_quick_tunnel" {
+  command = plan
+
+  variables {
+    enable_alb             = false
+    workload_public_ip     = true
+    certificate_arn        = null
+    alb_ingress_cidrs      = []
+    gateway_readiness_path = null
+    gateway_cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      !strcontains(module.gateway.baseline_container_definitions, "cloudflared-quick"),
+      !strcontains(module.gateway.baseline_container_definitions, "trycloudflare"),
+      !strcontains(module.gateway.baseline_container_definitions, "--url"),
+    ])
+    error_message = "The Gateway baseline task definition must not contain a Quick Tunnel container or command."
+  }
+  assert {
+    condition     = [for c in jsondecode(module.gateway.baseline_container_definitions) : c.name] == ["test-dev-gateway", "cloudflared"]
+    error_message = "The Gateway baseline must be the app plus the named Tunnel connector only."
+  }
+}
+
+# Quick Tunnel by container name (deny-list, even with the named-tunnel shape).
+run "quick_tunnel_name_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name      = "cloudflared-quick"
+      image     = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      essential = false
+      command   = ["tunnel", "--no-autoupdate", "run"]
+      secrets   = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# TUNNEL_URL env bypass with the named-tunnel command (deny-list only).
+run "quick_tunnel_url_env_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name        = "cloudflared"
+      image       = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command     = ["tunnel", "--no-autoupdate", "run"]
+      secrets     = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+      environment = [{ name = "TUNNEL_URL", value = "http://localhost:8080" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# Single-dash -url spelling in a non-cloudflared container name (allow-list does not apply, deny-list catches it).
+run "quick_tunnel_single_dash_url_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "tunnel-helper"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "-url", "http://localhost:8080"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# --hello-world demo tunnel hidden in a generic container (deny-list only).
+run "quick_tunnel_hello_world_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "helper"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["cloudflared", "--hello-world"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# Named-tunnel command without the TUNNEL_TOKEN secret (allow-list only).
+run "cloudflared_without_token_secret_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "run"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# Cloudflared command that is not exactly tunnel --no-autoupdate run (allow-list only).
+run "cloudflared_non_run_command_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# Named Tunnel with a legitimate extra option (allow-list keeps the prefix and final run, not an exact match).
+run "tunnel_extra_loglevel_option_is_allowed" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "--loglevel", "info", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+
+  assert {
+    condition     = length(jsondecode(module.gateway.baseline_container_definitions)) == 2
+    error_message = "A structurally allowed container must be accepted and kept beside the app."
+  }
+}
+
+# A non-app sidecar is checked by the allow-list, so a CORS value in a sidecar is rejected. The app's own CORS env is
+# covered by the shared fixture (allow_gateway_app_cors_env) and the release jq test.
+run "non_app_sidecar_with_cors_env_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name        = "helper"
+      image       = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      environment = [{ name = "SPRING_APPLICATION_JSON", value = "{\"spring\":{\"cloud\":{\"gateway\":{\"globalcors\":{\"add-to-simple-url-handler-mapping\":true}}}}}" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# Quick Tunnel flag in entryPoint with the = form (structural deny).
+run "quick_tunnel_url_in_entrypoint_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name       = "helper"
+      image      = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      entryPoint = ["cloudflared", "--url=http://localhost:8080"]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
+}
+
+# A --url flag inside the otherwise allowed named-tunnel shape (deny-list catches it).
+run "named_tunnel_with_url_flag_is_rejected" {
+  command = plan
+
+  variables {
+    enable_alb          = false
+    gateway_cloudflared = null
+    gateway_additional_containers = [{
+      name    = "cloudflared"
+      image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command = ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080", "run"]
+      secrets = [{ name = "TUNNEL_TOKEN", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-tunnel-abcdef" }]
+    }]
+    gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
+  }
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 run "sidecar_images_must_be_digest_pinned" {
