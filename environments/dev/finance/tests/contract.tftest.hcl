@@ -237,3 +237,15 @@ run "finance_uses_bootstrap_roles" {
     error_message = "The Finance service must keep its name and reference the bootstrap-managed roles."
   }
 }
+
+run "finance_roles_must_use_service_role_names" {
+  command = plan
+
+  variables {
+    finance_roles = {
+      execution_role_arn = "arn:aws:iam::111122223333:role/some-other-execution"
+      task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+    }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}

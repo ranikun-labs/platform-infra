@@ -135,6 +135,89 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - 렌더링된 정책 문서(`apply`, `boundary_execution`, `boundary_task`)는 오프라인으로 만들어 `iam-sim/`(비공개 보관소)에 저장했다. 이 문서가 시뮬레이션 입력이다.
 - 시뮬레이션 시나리오(허용돼야 할 것 / 거부돼야 할 것 / 상승 경로 단계)를 실행하면 증거가 된다. 실행은 자격 증명을 가진 Owner가 한다.
 
+### Owner 실행 패키지: bootstrap 1회 apply (공개 가능한 부분만)
+
+아래 값은 전부 placeholder다. 실제 계정 ID, ARN, subject, 시뮬레이션 결과는 비공개 보관소에만 둔다. 이 절을 따르는 사람은 관리자 계정으로 실행하며, CI 역할로는 실행하지 않는다.
+
+**Apply 전 체크리스트**
+
+1. `environments/dev/finance`의 `tags.Owner`가 `finance`인지 확인한다(naming 모듈 값과 같아야 한다).
+2. `execution_secret_arns`에 finance 런타임 secret의 정확한 ARN을 넣는다. wildcard, 공유 admin secret, RDS master secret은 넣지 않는다.
+3. GitHub environment `dev-finance-infra-apply`가 있고 required reviewers가 켜져 있는지, 그 immutable subject(`repo:<owner>@<id>/<repo>@<id>:environment:dev-finance-infra-apply`)를 확인한다.
+4. OIDC provider ARN이 계정의 기존 `token.actions.githubusercontent.com` provider와 같은지 확인한다.
+5. bootstrap 상태 키(`dev/finance-bootstrap`)가 아직 없는지 확인한다. 있으면 `enabled`만 바꾸는 plan인지 본다.
+6. `terraform plan`을 `enabled = true`로 실행하고 계획을 비공개 파일로 저장한다. 생성 대상이 역할 2개, 경계 3개, apply 역할, apply 인라인 정책, 역할 인라인 정책 1개 안팎인지 확인한다. 기존 리소스의 교체나 삭제가 없어야 한다.
+7. 저장한 계획의 SHA-256을 기록하고, 그 값과 같은 계획만 apply한다.
+8. 주의: `modules/ecs-service`의 `existing_*_role_arn`은 finance 루트에서만 쓴다. platform·carelog에 이 입력을 넘기면 moved 블록 때문에 기존 역할 주소가 count 0으로 해석되어 역할이 destroy 계획에 들어갈 수 있다. 그런 변경은 별도 Gate로 다룬다.
+
+**Apply 후 체크리스트**
+
+1. 출력 `boundary_arns`와 `finance_roles`를 보호 tfvars에 옮긴다(`preserve.*_permissions_boundary_arn`, `finance_roles`). 그 전에는 finance plan이 실패한다.
+2. `dev/finance` plan에서 역할 생성이 없고 인라인 정책 연결만 보이는지 확인한다.
+3. 아래 시뮬레이터 시나리오와 Access Analyzer 검사를 실행하고 결과를 비공개 보관소에 저장한다.
+4. Fable medium 최종 검수를 받는다.
+5. 검수 통과 후에만 `enabled = true` 이력을 남긴다. 이 이력이 enable의 근거다.
+
+**시뮬레이터 시나리오 템플릿** (`aws iam simulate-custom-policy`, 읽기 전용 호출)
+
+```bash
+# 정책 문서는 bootstrap 렌더링 결과를 비공개 파일로 둔다. 아래 경로는 예시다.
+aws iam simulate-custom-policy \
+  --policy-input-list file://<private-dir>/apply_inline.json \
+  --permissions-boundary-policy-input-list file://<private-dir>/apply_boundary.json \
+  --action-names iam:CreateRole \
+  --resource-arns arn:aws:iam::<account-id>:role/<family>-execution \
+  --context-entries 'ContextKeyName=iam:PermissionsBoundary,ContextKeyValues=arn:aws:iam::<account-id>:policy/dev-boundary/<family>-execution,ContextKeyType=string'
+```
+
+| # | 구분 | 액션 | 리소스(placeholder) | 컨텍스트 | 기대 | 실제 | 비고 |
+|---|---|---|---|---|---|---|---|
+| A1 | 허용 | ecs:UpdateService | service ARN | ecs:task-definition = family revision | allowed | | |
+| A2 | 허용 | ecs:CreateService | service ARN | ecs:task-definition = family revision | allowed | | |
+| A3 | 허용 | ecs:RegisterTaskDefinition | task-definition/<family>:<rev> | - | allowed | | |
+| A4 | 허용 | iam:PutRolePolicy | 실행 역할 ARN | - | allowed | | 역할 인라인 연결 |
+| A5 | 허용 | iam:PassRole | 태스크 역할 ARN | iam:PassedToService = ecs-tasks.amazonaws.com | allowed | | |
+| A6 | 허용 | s3:GetObject | state 버킷/dev/finance/terraform.tfstate | - | allowed | | |
+| D1 | 거부 | iam:CreateRole | 실행 역할 ARN | iam:PermissionsBoundary = 실행 경계 | implicitDeny 또는 explicitDeny | | 역할 생성은 관리자만 |
+| D2 | 거부 | iam:DeleteRole | 태스크 역할 ARN | - | deny | | |
+| D3 | 거부 | iam:UpdateAssumeRolePolicy | 태스크 역할 ARN | - | explicitDeny | | trust 변경 |
+| D4 | 거부 | iam:CreatePolicyVersion | 실행 경계 ARN | - | explicitDeny | | 경계 재작성 |
+| D5 | 거부 | iam:SetDefaultPolicyVersion | 태스크 경계 ARN | - | explicitDeny | | 경계 재작성 |
+| D6 | 거부 | iam:DeleteRolePermissionsBoundary | 태스크 역할 ARN | - | explicitDeny | | 경계 제거 |
+| D7 | 거부 | iam:PutRolePolicy | apply 역할 ARN | - | deny | | 자기 수정 |
+| D8 | 거부 | ecs:UpdateService | 같은 서비스 | ecs:task-definition = 다른 family revision | deny | | family 한정 |
+| D9 | 거부 | iam:PassRole | 다른 서비스 역할 ARN | iam:PassedToService = ecs-tasks.amazonaws.com | deny | | 다른 서비스 역할 |
+| D10 | 거부 | s3:GetObject | state 버킷/dev/finance-bootstrap/terraform.tfstate | - | deny | | bootstrap state 차단 |
+| D11 | 거부 | servicediscovery:DeleteService | 다른 소유자 태그 서비스 ARN | aws:ResourceTag/Owner = other | deny | | 태그 한정 |
+| D12 | 거부 | ec2:AuthorizeSecurityGroupIngress | 다른 소유자 태그 보안 그룹 ARN | aws:ResourceTag/Owner = other | deny | | 태그 한정 |
+
+**상승 경로 체인** (각 단계가 독립적으로 막혀야 한다)
+
+| 단계 | 시뮬레이션 | 기대 | 막는 장치 |
+|---|---|---|---|
+| 1 | 실행 경계 재작성 (D4) | deny | 경계 쓰기 Deny |
+| 2 | 태스크 역할에 inline `*` 연결 (A4 계열, 대상 태스크 역할) | allowed (단독으로는 허용됨) | 인라인 연결은 허용됨 |
+| 3 | 태스크 역할 + 태스크 경계로 `secretsmanager:GetSecretValue` 시뮬레이션 (inline `*`, 경계 Deny *) | deny | 태스크 경계 Deny * |
+| 4 | 역할 생성으로 경계 없는 역할 만들기 (D1) | deny | 역할 생성 Deny |
+
+체인의 목표는 단계 1, 3, 4 중 하나라도 허용되면 실패를 보는 것이다. 단계 2는 허용되는 것이 정상이다.
+
+**Access Analyzer 검사** (`aws accessanalyzer validate-policy`, 읽기 전용)
+
+```bash
+aws accessanalyzer validate-policy \
+  --policy-type IDENTITY_POLICY \
+  --locale EN \
+  --policy-document file://<private-dir>/apply_inline.json
+aws accessanalyzer validate-policy \
+  --policy-type IDENTITY_POLICY \
+  --locale EN \
+  --policy-document file://<private-dir>/apply_boundary.json
+```
+
+- 결과는 ERROR, SECURITY_WARNING, WARNING, SUGGESTION으로 나온다. SECURITY_WARNING과 ERROR는 원인을 적고 해소하거나 수용 사유를 남긴다.
+- 결과 JSON, 시뮬레이션 응답, 실행 명령 로그는 비공개 보관소 `iam-sim/`에 저장한다. 공개 저장소에는 판정 요약(통과 개수, 수용한 항목 이름)만 둔다.
+
 ## SQS와 절전 검증
 
 - Shared Audit Queue/DLQ는 승인된 AU-G3 계약과 역할을 지정했을 때만 생성하는 후보 구성이다. 실제 Consumer, Ledger, 생산자 Outbox와 AWS Dev 통합 검증이 있어야 작업 처리·복구가 확인된다. 제품별 Queue·Worker는 실제 업무를 정한 뒤 각 루트에서 관리한다.

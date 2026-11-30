@@ -172,7 +172,7 @@ run "boundary_covers_inline_grants" {
     condition = alltrue([for s in data.aws_iam_policy_document.apply_grants.statement :
       s.effect == "Deny" || alltrue([for r in s.resources :
         anytrue([for c in flatten([for bs in data.aws_iam_policy_document.apply_boundary_coarse.statement : tolist(bs.resources)]) :
-          can(regex("^${replace(c, "*", ".*")}$", r))
+          can(regex("^${replace(replace(c, ".", "\\."), "*", ".*")}$", r))
         ])
       ])
     ])
