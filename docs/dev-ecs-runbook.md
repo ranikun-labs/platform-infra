@@ -117,6 +117,18 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 9. 신뢰 정책은 코드(`assume_role_source_conditions`, `ecs-tasks.amazonaws.com`)로 정해진다. 신뢰 내용 변경은 PR과 environment 승인으로만 들어온다.
 10. 알려진 한계: `ecs:RegisterTaskDefinition`은 family 리소스로 한정했지만 Cloud Map 서비스 ID는 정책 시점에 모른다(태그 한정으로 대체). `iam:AttachRolePolicy`는 ECS 실행 정책 ARN만 허용한다(명시적 Deny).
 
+**개정 (검수 d112711 반영)**
+
+- **크기 한도 분리:** 관리형 경계는 서비스 단위 상한이고, 정확한 권한은 apply 역할의 inline 정책에 둔다. 측정값(공백 제외): 관리형 경계 4,333자(한도 6,144), inline 허용 목록 6,868자(역할 inline 한도 10,240). `terraform test`(finance-bootstrap, `policy_document_quotas`)가 이 한도를 계속 검사한다. 경계는 inline 허용 목록의 서비스를 모두 포함하는지도 검사한다(`boundary_covers_inline_grants`).
+- **trust 변경:** apply 역할에는 `iam:UpdateAssumeRolePolicy`가 없고 명시적으로 Deny된다. trust 변경은 bootstrap(관리자)로만 한다.
+- **잔여:** `CreateRole`로 역할을 만들 때 trust 문서 내용은 IAM 조건으로 제한할 수 없다. 역할을 새로 만드는 시점에만 생기는 위험이므로, 생성 전에 plan의 trust 문서를 Owner가 검토한다.
+- **CreateService:** family revision 조건(`ecs:task-definition`)이 붙었다. UpdateService는 `ArnLikeIfExists`다. 요청에 TD가 없는 drain·설정 변경은 허용된다.
+- **Cloud Map:** create는 `aws:RequestTag/Owner`, update·delete는 `aws:ResourceTag/Owner`로 한정된다.
+- **서비스 레지스트리 하이재킹(잔여):** ECS `serviceRegistries`·`loadBalancers`로 다른 서비스의 Cloud Map 등록이나 target group을 지정하는 것을 IAM 조건으로 막을 수 없다. 실제 거부 여부는 enable 직후 dev에서 한 번 시도해 확인한다. 탐지는 EventBridge(CreateService/UpdateService)로 보완한다.
+- **Owner 태그:** `dev/finance` 루트가 `tags.Owner = "finance"`를 강제한다(validation). 보안 그룹과 Cloud Map 한정이 이 값에 의존한다.
+- **상태 접근:** `s3:ListBucket` prefix는 `dev/finance/`와 `dev/finance/*`뿐이다(bootstrap 키 `dev/finance-bootstrap`은 나열되지 않는다). workspace는 default만 쓴다(`scripts/dev-terraform`이 다른 workspace를 거부). `env:/` 접두사는 필요 없다.
+- **테스트 연결:** `scripts/tests`의 Python 테스트(jq 동등성 포함)는 validate 워크플로의 platform job에서 실행된다.
+
 **시뮬레이션과 Access Analyzer 증거 (차단됨, 미수행)**
 
 - `aws iam simulate-custom-policy`(apply 정책 + 경계 조합)와 `aws accessanalyzer validate-policy`는 자격 증명이 필요한 read-only API다. 이 세션에서는 자격 증명 사용이 보안 분류기에서 거부되어 실행하지 않았다. 다른 프로필로 우회하지 않았다.

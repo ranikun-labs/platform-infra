@@ -49,3 +49,7 @@ jobs:
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
+      - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
+        if: matrix.root == 'platform'
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
