@@ -15,6 +15,9 @@ shared = {
 
 gateway_security_group_id = "sg-0000000000000000a"
 
+# Copy the exact ARN output by the approved administrator-owned finance-bootstrap root.
+finance_discovery_service_arn = "arn:aws:servicediscovery:ap-northeast-2:123456789012:service/srv-0000000000000000"
+
 # Finance network (required). DEV subnets are IGW-backed with no NAT or VPC endpoints, so the task needs a public IP
 # (same as the live core and carelog services). assign_public_ip must be true; the root rejects false.
 # Boundary ARNs and assume_role_source_conditions follow the live carelog/core roles. The finance boundary policy
