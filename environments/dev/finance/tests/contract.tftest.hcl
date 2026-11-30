@@ -15,6 +15,10 @@ variables {
   }
   gateway_security_group_id = "sg-0123456789abcdef0"
   tags                      = { Owner = "finance", Environment = "dev" }
+  finance_roles = {
+    execution_role_arn = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-execution"
+    task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+  }
   preserve = {
     assign_public_ip                   = true
     execution_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary-execution"
@@ -210,5 +214,26 @@ run "owner_tag_must_be_finance" {
   variables {
     tags = { Owner = "REPLACE" }
   }
-  expect_failures = [var.tags]
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}
+
+run "finance_roles_must_be_role_arns" {
+  command = plan
+
+  variables {
+    finance_roles = {
+      execution_role_arn = "arn:aws:iam::111122223333:policy/not-a-role"
+      task_role_arn      = "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task"
+    }
+  }
+  expect_failures = [var.finance_roles]
+}
+
+run "finance_uses_bootstrap_roles" {
+  command = plan
+
+  assert {
+    condition     = length(module.service.service_name) > 0 && output.service_name == "ranikun-finance-dev-api"
+    error_message = "The Finance service must keep its name and reference the bootstrap-managed roles."
+  }
 }

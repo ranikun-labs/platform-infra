@@ -43,7 +43,7 @@ run "defaults_match_previous_behavior" {
   command = plan
 
   assert {
-    condition     = aws_iam_role.execution.permissions_boundary == null && aws_iam_role.app.permissions_boundary == null
+    condition     = aws_iam_role.execution[0].permissions_boundary == null && aws_iam_role.app[0].permissions_boundary == null
     error_message = "Without preservation inputs the roles must carry no permissions boundary."
   }
   assert {
@@ -72,7 +72,7 @@ run "live_preserve_inputs_reach_resources" {
   }
 
   assert {
-    condition     = aws_iam_role.execution.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary-execution" && aws_iam_role.app.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary-task"
+    condition     = aws_iam_role.execution[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary-execution" && aws_iam_role.app[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary-task"
     error_message = "Each role must carry its own permissions boundary."
   }
   assert {

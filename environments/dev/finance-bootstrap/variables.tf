@@ -49,15 +49,6 @@ variable "execution_secret_arns" {
   }
 }
 
-variable "service_owner_tag" {
-  description = "Value of the Owner tag on Finance resources. Security groups and Cloud Map services are scoped by this resource tag, so the Finance root must set tags.Owner to the same value."
-  type        = string
-  default     = "finance"
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]{1,64}$", var.service_owner_tag))
-    error_message = "service_owner_tag must be a simple tag value."
-  }
-}
 
 variable "github_oidc_provider_arn" {
   description = "The account's existing GitHub OIDC provider. Must match exactly."

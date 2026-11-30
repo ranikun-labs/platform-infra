@@ -8,16 +8,21 @@
 #       * inline grant set (aws_iam_role_policy.apply, role inline quota 10,240): the exact permissions.
 #     Effective permissions = intersection. The explicit Deny statements constrain both documents.
 #   - Role writes are limited to the two exact Finance role ARNs and to the exact boundary for each role.
-#   - Security groups and Cloud Map services are scoped by the Owner resource tag (service_owner_tag).
+#   - Security groups and Cloud Map services are scoped by the Owner resource tag (finance-naming owner_tag).
 #   - Every name below is a live-pattern name: policy/dev-boundary/<role-name> with the live path /dev-boundary/.
 #
 # Live facts this follows (read-only, see runbook): live core and carelog boundaries use the same path and naming;
 # live task boundary is Deny * (no task permissions); live execution boundary uses exact secret ARNs; live deploy
 # role limits ecs:RegisterTaskDefinition to task-definition/<family>:* and UpdateService to ecs:task-definition.
 
+module "naming" {
+  source = "../../../modules/finance-naming"
+}
+
 locals {
   on          = var.enabled ? 1 : 0
-  svc         = "ranikun-finance-dev-api"
+  svc         = module.naming.service_name
+  owner       = module.naming.owner_tag
   apply_name  = "ranikun-finance-dev-infra-apply"
   acct        = var.aws_account_id
   cluster_arn = var.shared.cluster_arn
@@ -128,7 +133,7 @@ data "aws_iam_policy_document" "apply_grants" {
     condition {
       test     = "StringEquals"
       variable = "aws:RequestTag/Owner"
-      values   = [var.service_owner_tag]
+      values   = [local.owner]
     }
   }
   statement {
@@ -138,7 +143,7 @@ data "aws_iam_policy_document" "apply_grants" {
     condition {
       test     = "StringEquals"
       variable = "aws:ResourceTag/Owner"
-      values   = [var.service_owner_tag]
+      values   = [local.owner]
     }
   }
   statement {
@@ -154,7 +159,7 @@ data "aws_iam_policy_document" "apply_grants" {
     condition {
       test     = "StringEquals"
       variable = "aws:RequestTag/Owner"
-      values   = [var.service_owner_tag]
+      values   = [local.owner]
     }
   }
   statement {
@@ -169,7 +174,7 @@ data "aws_iam_policy_document" "apply_grants" {
     condition {
       test     = "StringEquals"
       variable = "aws:RequestTag/Owner"
-      values   = [var.service_owner_tag]
+      values   = [local.owner]
     }
   }
   statement {
@@ -179,7 +184,7 @@ data "aws_iam_policy_document" "apply_grants" {
     condition {
       test     = "StringEquals"
       variable = "aws:ResourceTag/Owner"
-      values   = [var.service_owner_tag]
+      values   = [local.owner]
     }
   }
   statement {
@@ -206,30 +211,11 @@ data "aws_iam_policy_document" "apply_iam" {
     actions   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"]
     resources = [local.exec_role_arn, local.task_role_arn]
   }
-  statement {
-    sid       = "CreateExecutionRoleWithExecutionBoundaryOnly"
-    actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
-    resources = [local.exec_role_arn]
-    condition {
-      test     = "StringEquals"
-      variable = "iam:PermissionsBoundary"
-      values   = [local.exec_boundary]
-    }
-  }
-  statement {
-    sid       = "CreateTaskRoleWithTaskBoundaryOnly"
-    actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
-    resources = [local.task_role_arn]
-    condition {
-      test     = "StringEquals"
-      variable = "iam:PermissionsBoundary"
-      values   = [local.task_boundary]
-    }
-  }
-  # Trust is not in this list: UpdateAssumeRolePolicy is denied below and trust changes go through bootstrap only.
+  # Role lifecycle (create, delete, trust, boundary) is bootstrap-only: see DenyRoleLifecycle below. Role inline
+  # policies and managed attachments remain, bounded by the Finance boundaries that bootstrap attached to each role.
   statement {
     sid       = "FinanceRolesManage"
-    actions   = ["iam:DeleteRole", "iam:TagRole", "iam:UntagRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+    actions   = ["iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"]
     resources = [local.exec_role_arn, local.task_role_arn]
   }
   statement {
@@ -264,9 +250,9 @@ data "aws_iam_policy_document" "apply_denies" {
     resources = ["*"]
   }
   statement {
-    sid       = "DenyTrustChangesOutsideBootstrap"
+    sid       = "DenyRoleLifecycleAndTrust"
     effect    = "Deny"
-    actions   = ["iam:UpdateAssumeRolePolicy"]
+    actions   = ["iam:CreateRole", "iam:DeleteRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole"]
     resources = ["*"]
   }
   statement {
@@ -346,7 +332,7 @@ resource "aws_iam_policy" "boundary_execution" {
   path        = "/dev-boundary/"
   description = "Permission boundary (candidate) for the Finance execution role."
   policy      = data.aws_iam_policy_document.boundary_execution.json
-  tags        = { Owner = var.service_owner_tag, ManagedBy = "terraform-bootstrap" }
+  tags        = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
 }
 
 resource "aws_iam_policy" "boundary_task" {
@@ -355,7 +341,7 @@ resource "aws_iam_policy" "boundary_task" {
   path        = "/dev-boundary/"
   description = "Permission boundary (candidate) for the Finance task role. Deny all, like live."
   policy      = data.aws_iam_policy_document.boundary_task.json
-  tags        = { Owner = var.service_owner_tag, ManagedBy = "terraform-bootstrap" }
+  tags        = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
 }
 
 resource "aws_iam_policy" "boundary_apply" {
@@ -364,7 +350,7 @@ resource "aws_iam_policy" "boundary_apply" {
   path        = "/dev-boundary/"
   description = "Permission boundary (candidate) for the Finance infra apply role. Coarse upper bound."
   policy      = data.aws_iam_policy_document.apply_boundary.json
-  tags        = { Owner = var.service_owner_tag, ManagedBy = "terraform-bootstrap" }
+  tags        = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
 }
 
 data "aws_iam_policy_document" "apply_trust" {
@@ -387,12 +373,50 @@ data "aws_iam_policy_document" "apply_trust" {
   }
 }
 
+# Finance task and execution roles: created and trust-bound only here (administrator). The Finance root attaches inline
+# policies to them. Trust mirrors the module contract: ECS tasks, with the confused-deputy source conditions.
+data "aws_iam_policy_document" "finance_task_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.acct]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:ecs:${var.region}:${local.acct}:*"]
+    }
+  }
+}
+
+resource "aws_iam_role" "finance_execution" {
+  count                = local.on
+  name                 = "${local.svc}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.finance_task_trust.json
+  permissions_boundary = aws_iam_policy.boundary_execution[0].arn
+  tags                 = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
+}
+
+resource "aws_iam_role" "finance_task" {
+  count                = local.on
+  name                 = "${local.svc}-task"
+  assume_role_policy   = data.aws_iam_policy_document.finance_task_trust.json
+  permissions_boundary = aws_iam_policy.boundary_task[0].arn
+  tags                 = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
+}
+
 resource "aws_iam_role" "apply" {
   count                = local.on
   name                 = local.apply_name
   assume_role_policy   = data.aws_iam_policy_document.apply_trust.json
   permissions_boundary = aws_iam_policy.boundary_apply[0].arn
-  tags                 = { Owner = var.service_owner_tag, ManagedBy = "terraform-bootstrap" }
+  tags                 = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
 }
 
 resource "aws_iam_role_policy" "apply" {

@@ -2,6 +2,26 @@ locals {
   execution_secret_arns = var.cloudflared == null ? var.execution_secret_arns : setunion(
     var.execution_secret_arns, toset([var.cloudflared.token_secret_arn])
   )
+
+  # Roles are created here unless the caller supplies existing ones (bootstrap-managed, for example Finance). The
+  # inline policies below always attach to the role in use.
+  create_execution_role = var.existing_execution_role_arn == null
+  create_task_role      = var.existing_task_role_arn == null
+  execution_role_arn    = local.create_execution_role ? aws_iam_role.execution[0].arn : var.existing_execution_role_arn
+  task_role_arn         = local.create_task_role ? aws_iam_role.app[0].arn : var.existing_task_role_arn
+  execution_role_name   = regex("[^/]+$", local.execution_role_arn)
+  task_role_name        = regex("[^/]+$", local.task_role_arn)
+}
+
+# Address moves for roots that created these roles before the count was introduced (state moves, not replacements).
+moved {
+  from = aws_iam_role.execution
+  to   = aws_iam_role.execution[0]
+}
+
+moved {
+  from = aws_iam_role.app
+  to   = aws_iam_role.app[0]
 }
 
 data "aws_caller_identity" "current" {}
@@ -39,12 +59,14 @@ resource "aws_cloudwatch_log_group" "service" {
   tags              = var.tags
 }
 resource "aws_iam_role" "execution" {
+  count                = local.create_execution_role ? 1 : 0
   name                 = "${var.name}-execution"
   assume_role_policy   = data.aws_iam_policy_document.assume.json
   permissions_boundary = var.execution_permissions_boundary_arn
   tags                 = var.tags
 }
 resource "aws_iam_role" "app" {
+  count                = local.create_task_role ? 1 : 0
   name                 = "${var.name}-task"
   assume_role_policy   = data.aws_iam_policy_document.assume.json
   permissions_boundary = var.task_permissions_boundary_arn
@@ -79,12 +101,12 @@ data "aws_iam_policy_document" "execution" {
   }
 }
 resource "aws_iam_role_policy" "execution" {
-  role   = aws_iam_role.execution.id
+  role   = local.execution_role_name
   policy = data.aws_iam_policy_document.execution.json
 }
 resource "aws_iam_role_policy" "app" {
   count  = var.app_policy_json == null ? 0 : 1
-  role   = aws_iam_role.app.id
+  role   = local.task_role_name
   policy = var.app_policy_json
 }
 resource "aws_security_group" "service" {
@@ -121,8 +143,8 @@ resource "aws_ecs_task_definition" "baseline" {
   network_mode             = "awsvpc"
   cpu                      = tostring(var.cpu)
   memory                   = tostring(var.memory)
-  execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.app.arn
+  execution_role_arn       = local.execution_role_arn
+  task_role_arn            = local.task_role_arn
   skip_destroy             = true
   dynamic "volume" {
     for_each = var.volume_names

@@ -49,16 +49,18 @@ run "enabled_contract" {
     ])
     error_message = "The apply role must trust exactly the immutable environment subject (no wildcard)."
   }
-  # Every CreateRole grant names one exact Finance role ARN and only that role's exact boundary.
+  # Role lifecycle is bootstrap-only: no Allow grants CreateRole, DeleteRole, UpdateAssumeRolePolicy or boundary changes.
   assert {
-    condition = alltrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
-      !contains(s.actions, "iam:CreateRole") || try(
-        length(s.resources) == 1 && (
-          (tolist(s.resources)[0] == "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-execution" && tolist(s.condition)[0].values[0] == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-execution" && tolist(s.condition)[0].variable == "iam:PermissionsBoundary")
-          || (tolist(s.resources)[0] == "arn:aws:iam::111122223333:role/ranikun-finance-dev-api-task" && tolist(s.condition)[0].values[0] == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-task" && tolist(s.condition)[0].variable == "iam:PermissionsBoundary")
-      ), false)
+    condition = !anytrue([for s in concat(data.aws_iam_policy_document.apply_grants.statement, data.aws_iam_policy_document.apply_iam.statement, data.aws_iam_policy_document.apply_denies.statement) :
+      s.effect != "Deny" && anytrue([for a in s.actions : contains(["iam:CreateRole", "iam:DeleteRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole"], a)])
     ])
-    error_message = "iam:CreateRole must target exactly one of the two Finance role ARNs and require that role's exact boundary."
+    error_message = "The apply role must not be granted any role lifecycle, trust or boundary-change action."
+  }
+  assert {
+    condition = anytrue([for s in data.aws_iam_policy_document.apply_denies.statement :
+      s.effect == "Deny" && contains(s.actions, "iam:CreateRole") && contains(s.actions, "iam:DeleteRole") && contains(s.actions, "iam:UpdateAssumeRolePolicy") && contains(s.actions, "iam:PutRolePermissionsBoundary")
+    ])
+    error_message = "CreateRole, DeleteRole, UpdateAssumeRolePolicy and boundary changes must be explicitly denied to the apply role."
   }
   # No Allow grants any boundary write, even through a wildcard resource.
   assert {
@@ -165,6 +167,17 @@ run "boundary_covers_inline_grants" {
     enabled = true
   }
 
+  # Resource-level coverage: each inline grant resource matches a coarse-boundary Allow resource pattern.
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.apply_grants.statement :
+      s.effect == "Deny" || alltrue([for r in s.resources :
+        anytrue([for c in flatten([for bs in data.aws_iam_policy_document.apply_boundary_coarse.statement : tolist(bs.resources)]) :
+          can(regex("^${replace(c, "*", ".*")}$", r))
+        ])
+      ])
+    ])
+    error_message = "Every inline grant resource must be covered by a coarse-boundary resource pattern."
+  }
   # Action-level coverage: each inline grant action matches at least one coarse-boundary Allow pattern (* = any run).
   assert {
     condition = alltrue([for s in data.aws_iam_policy_document.apply_grants.statement :
@@ -209,5 +222,31 @@ run "create_service_is_family_scoped" {
       contains(s.actions, "ecs:CreateService") && try(tolist(s.condition)[0].variable == "ecs:task-definition" && tolist(s.condition)[0].test == "ArnLike", false)
     ])
     error_message = "ecs:CreateService must require the finance task-definition family."
+  }
+}
+
+# The Finance roles are created by bootstrap with the Finance boundaries and the ECS-tasks trust (source conditions).
+run "finance_roles_created_here_with_trust" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_iam_role.finance_execution[0].name == "ranikun-finance-dev-api-execution" && aws_iam_role.finance_task[0].name == "ranikun-finance-dev-api-task"
+    error_message = "Bootstrap must own the Finance execution and task roles under their reserved names."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.finance_task_trust.statement) == 1 && length([for p in data.aws_iam_policy_document.finance_task_trust.statement[0].principals : p if p.type == "Service" && contains(tolist(p.identifiers), "ecs-tasks.amazonaws.com")]) == 1 && length(data.aws_iam_policy_document.finance_task_trust.statement[0].principals) == 1
+    error_message = "Finance role trust must be ECS tasks only."
+  }
+  assert {
+    condition     = strcontains(jsonencode(data.aws_iam_policy_document.finance_task_trust.statement[0].condition), "\"aws:SourceAccount\"") && strcontains(jsonencode(data.aws_iam_policy_document.finance_task_trust.statement[0].condition), "\"111122223333\"")
+    error_message = "Finance role trust must require aws:SourceAccount equal to the account."
+  }
+  assert {
+    condition     = strcontains(jsonencode(data.aws_iam_policy_document.finance_task_trust.statement[0].condition), "\"aws:SourceArn\"")
+    error_message = "Finance role trust must carry an aws:SourceArn condition."
   }
 }

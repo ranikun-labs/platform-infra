@@ -71,10 +71,22 @@ variable "runtime" {
 variable "tags" {
   type    = map(string)
   default = {}
-  # The finance-bootstrap apply role scopes security groups and Cloud Map services by this Owner tag. Must match.
+}
+
+# Roles are created and bound to permission boundaries by the finance-bootstrap root (administrator). This root only
+# attaches inline policies to them. Copy the bootstrap outputs here after the bootstrap apply.
+variable "finance_roles" {
+  type = object({
+    execution_role_arn = string
+    task_role_arn      = string
+  })
   validation {
-    condition     = try(var.tags["Owner"], "") == "finance"
-    error_message = "tags.Owner must be \"finance\": the infra apply role scopes security groups and Cloud Map services by this tag."
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", var.finance_roles.execution_role_arn))
+    error_message = "finance_roles.execution_role_arn must be an IAM role ARN without a path."
+  }
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", var.finance_roles.task_role_arn))
+    error_message = "finance_roles.task_role_arn must be an IAM role ARN without a path."
   }
 }
 

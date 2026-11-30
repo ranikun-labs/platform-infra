@@ -142,3 +142,23 @@ variable "service_discovery_custom_health_check" {
   type        = bool
   default     = true
 }
+
+# Existing roles (ARNs) to use instead of creating them. Null creates the roles as before. Finance uses roles created and
+# bound to permission boundaries by the bootstrap root, so the infra apply role cannot create or redefine trust.
+variable "existing_execution_role_arn" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.existing_execution_role_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", coalesce(var.existing_execution_role_arn, "")))
+    error_message = "existing_execution_role_arn must be an IAM role ARN without a path."
+  }
+}
+
+variable "existing_task_role_arn" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.existing_task_role_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:role/[^/]+$", coalesce(var.existing_task_role_arn, "")))
+    error_message = "existing_task_role_arn must be an IAM role ARN without a path."
+  }
+}
