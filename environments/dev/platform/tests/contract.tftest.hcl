@@ -574,7 +574,7 @@ run "quick_tunnel_name_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # TUNNEL_URL env bypass with the named-tunnel command (deny-list only).
@@ -593,7 +593,7 @@ run "quick_tunnel_url_env_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # Single-dash -url spelling in a non-cloudflared container name (allow-list does not apply, deny-list catches it).
@@ -610,7 +610,7 @@ run "quick_tunnel_single_dash_url_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # --hello-world demo tunnel hidden in a generic container (deny-list only).
@@ -627,7 +627,7 @@ run "quick_tunnel_hello_world_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # Named-tunnel command without the TUNNEL_TOKEN secret (allow-list only).
@@ -644,7 +644,7 @@ run "cloudflared_without_token_secret_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # Cloudflared command that is not exactly tunnel --no-autoupdate run (allow-list only).
@@ -662,7 +662,7 @@ run "cloudflared_non_run_command_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # Named Tunnel with a legitimate extra option (allow-list keeps the prefix and final run, not an exact match).
@@ -722,7 +722,7 @@ run "quick_tunnel_url_in_entrypoint_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 # A --url flag inside the otherwise allowed named-tunnel shape (deny-list catches it).
@@ -740,7 +740,7 @@ run "named_tunnel_with_url_flag_is_rejected" {
     }]
     gateway_additional_ecr_repository_arns = ["arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"]
   }
-  expect_failures = [var.gateway_additional_containers]
+  expect_failures = [terraform_data.gateway_quick_tunnel_policy]
 }
 
 run "sidecar_images_must_be_digest_pinned" {
