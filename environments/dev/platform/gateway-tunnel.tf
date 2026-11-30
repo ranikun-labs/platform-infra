@@ -27,7 +27,7 @@ variable "gateway_additional_containers" {
     condition = alltrue(flatten([for c in var.gateway_additional_containers : [
       for item in concat(try(c.environment, []), try(c.secrets, [])) :
       !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(try(item.name, "")), "/[^a-z0-9]/", "")) &&
-      (!contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(try(item.name, "")), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", try(item.value, "")))) &&
+      (!contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(try(item.name, "")), "/[^a-z0-9]/", "")) || !(can(regex("(?i)open[._-]?ai[._-]?api[._-]?key", try(item.value, ""))) || can(regex("(?i)\"openai\"[[:space:]]*:[[:space:]]*\\{[^}]*\"api[-_]?key\"[[:space:]]*:", try(item.value, ""))))) &&
       !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", try(item.valueFrom, "")))
     ]]))
     error_message = "Gateway sidecars must not receive OpenAI key aliases or reference the Core OpenAI secret."

@@ -41,11 +41,7 @@ variable "core_openai_secret" {
     var.core_openai_secret.kms_key_arn)))
     error_message = "core_openai_secret.kms_key_arn requires enabled = true and must be a customer-managed key ID ARN in this account and region (not an alias ARN, and not aws/secretsmanager)."
   }
-  # The key must come only from secrets[]; a same-named entry in core_runtime.secrets would be silently overridden by merge.
-  validation {
-    condition     = !contains(keys(var.core_runtime.secrets), "OPENAI_API_KEY")
-    error_message = "core_runtime.secrets must not contain OPENAI_API_KEY; use core_openai_secret."
-  }
+
 }
 
 locals {

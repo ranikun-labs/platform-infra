@@ -295,7 +295,7 @@ run "rejects_duplicate_openai_key_in_core_secrets" {
       secret_arn                   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/core/openai-AbCdEf"
     }
   }
-  expect_failures = [var.core_openai_secret, var.core_runtime]
+  expect_failures = [var.core_runtime]
 }
 
 # Regression cases are review candidates; hosted CI must run them at the exact head.
@@ -359,4 +359,20 @@ run "rejects_jvm_openai_override" {
     core_runtime = merge(var.core_runtime, { environment = { JAVA_TOOL_OPTIONS = "-Dplatform.shared-ai.openai.api-key=test-only" } })
   }
   expect_failures = [var.core_runtime]
+}
+
+run "permits_noncredential_openai_model_and_timeout" {
+  command = plan
+  variables {
+    core_runtime = merge(var.core_runtime, {
+      environment = {
+        SPRING_APPLICATION_JSON = "{\"platform\":{\"shared-ai\":{\"openai\":{\"model\":\"test-model\"}}}}"
+        JAVA_TOOL_OPTIONS       = "-Dplatform.shared-ai.openai.timeout=30s"
+      }
+    })
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.core_openai_secret_read) == 0 && !contains(keys(output.core_container_secrets), "OPENAI_API_KEY")
+    error_message = "Non-credential model and timeout settings do not enable secret injection."
+  }
 }

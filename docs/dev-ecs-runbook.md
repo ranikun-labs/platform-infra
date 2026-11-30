@@ -263,7 +263,7 @@ aws accessanalyzer validate-policy \
 
 ### 전송 경로 (TLS)
 
-- **내부 홉은 평문 HTTP다.** Gateway→Core, Gateway→Carelog, Core→Carelog가 해당한다. DEV에는 사설 CA(ACM PCA)와 내부 TLS 인증서가 없다는 것을 TLS·PKI 점검 기록(Owner 보관)에서 확인했다. 이 키는 내부 홉을 지나지 않는다.
+- **내부 전송은 구성별로 다르다.** 기본 Gateway→Core·Gateway→Carelog와 기본 Core→Carelog는 HTTP다. 별도 opt-in dual-auth 구성은 사설 CA truststore와 8443 프록시를 통한 Core→Carelog TLS 경로를 구성할 수 있다. 어느 경로가 실제 배포에 적용됐는지는 확인되지 않았다. 이 OpenAI 키는 해당 내부 요청에 전달하지 않는다.
 - **두 외부 경로를 따로 확인한다.** ECS 실행 역할의 Secrets Manager 읽기는 Secrets Manager에 대한 HTTPS 경로(승인된 NAT 또는 적절한 VPC endpoint)와 IAM·endpoint 정책이 필요하다. Core 애플리케이션의 `api.openai.com` 호출은 별도의 HTTPS 인터넷 egress(NAT 또는 승인된 프록시 등)가 필요하다. Secrets Manager VPC endpoint만으로 OpenAI API에 도달하지 못한다. `workload_public_ip` 기본값은 false이며 실제 라우팅·DNS·방화벽·프록시와 공개 IP 여부는 미검증이다.
 
 ## SQS와 절전 검증

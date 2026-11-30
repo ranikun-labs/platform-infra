@@ -31,7 +31,7 @@ variable "gateway_runtime" {
     condition = alltrue([for k in concat(keys(var.gateway_runtime.environment), keys(var.gateway_runtime.secrets)) :
       !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(k), "/[^a-z0-9]/", ""))
       ]) && alltrue([for k, v in var.gateway_runtime.environment :
-      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", v))
+      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !(can(regex("(?i)open[._-]?ai[._-]?api[._-]?key", v)) || can(regex("(?i)\"openai\"[[:space:]]*:[[:space:]]*\\{[^}]*\"api[-_]?key\"[[:space:]]*:", v)))
     ]) && alltrue([for arn in values(var.gateway_runtime.secrets) : !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", arn))])
     error_message = "Gateway must not receive an OpenAI key alias or reference the Core OpenAI secret."
   }
@@ -73,7 +73,7 @@ variable "core_runtime" {
     condition = alltrue([for k in concat(keys(var.core_runtime.environment), keys(var.core_runtime.secrets)) :
       !contains(["openaiapikey", "platformsharedaiopenaiapikey", "springaiopenaiapikey"], replace(lower(k), "/[^a-z0-9]/", ""))
       ]) && alltrue([for k, v in var.core_runtime.environment :
-      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !can(regex("(?i)open[._-]?ai", v))
+      !contains(["springapplicationjson", "javatooloptions", "jdkjavaoptions", "javaoptions"], replace(lower(k), "/[^a-z0-9]/", "")) || !(can(regex("(?i)open[._-]?ai[._-]?api[._-]?key", v)) || can(regex("(?i)\"openai\"[[:space:]]*:[[:space:]]*\\{[^}]*\"api[-_]?key\"[[:space:]]*:", v)))
     ]) && alltrue([for arn in values(var.core_runtime.secrets) : !can(regex("(?i)^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:ranikun/dev/core/openai-", arn))])
     error_message = "Core runtime must not supply OpenAI key aliases or reference the dedicated secret outside core_openai_secret."
   }
