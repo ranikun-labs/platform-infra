@@ -59,10 +59,13 @@ variable "runtime" {
     })
     log_retention_days = number
   })
-  # New Finance service: its DB credentials must come from the app role secret, never the shared DB admin secret.
+  # New Finance service: DB credentials must come from the app role secret. Reject the shared admin secret and the RDS
+  # managed master secret (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads.
   validation {
-    condition     = !anytrue([for v in values(var.runtime.secrets) : strcontains(v, "/shared-db-admin")])
-    error_message = "runtime.secrets must not reference ranikun/dev/shared-db-admin. Use the Finance application DB role secret."
+    condition = !anytrue([for v in concat(values(var.runtime.secrets), tolist(var.runtime.execution_secret_arns)) :
+      strcontains(v, "shared-db-admin") || strcontains(v, "secret:rds!")
+    ])
+    error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the shared DB admin secret (shared-db-admin) or the RDS managed master secret (rds!cluster-…). Use the Finance application DB role secret."
   }
 }
 variable "tags" {

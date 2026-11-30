@@ -98,7 +98,13 @@ run "preserve_requires_public_ip_on_igw_subnets" {
   command = plan
 
   variables {
-    preserve = { assign_public_ip = false }
+    # Only assign_public_ip is wrong here; boundaries and source conditions are valid so this is the failing rule.
+    preserve = {
+      assign_public_ip                   = false
+      execution_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary-execution"
+      task_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary-task"
+      assume_role_source_conditions      = true
+    }
   }
   expect_failures = [var.preserve]
 }
@@ -126,9 +132,45 @@ run "preserve_rejects_non_policy_boundary" {
   command = plan
 
   variables {
-    preserve = { assign_public_ip = true, execution_permissions_boundary_arn = "dev-boundary-execution" }
+    # Only the boundary format is wrong: the second boundary is valid and the trust conditions are on.
+    preserve = {
+      assign_public_ip                   = true
+      execution_permissions_boundary_arn = "dev-boundary-execution"
+      task_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary-task"
+      assume_role_source_conditions      = true
+    }
   }
   expect_failures = [var.preserve]
+}
+
+run "preserve_requires_boundaries" {
+  command = plan
+
+  variables {
+    preserve = { assign_public_ip = true, assume_role_source_conditions = true }
+  }
+  expect_failures = [var.preserve]
+}
+
+run "rds_master_secret_is_rejected_for_finance" {
+  command = plan
+
+  variables {
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = {}
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:rds!cluster-0123456789abcdef-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
 }
 
 run "preserve_requires_iam_contract" {
