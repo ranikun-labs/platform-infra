@@ -96,22 +96,32 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 
 ## Finance 권한 경계와 apply 역할 (코드 후보, 미생성)
 
-`environments/dev/finance/permission-candidates.tf`는 기본 off다(`permission_candidates.enabled = false`는 아무것도 만들지 않는다). 아래 항목은 Owner 승인 전에 하지 않는다. 이 저장소에서 IAM 정책과 역할을 만들거나 apply하지 않았다.
-
-- **경계 정책 (2개 + apply용 1개):** `policy/dev-boundary/ranikun-finance-dev-api-execution`, `policy/dev-boundary/ranikun-finance-dev-api-task`, `policy/dev-boundary/ranikun-finance-dev-infra-apply`. 경로와 이름은 live core·carelog 역할의 `dev-boundary/<role-name>` 패턴을 따른다. 기존 정책 문서는 저장소에 없고 IaC 밖에서 만들어졌으므로, 생성 전에 read-only로 `iam get-policy`/`get-policy-version`을 조회해 패턴을 확인한다.
-- **apply 역할:** `ranikun-finance-dev-infra-apply`. 신뢰 조건은 GitHub OIDC aud와 **정확한** environment subject 하나다(와일드카드 금지). 권한 경계는 자기 자신의 역할과 경계를 바꾸지 못하며, `ranikun-finance-dev-api-*` 이름만 다룬다. 한계: `ecs:RegisterTaskDefinition`, Cloud Map 액션은 리소스 한정이 안 되어 `*`를 쓴다.
+- **위치:** `environments/dev/finance-bootstrap` (state key `dev/finance-bootstrap`). 경계 정책 3개(`dev-boundary/ranikun-finance-dev-api-{execution,task}`, `dev-boundary/ranikun-finance-dev-infra-apply`)와 apply 역할 `ranikun-finance-dev-infra-apply`를 둔다. `dev/finance` 루트에는 이 리소스가 없다. 그래서 apply 역할은 자기 역할과 경계를 고칠 수 없다.
+- **기본값:** `enabled = false`이면 아무것도 계획되지 않는다. 이 저장소에서 IAM 정책·역할을 만들거나 apply하지 않았다.
+- **실행 주체:** 관리자 1회 bootstrap만. CI는 이 루트를 실행하지 않는다. 이후 Finance 루트 apply는 apply 역할로 한다.
+- **신뢰:** GitHub OIDC `aud = sts.amazonaws.com`과 정확한 불변 subject 하나. 형식은 `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<name>`(live 형식, ID 필수). 이름만 쓴 subject와 와일드카드는 거부된다.
+- **권한 상한:** apply 역할의 허용 목록과 경계 문서는 같다. 여기에 명시적 Deny를 더한다: 경계 쓰기(CreatePolicyVersion, SetDefaultPolicyVersion, DeletePolicy 등), `DeleteRolePermissionsBoundary`, 자기 역할·경계 변경. 경계 문서에도 `iam:*` Deny가 있다. task 경계는 live와 같은 `Deny *`다.
+- **IAM 쓰기 범위:** `iam:CreateRole`은 정확한 역할 ARN 2개(`ranikun-finance-dev-api-execution`, `-task`)와 그 역할의 정확한 경계에만 허용된다. 나머지 역할 쓰기도 같은 2개 ARN으로 한정된다.
+- **리소스 한정:** ECS 서비스 `UpdateService`는 `ecs:task-definition`이 이 family일 때만 허용된다. Cloud Map Update/Delete, 보안 그룹 변경은 리소스 태그 `Owner = service_owner_tag`로 한정된다. 생성은 VPC와 `aws:RequestTag/Owner`로 한정된다.
 
 **Owner가 apply 전에 확인할 항목**
 
-1. live 경계 정책 문서(read-only)와 후보 문서를 비교해 패턴과 권한 범위가 맞는지 확인한다.
-2. 실행 경로: 관리자 계정으로 한 번 bootstrap apply해 경계 정책과 apply 역할을 만든다. 이후 CI는 이 역할을 쓴다. CI 계획 역할로 IAM을 만들 수 없다.
-3. GitHub environment `dev-finance-infra-apply`가 존재하고, required reviewers 보호를 켰는지 확인한다. 신뢰 subject는 이 이름과 정확히 같아야 한다.
-4. OIDC provider ARN이 계정의 기존 provider와 같은지 확인한다.
-5. 생성 후 출력 `permission_candidate_boundary_arns`의 ARN을 보호 tfvars의 `preserve.execution_permissions_boundary_arn`·`task_permissions_boundary_arn`에 넣는다. 그 전에는 finance plan이 실패한다.
-6. 경계의 리소스 범위를 실제 값과 맞춘다. ECR 저장소 ARN은 `runtime.ecr_repository_arn`과 같아야 하고, secret 접두사 `ranikun/dev/finance/*`는 실제 앱 secret 이름과 같아야 한다. 실행 경계가 좁으면 기동이 실패하고, 넓으면 권한이 과하다.
-7. 태스크 경계는 `app_policy_json`이 경계 안에 있는지 확인한다. 밖에 있는 권한은 실효 권한이 되지 않는다.
-8. 상태 버킷 이름 `ranikun-dev-tfstate-<account>`과 접두사 `dev/finance/*`가 실제 backend와 같은지 확인한다.
-9. apply 역할 자신의 변경(경계·신뢰 조건)은 IaC로 불가능하다. 관리자만 바꿀 수 있다.
+1. live 경계 정책 문서(read-only `iam get-policy-version`)와 후보 문서를 비교한다. 패턴과 범위가 맞는지 본다.
+2. `environments/dev/finance`의 `tags.Owner`를 `service_owner_tag`(기본 `finance`)와 같게 설정한다. 보안 그룹과 Cloud Map 한정이 이 태그에 의존한다.
+3. `execution_secret_arns`에 필요한 **정확한** finance 런타임 secret ARN을 넣는다. 비어 있으면 실행 경계가 닫혀서 기동이 실패한다. 공유 secret(`shared-identity/*`, `shared-db-admin`)은 finance에 필요한 것만 넣는다. admin secret은 finance에 넣지 않는다.
+4. GitHub environment `dev-finance-infra-apply`를 만들고 required reviewers를 켠다. `apply_oidc_subject`는 그 environment의 live immutable 값과 정확히 같아야 한다.
+5. OIDC provider ARN이 계정 기존 `token.actions.githubusercontent.com`과 같은지 확인한다(validation이 정확 일치를 강제한다).
+6. 관리자 bootstrap apply 후 출력 `boundary_arns`를 보호 tfvars의 `preserve.execution_permissions_boundary_arn`·`task_permissions_boundary_arn`에 넣는다. 그 전에는 finance plan이 실패한다.
+7. `app_policy_json`은 task 경계 `Deny *` 때문에 효과가 없다. 태스크 권한이 필요하면 별도 승인 후 경계를 넓힌다.
+8. 상태 버킷 `ranikun-dev-tfstate-<account>`와 접두사 `dev/finance`가 실제 backend와 같은지 확인한다.
+9. 신뢰 정책은 코드(`assume_role_source_conditions`, `ecs-tasks.amazonaws.com`)로 정해진다. 신뢰 내용 변경은 PR과 environment 승인으로만 들어온다.
+10. 알려진 한계: `ecs:RegisterTaskDefinition`은 family 리소스로 한정했지만 Cloud Map 서비스 ID는 정책 시점에 모른다(태그 한정으로 대체). `iam:AttachRolePolicy`는 ECS 실행 정책 ARN만 허용한다(명시적 Deny).
+
+**시뮬레이션과 Access Analyzer 증거 (차단됨, 미수행)**
+
+- `aws iam simulate-custom-policy`(apply 정책 + 경계 조합)와 `aws accessanalyzer validate-policy`는 자격 증명이 필요한 read-only API다. 이 세션에서는 자격 증명 사용이 보안 분류기에서 거부되어 실행하지 않았다. 다른 프로필로 우회하지 않았다.
+- 렌더링된 정책 문서(`apply`, `boundary_execution`, `boundary_task`)는 오프라인으로 만들어 `iam-sim/`(비공개 보관소)에 저장했다. 이 문서가 시뮬레이션 입력이다.
+- 시뮬레이션 시나리오(허용돼야 할 것 / 거부돼야 할 것 / 상승 경로 단계)를 실행하면 증거가 된다. 실행은 자격 증명을 가진 Owner가 한다.
 
 ## SQS와 절전 검증
 
