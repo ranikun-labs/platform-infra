@@ -68,6 +68,13 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 `cloudflared-quick`, `--url`, `trycloudflare`가 없는지 확인한다. IaC의 `tests/contract.tftest.hcl` `gateway_baseline_has_no_quick_tunnel`도 같은 조건을 plan 단계에서 검사한다.
 - **정리:** 이전 revision(`:2`, `:3`)은 서비스가 참조하지 않게 된 뒤에도 deregister하지 않는다. 참조 중인 서비스의 자동 롤백을 막지 못하므로, 보존 기간이 지난 뒤 릴리스 책임자가 목록에서 제외한다.
 
+### Core
+
+- **금지:** `ranikun-platform-dev-core:2`로 롤백하지 않는다. 이 revision의 `PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET`은 gateway-internal Secret을 참조한다. platform 적용으로 Core 실행 role의 `gateway-internal` 권한이 inline 정책에서 제거되므로 task가 Secret을 읽지 못하고 시작에 실패한다.
+- **호환 롤백 대상:** `core:3`(현재 라이브, gateway-internal을 참조하지 않으며 후보 baseline과 env·secret이 같다) 또는 platform 적용 후 IaC가 등록한 새 baseline revision이다.
+- **DB 스키마:** Core는 Flyway 데이터소스를 가진다. 이전 revision으로 돌아가기 전에 적용된 마이그레이션이 그 revision과 호환되는지 확인한다. 호환되지 않으면 롤백 대신 forward fix를 택한다.
+- **사전 조건:** 롤백 전 Aurora 수동 스냅샷을 만들고 `available`을 확인한다(Serverless v2 auto-pause 중에는 PITR 창이 멈춰 있을 수 있다).
+
 ## SQS와 절전 검증
 
 - Shared Audit Queue/DLQ는 승인된 AU-G3 계약과 역할을 지정했을 때만 생성하는 후보 구성이다. 실제 Consumer, Ledger, 생산자 Outbox와 AWS Dev 통합 검증이 있어야 작업 처리·복구가 확인된다. 제품별 Queue·Worker는 실제 업무를 정한 뒤 각 루트에서 관리한다.
