@@ -26,6 +26,11 @@ variable "gateway_runtime" {
     ] : contains(keys(var.gateway_runtime.secrets), k)])
     error_message = "With dev_dual_auth enabled, gateway_runtime.secrets must reference PLATFORM_GATEWAY_INTERNAL_SECRET and PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET."
   }
+  # The Core-dedicated OpenAI key must never reach the Gateway task.
+  validation {
+    condition     = !contains(keys(var.gateway_runtime.environment), "OPENAI_API_KEY") && !contains(keys(var.gateway_runtime.secrets), "OPENAI_API_KEY")
+    error_message = "gateway_runtime must not carry OPENAI_API_KEY; the key is Core-only (core_openai_secret)."
+  }
 }
 variable "core_runtime" {
   description = "Baseline task settings; override revisions must use the correct roles and service container name."
@@ -54,6 +59,12 @@ variable "core_runtime" {
     condition     = !var.dev_dual_auth.enabled || var.core_truststore == null || !contains(concat(keys(var.core_runtime.environment), keys(var.core_runtime.secrets)), "JAVA_TOOL_OPTIONS")
     error_message = "core_runtime must not set JAVA_TOOL_OPTIONS when core_truststore is set; the truststore setting owns it."
   }
+  # OpenAI key is injected only through core_openai_secret (secrets[]). A plaintext env value would leak into the task
+  # definition and bypass the Secrets Manager read scope.
+  validation {
+    condition     = !contains(keys(var.core_runtime.environment), "OPENAI_API_KEY")
+    error_message = "core_runtime.environment must not contain OPENAI_API_KEY; use core_openai_secret."
+  }
 }
 
 # Composed container inputs. The dual-auth maps override runtime values on the keys they name; dev_dual_auth
@@ -67,7 +78,7 @@ locals {
   gateway_container_secrets   = merge(var.gateway_runtime.secrets, local.gateway_dual_secrets)
   gateway_container_execution = setunion(var.gateway_runtime.execution_secret_arns, toset(values(local.gateway_dual_secrets)))
   core_container_environment  = merge(var.core_runtime.environment, local.core_dual_env, local.core_truststore_env, { PLATFORM_CORE_PORT = "8081" })
-  core_container_secrets      = merge(var.core_runtime.secrets, local.core_dual_secrets)
+  core_container_secrets      = merge(var.core_runtime.secrets, local.core_dual_secrets, local.core_openai_secret_map)
   core_container_execution    = setunion(var.core_runtime.execution_secret_arns, toset(values(local.core_dual_secrets)))
 
   # Core truststore (dev_dual_auth + core_truststore). The init container writes /run/carelog-trust/cacerts; the app
