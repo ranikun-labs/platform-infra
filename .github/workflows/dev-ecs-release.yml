@@ -124,6 +124,16 @@ jobs:
             ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
           ' <<<"$task" >/dev/null
+          # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
+          # release (no new revision copies it) and any restore to it. Tokens: cloudflared-quick, trycloudflare, -url
+          # (covers --url), TUNNEL_URL env, --hello-world.
+          quick_tunnel_filter='[.taskDefinition.containerDefinitions[]? | tostring] | any(test("cloudflared-quick|trycloudflare|-url|TUNNEL_URL|hello-world"; "i")) | not'
+          if [[ "$WORKLOAD" == gateway ]]; then
+            if ! jq -e "$quick_tunnel_filter" <<<"$task" >/dev/null; then
+              echo "Gateway release blocked: previous revision $previous carries a Quick Tunnel. Establish a quick-free COMPLETED baseline revision first (see docs/dev-ecs-runbook.md)." >&2
+              exit 1
+            fi
+          fi
           # Database migrations must run separately; rolling back an image cannot reverse DDL.
           if [[ "$WORKLOAD" != gateway ]]; then
             if ! jq -e --arg container "$CONTAINER" '
@@ -144,6 +154,9 @@ jobs:
             with_entries(select(.value != null)) |
             .containerDefinitions |= map(if .name == $container then .image = $image else . end)
           ' <<<"$task" > "$RUNNER_TEMP/task-definition.json"
+          if [[ "$WORKLOAD" == gateway ]]; then
+            jq -e '[.containerDefinitions[]? | tostring] | any(test("cloudflared-quick|trycloudflare|-url|TUNNEL_URL|hello-world"; "i")) | not' "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
+          fi
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
           [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]]
           # Recheck just before update to avoid overwriting a release that started meanwhile.
