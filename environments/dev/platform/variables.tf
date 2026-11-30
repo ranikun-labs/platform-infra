@@ -152,7 +152,7 @@ variable "dev_dual_auth" {
     carelog_enrollment_secret_arn = optional(string)
     # Must equal Carelog's internal identity claims secret (Carelog side: CARELOG_INTERNAL_IDENTITY_CLAIMS_SERVICE_SECRET).
     product_claims_secret_arn = optional(string)
-    finance_service_name      = optional(string, "dev-finance")
+    finance_service_name      = optional(string, "ranikun-finance-dev-api")
     finance_container_port    = optional(number, 8080)
     # Required when enabled (no default). Must match the Valkey endpoint actually in use; true only once managed Valkey TLS is verified end to end (see README).
     redis_tls_enabled = optional(bool)
