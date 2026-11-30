@@ -43,6 +43,12 @@ jobs:
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
+      - name: Test shared ECS service module (role inputs, preservation)
+        if: matrix.root == 'platform'
+        working-directory: modules/ecs-service
+        run: |
+          terraform init -backend=false -input=false
+          terraform test -no-color
       - name: Test shared Quick Tunnel rule module
         if: matrix.root == 'platform'
         working-directory: modules/gateway-quick-tunnel-rules
