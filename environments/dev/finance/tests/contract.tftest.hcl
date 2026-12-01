@@ -191,7 +191,7 @@ run "preserve_requires_iam_contract" {
   expect_failures = [var.preserve]
 }
 
-# Default (allow_shared_db_admin_secret = false): the shared admin secret is rejected by the gateway-resource precondition.
+# Default (allow_shared_db_admin_secret = false): the shared admin secret is rejected by the runtime validation.
 run "db_admin_secret_is_rejected_for_finance" {
   command = plan
 
@@ -210,15 +210,16 @@ run "db_admin_secret_is_rejected_for_finance" {
       log_retention_days     = 7
     }
   }
-  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+  expect_failures = [var.runtime]
 }
 
-# DEV-only opt-in accepts exactly the DEV shared admin secret.
+# DEV-only opt-in accepts exactly the approved DEV shared admin secret ARN (password selector stripped to base ARN).
 run "db_admin_secret_is_accepted_with_dev_opt_in" {
   command = plan
 
   variables {
     allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
     runtime = {
       container_port         = 8080
       image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -236,16 +237,69 @@ run "db_admin_secret_is_accepted_with_dev_opt_in" {
 
   assert {
     condition     = output.container_secrets["SPRING_DATASOURCE_PASSWORD"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::"
-    error_message = "With allow_shared_db_admin_secret = true the DEV shared admin secret must plan."
+    error_message = "With allow_shared_db_admin_secret = true the approved DEV shared admin secret must plan."
   }
 }
 
-# The opt-in is scoped to the DEV secret name; any other shared-db-admin secret stays rejected.
+# The ECS JSON-key selector ::username:: on the exact approved ARN is the same secret and is accepted.
+run "db_admin_exact_arn_with_username_selector_is_accepted" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:username::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  assert {
+    condition     = output.container_secrets["SPRING_DATASOURCE_PASSWORD"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:username::"
+    error_message = "The exact approved ARN with a ::username:: selector must plan under the DEV opt-in."
+  }
+}
+
+# A similar name (-backup suffix) is a different secret and must not match the approved ARN.
+run "db_admin_similar_backup_name_is_rejected" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-backup-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-backup-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
+}
+
+# A different environment name (prod/shared-db-admin) is rejected even with the DEV opt-in.
 run "db_admin_opt_in_rejects_other_admin_secret" {
   command = plan
 
   variables {
     allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
     runtime = {
       container_port         = 8080
       image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -260,7 +314,86 @@ run "db_admin_opt_in_rejects_other_admin_secret" {
       log_retention_days     = 7
     }
   }
-  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+  expect_failures = [var.runtime]
+}
+
+# Same name in another account must not match, even with the DEV opt-in.
+run "db_admin_other_account_arn_is_rejected" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:ranikun/dev/shared-db-admin-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
+}
+
+# Default false must reject the shared admin secret even on a targeted plan of the ECS service (no gateway rule in scope).
+run "db_admin_rejected_on_targeted_service_plan" {
+  command = plan
+
+  plan_options {
+    target = [module.service]
+  }
+
+  variables {
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [var.runtime]
+}
+
+# The opt-in requires the approved ARN, and the ARN input must stay null without the opt-in.
+run "db_admin_opt_in_requires_approved_arn" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+  }
+  expect_failures = [var.shared_db_admin_secret_arn]
+}
+
+run "db_admin_arn_must_be_null_without_opt_in" {
+  command = plan
+
+  variables {
+    shared_db_admin_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
+  }
+  expect_failures = [var.shared_db_admin_secret_arn]
+}
+
+run "db_admin_approved_arn_rejects_backup_name" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-backup-AbCdEf"
+  }
+  expect_failures = [var.shared_db_admin_secret_arn]
 }
 
 # The RDS managed master secret stays rejected even with the DEV opt-in.
@@ -269,6 +402,7 @@ run "rds_master_secret_is_rejected_with_dev_opt_in" {
 
   variables {
     allow_shared_db_admin_secret = true
+    shared_db_admin_secret_arn   = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"
     runtime = {
       container_port         = 8080
       image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

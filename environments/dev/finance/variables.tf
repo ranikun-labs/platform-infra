@@ -60,24 +60,47 @@ variable "runtime" {
     log_retention_days = number
   })
   # New Finance service: DB credentials must come from the app role secret. Reject the RDS managed master secret
-  # (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads. The shared admin
-  # secret is guarded by a precondition in main.tf because it can be opted in via allow_shared_db_admin_secret, and
-  # variable validation cannot read other variables.
+  # (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads.
   validation {
     condition = !anytrue([for v in concat(values(var.runtime.secrets), tolist(var.runtime.execution_secret_arns)) :
       strcontains(v, "secret:rds!")
     ])
     error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the RDS managed master secret (rds!cluster-…). Use the Finance application DB role secret."
   }
+  # Shared DB admin secret. Compared on the base Secrets Manager ARN (ECS valueFrom JSON-key / version selectors such as
+  # ":password::" are stripped), so a similar name (…-backup) or another account's ARN cannot match the approved ARN.
+  # Accepted only when allow_shared_db_admin_secret = true AND the base ARN equals shared_db_admin_secret_arn exactly.
+  validation {
+    condition = !anytrue([for b in [for v in concat(values(var.runtime.secrets), tolist(var.runtime.execution_secret_arns)) :
+      try(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+", v), v)] :
+      strcontains(b, "shared-db-admin") && !(var.allow_shared_db_admin_secret && b == var.shared_db_admin_secret_arn)
+    ])
+    error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the shared DB admin secret (shared-db-admin). DEV-only exception: allow_shared_db_admin_secret = true and shared_db_admin_secret_arn set to the approved DEV ARN. Use the Finance application DB role secret."
+  }
 }
 
 # DEV-only temporary opt-in for the shared Aurora admin secret (ranikun/dev/shared-db-admin), matching Carelog's current
-# DEV wiring. Default false keeps the guard on. Only that exact DEV secret name is accepted when true. Never set in
-# prod: prod must use per-service DB users.
+# DEV wiring. Default false keeps the guard on. Never set in prod: prod must use per-service DB users.
 variable "allow_shared_db_admin_secret" {
   description = "DEV-only temporary acceptance of the shared DB admin secret (ranikun/dev/shared-db-admin). Must stay false outside DEV; prod must use per-service DB users."
   type        = bool
   default     = false
+}
+
+# The exact base ARN (no JSON-key/version suffix) of the approved DEV shared admin secret. Required when the opt-in is
+# true and must be null otherwise, so the opt-in can never be satisfied by a name pattern alone.
+variable "shared_db_admin_secret_arn" {
+  description = "Exact base Secrets Manager ARN of the approved DEV shared admin secret. Required with allow_shared_db_admin_secret = true; null otherwise."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.shared_db_admin_secret_arn == null || can(regex("^arn:aws:secretsmanager:${var.region}:${var.aws_account_id}:secret:ranikun/dev/shared-db-admin-[A-Za-z0-9]{6}$", var.shared_db_admin_secret_arn))
+    error_message = "shared_db_admin_secret_arn must be the exact base ARN of ranikun/dev/shared-db-admin in this account and region (no JSON-key or version suffix)."
+  }
+  validation {
+    condition     = var.allow_shared_db_admin_secret ? var.shared_db_admin_secret_arn != null : var.shared_db_admin_secret_arn == null
+    error_message = "shared_db_admin_secret_arn is required when allow_shared_db_admin_secret = true and must be null otherwise."
+  }
 }
 variable "tags" {
   type    = map(string)
