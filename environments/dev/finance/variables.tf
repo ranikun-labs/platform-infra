@@ -59,14 +59,25 @@ variable "runtime" {
     })
     log_retention_days = number
   })
-  # New Finance service: DB credentials must come from the app role secret. Reject the shared admin secret and the RDS
-  # managed master secret (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads.
+  # New Finance service: DB credentials must come from the app role secret. Reject the RDS managed master secret
+  # (rds!cluster-…) in every place a secret ARN can enter: container secrets and execution reads. The shared admin
+  # secret is guarded by a precondition in main.tf because it can be opted in via allow_shared_db_admin_secret, and
+  # variable validation cannot read other variables.
   validation {
     condition = !anytrue([for v in concat(values(var.runtime.secrets), tolist(var.runtime.execution_secret_arns)) :
-      strcontains(v, "shared-db-admin") || strcontains(v, "secret:rds!")
+      strcontains(v, "secret:rds!")
     ])
-    error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the shared DB admin secret (shared-db-admin) or the RDS managed master secret (rds!cluster-…). Use the Finance application DB role secret."
+    error_message = "runtime.secrets and runtime.execution_secret_arns must not reference the RDS managed master secret (rds!cluster-…). Use the Finance application DB role secret."
   }
+}
+
+# DEV-only temporary opt-in for the shared Aurora admin secret (ranikun/dev/shared-db-admin), matching Carelog's current
+# DEV wiring. Default false keeps the guard on. Only that exact DEV secret name is accepted when true. Never set in
+# prod: prod must use per-service DB users.
+variable "allow_shared_db_admin_secret" {
+  description = "DEV-only temporary acceptance of the shared DB admin secret (ranikun/dev/shared-db-admin). Must stay false outside DEV; prod must use per-service DB users."
+  type        = bool
+  default     = false
 }
 variable "tags" {
   type    = map(string)

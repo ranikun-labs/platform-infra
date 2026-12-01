@@ -191,6 +191,7 @@ run "preserve_requires_iam_contract" {
   expect_failures = [var.preserve]
 }
 
+# Default (allow_shared_db_admin_secret = false): the shared admin secret is rejected by the gateway-resource precondition.
 run "db_admin_secret_is_rejected_for_finance" {
   command = plan
 
@@ -204,6 +205,79 @@ run "db_admin_secret_is_rejected_for_finance" {
       environment            = {}
       secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::" }
       execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}
+
+# DEV-only opt-in accepts exactly the DEV shared admin secret.
+run "db_admin_secret_is_accepted_with_dev_opt_in" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  assert {
+    condition     = output.container_secrets["SPRING_DATASOURCE_PASSWORD"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/shared-db-admin-AbCdEf:password::"
+    error_message = "With allow_shared_db_admin_secret = true the DEV shared admin secret must plan."
+  }
+}
+
+# The opt-in is scoped to the DEV secret name; any other shared-db-admin secret stays rejected.
+run "db_admin_opt_in_rejects_other_admin_secret" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = { SPRING_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:prod/shared-db-admin-AbCdEf:password::" }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:prod/shared-db-admin-AbCdEf"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+  expect_failures = [aws_vpc_security_group_ingress_rule.gateway]
+}
+
+# The RDS managed master secret stays rejected even with the DEV opt-in.
+run "rds_master_secret_is_rejected_with_dev_opt_in" {
+  command = plan
+
+  variables {
+    allow_shared_db_admin_secret = true
+    runtime = {
+      container_port         = 8080
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/finance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/finance"
+      cpu                    = 256
+      memory                 = 512
+      environment            = {}
+      secrets                = {}
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:rds!cluster-0123456789abcdef-AbCdEf"]
       execution_kms_key_arns = []
       health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
       log_retention_days     = 7
