@@ -126,8 +126,9 @@ run "default_containers_match_origin" {
 run "dev_dual_auth_enabled_plans_with_secret_arns" {
   command = plan
   variables {
-    carelog_enrollment_origin = "https://dev-carelog.dev.internal:8443"
-    carelog_claims_origin     = "https://dev-carelog.dev.internal:8443"
+    carelog_enrollment_origin            = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin                = "https://dev-carelog.dev.internal:8443"
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
     core_truststore = {
       trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
       ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
@@ -169,6 +170,14 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
   assert {
     condition     = output.gateway_container_environment["PLATFORM_GATEWAY_FINANCE_BE_URI"] == "http://ranikun-finance-dev-api.dev.internal:8080"
     error_message = "Gateway Finance route must use the Finance service name and port."
+  }
+  assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOGREGISTRATIONALLOWEDORIGINS"] == "https://carelog-fe-dev.ranikunlabs.workers.dev"
+    error_message = "Gateway task definition env must carry the DEV Carelog frontend origin for registration CORS."
+  }
+  assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED"] == "true"
+    error_message = "Registration CORS only takes effect when the Gateway registration flag is on."
   }
   assert {
     condition     = module.core.service_name != null && module.gateway.service_name != null
@@ -793,4 +802,182 @@ run "carelog_origin_matches_carelog_output_shape" {
     condition     = var.carelog_enrollment_origin == var.carelog_claims_origin
     error_message = "Enrollment and claims use the same Carelog origin (one TLS listener)."
   }
+}
+
+run "carelog_registration_origin_rejects_path_wildcard_and_http" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev/"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_rejects_wildcard" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://*.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_rejects_plain_http" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["http://carelog-fe-dev.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_requires_dev_dual_auth" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+# Port checks run with dual-auth enabled so that the port validation is the only one that can fail.
+run "carelog_registration_origin_accepts_explicit_port_in_range" {
+  command = plan
+  variables {
+    carelog_enrollment_origin = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin     = "https://dev-carelog.dev.internal:8443"
+    core_truststore = {
+      trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
+    }
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:8443", "https://carelog-fe-dev.ranikunlabs.workers.dev:65535"]
+    gateway_runtime = merge(var.gateway_runtime, {
+      environment = {
+        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
+        PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
+        PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
+        PLATFORM_GATEWAY_REDIS_PORT       = "6379"
+        PLATFORM_GATEWAY_REDIS_KEY_PREFIX = "platform:gateway:"
+      }
+      secrets = {
+        PLATFORM_GATEWAY_INTERNAL_SECRET         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/gateway-internal-AbCdEf"
+        PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      }
+    })
+    core_runtime = merge(var.core_runtime, {
+      environment = {
+        PLATFORM_IDENTITY_REDIS_HOST     = "platform-valkey.dev.internal"
+        PLATFORM_IDENTITY_REDIS_PORT     = "6379"
+        PLATFORM_IDENTITY_DATASOURCE_URL = "jdbc:postgresql://platform-db.dev.internal:5432/platform"
+      }
+      secrets = {
+        PLATFORM_IDENTITY_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-user-AbCdEf"
+        PLATFORM_IDENTITY_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-password-AbCdEf"
+        PLATFORM_IDENTITY_JWT_SECRET_KEY      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-jwt-AbCdEf"
+      }
+    })
+    dev_dual_auth = {
+      enabled                            = true
+      redis_tls_enabled                  = false
+      jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+      carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+      product_claims_secret_arn          = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf"
+    }
+  }
+
+  assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOGREGISTRATIONALLOWEDORIGINS"] == "https://carelog-fe-dev.ranikunlabs.workers.dev:8443,https://carelog-fe-dev.ranikunlabs.workers.dev:65535"
+    error_message = "Explicit ports 1-65535 (including 8443) must be accepted and passed through to the Gateway env."
+  }
+}
+
+run "carelog_registration_origin_rejects_port_65536" {
+  command = plan
+  variables {
+    carelog_enrollment_origin = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin     = "https://dev-carelog.dev.internal:8443"
+    core_truststore = {
+      trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
+    }
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:65536"]
+    gateway_runtime = merge(var.gateway_runtime, {
+      environment = {
+        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
+        PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
+        PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
+        PLATFORM_GATEWAY_REDIS_PORT       = "6379"
+        PLATFORM_GATEWAY_REDIS_KEY_PREFIX = "platform:gateway:"
+      }
+      secrets = {
+        PLATFORM_GATEWAY_INTERNAL_SECRET         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/gateway-internal-AbCdEf"
+        PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      }
+    })
+    core_runtime = merge(var.core_runtime, {
+      environment = {
+        PLATFORM_IDENTITY_REDIS_HOST     = "platform-valkey.dev.internal"
+        PLATFORM_IDENTITY_REDIS_PORT     = "6379"
+        PLATFORM_IDENTITY_DATASOURCE_URL = "jdbc:postgresql://platform-db.dev.internal:5432/platform"
+      }
+      secrets = {
+        PLATFORM_IDENTITY_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-user-AbCdEf"
+        PLATFORM_IDENTITY_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-password-AbCdEf"
+        PLATFORM_IDENTITY_JWT_SECRET_KEY      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-jwt-AbCdEf"
+      }
+    })
+    dev_dual_auth = {
+      enabled                            = true
+      redis_tls_enabled                  = false
+      jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+      carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+      product_claims_secret_arn          = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf"
+    }
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_rejects_port_zero" {
+  command = plan
+  variables {
+    carelog_enrollment_origin = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin     = "https://dev-carelog.dev.internal:8443"
+    core_truststore = {
+      trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
+    }
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:0"]
+    gateway_runtime = merge(var.gateway_runtime, {
+      environment = {
+        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
+        PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
+        PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
+        PLATFORM_GATEWAY_REDIS_PORT       = "6379"
+        PLATFORM_GATEWAY_REDIS_KEY_PREFIX = "platform:gateway:"
+      }
+      secrets = {
+        PLATFORM_GATEWAY_INTERNAL_SECRET         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/gateway-internal-AbCdEf"
+        PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      }
+    })
+    core_runtime = merge(var.core_runtime, {
+      environment = {
+        PLATFORM_IDENTITY_REDIS_HOST     = "platform-valkey.dev.internal"
+        PLATFORM_IDENTITY_REDIS_PORT     = "6379"
+        PLATFORM_IDENTITY_DATASOURCE_URL = "jdbc:postgresql://platform-db.dev.internal:5432/platform"
+      }
+      secrets = {
+        PLATFORM_IDENTITY_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-user-AbCdEf"
+        PLATFORM_IDENTITY_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-password-AbCdEf"
+        PLATFORM_IDENTITY_JWT_SECRET_KEY      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-jwt-AbCdEf"
+      }
+    })
+    dev_dual_auth = {
+      enabled                            = true
+      redis_tls_enabled                  = false
+      jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+      carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+      product_claims_secret_arn          = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf"
+    }
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
 }

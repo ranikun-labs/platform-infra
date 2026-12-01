@@ -118,6 +118,26 @@ variable "carelog_claims_origin" {
   }
 }
 
+# Gateway CORS allow-list for the public Carelog registration route (platform.gateway.carelog-registration-allowed-origins).
+# Exact https origins of the Carelog frontend only: no wildcard, path, query, fragment, userinfo or trailing slash. Not a secret.
+# Takes effect only through the dev_dual_auth Gateway env, so it is rejected when dual-auth is off (it would be a silent no-op).
+variable "carelog_registration_allowed_origins" {
+  type        = list(string)
+  default     = []
+  description = "Exact https origins of the DEV Carelog frontend allowed to call the Gateway registration route (CORS). Empty denies all cross-origin registration. Requires dev_dual_auth.enabled."
+  validation {
+    condition = alltrue([for o in var.carelog_registration_allowed_origins :
+      can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$", o)) &&
+      try(tonumber(regexall(":([0-9]+)$", o)[0][0]) >= 1 && tonumber(regexall(":([0-9]+)$", o)[0][0]) <= 65535, true)
+    ])
+    error_message = "carelog_registration_allowed_origins entries must be exact https origins: scheme and host, optional port in 1-65535, no path, query, fragment, userinfo, wildcard or trailing slash."
+  }
+  validation {
+    condition     = length(var.carelog_registration_allowed_origins) == 0 || var.dev_dual_auth.enabled
+    error_message = "carelog_registration_allowed_origins only applies through dev_dual_auth; enable dev_dual_auth or leave it empty."
+  }
+}
+
 # Core trust for the Carelog enrollment CA. The init image is built FROM the exact Core image digest with the PUBLIC CA
 # bundle baked in. It writes a derived truststore (Core default cacerts plus the CA) to the task volume, which Core reads
 # read-only through JAVA_TOOL_OPTIONS. Public material only; never a secret.
