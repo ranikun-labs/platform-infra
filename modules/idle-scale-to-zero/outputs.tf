@@ -1,0 +1,16 @@
+output "enabled" {
+  value = var.enabled
+}
+
+output "alarm_name" {
+  value = var.enabled ? aws_cloudwatch_metric_alarm.idle[0].alarm_name : null
+}
+
+output "scalable_resource_ids" {
+  description = "Application Auto Scaling resource IDs (service/<cluster>/<service>) under the scale-to-zero policy."
+  value       = [for k in sort(keys(aws_appautoscaling_target.service)) : aws_appautoscaling_target.service[k].resource_id]
+}
+
+output "scale_to_zero_policy_arns" {
+  value = [for k in sort(keys(aws_appautoscaling_policy.scale_to_zero)) : aws_appautoscaling_policy.scale_to_zero[k].arn]
+}

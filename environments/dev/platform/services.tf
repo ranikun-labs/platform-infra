@@ -26,6 +26,12 @@ variable "gateway_runtime" {
     ] : contains(keys(var.gateway_runtime.secrets), k)])
     error_message = "With dev_dual_auth enabled, gateway_runtime.secrets must reference PLATFORM_GATEWAY_INTERNAL_SECRET and PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET."
   }
+  # The idle signal needs the Reactor Netty access log, which the idle module sets through JAVA_TOOL_OPTIONS.
+  # Refuse a runtime value rather than silently replacing it.
+  validation {
+    condition     = !var.idle_scale_to_zero_enabled || !contains(concat(keys(var.gateway_runtime.environment), keys(var.gateway_runtime.secrets)), "JAVA_TOOL_OPTIONS")
+    error_message = "With idle_scale_to_zero_enabled, gateway_runtime must not set JAVA_TOOL_OPTIONS; the idle scale-to-zero setting owns it."
+  }
 }
 variable "core_runtime" {
   description = "Baseline task settings; override revisions must use the correct roles and service container name."
@@ -59,7 +65,10 @@ variable "core_runtime" {
 # Composed container inputs. The dual-auth maps override runtime values on the keys they name; dev_dual_auth
 # SPRING_PROFILES_ACTIVE therefore replaces any runtime profile when enabled.
 locals {
-  gateway_container_environment = merge(var.gateway_runtime.environment, local.gateway_dual_env, {
+  # Reactor Netty access log for the idle signal. Empty unless idle_scale_to_zero_enabled, so the default task definition is unchanged.
+  gateway_idle_env = var.idle_scale_to_zero_enabled ? { JAVA_TOOL_OPTIONS = "-Dreactor.netty.http.server.accessLogEnabled=true" } : {}
+
+  gateway_container_environment = merge(var.gateway_runtime.environment, local.gateway_dual_env, local.gateway_idle_env, {
     PLATFORM_GATEWAY_PORT            = "8080"
     PLATFORM_GATEWAY_MANAGEMENT_PORT = "9091"
     PLATFORM_GATEWAY_AUTH_URI        = "http://${var.name_prefix}-core.${var.namespace_name}:8081"

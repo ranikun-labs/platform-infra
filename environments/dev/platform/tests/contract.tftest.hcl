@@ -981,3 +981,66 @@ run "carelog_registration_origin_rejects_port_zero" {
   }
   expect_failures = [var.carelog_registration_allowed_origins]
 }
+
+run "idle_scale_to_zero_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = output.idle_scale_to_zero_alarm_name == null && length(output.idle_scale_to_zero_scalable_resource_ids) == 0
+    error_message = "Idle scale-to-zero must be opt-in: no alarm and no scalable target by default."
+  }
+  assert {
+    condition     = !contains(keys(output.gateway_container_environment), "JAVA_TOOL_OPTIONS")
+    error_message = "Default Gateway task environment must not gain the access-log JVM option."
+  }
+}
+
+run "idle_scale_to_zero_enabled_wiring" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled = true
+  }
+
+  assert {
+    condition     = output.gateway_container_environment["JAVA_TOOL_OPTIONS"] == "-Dreactor.netty.http.server.accessLogEnabled=true"
+    error_message = "Enabled idle scale-to-zero must turn on the Reactor Netty access log for the Gateway."
+  }
+  assert {
+    condition     = !contains(keys(output.core_container_environment), "JAVA_TOOL_OPTIONS")
+    error_message = "Core task environment must not be changed by the idle signal."
+  }
+  assert {
+    condition     = output.idle_scale_to_zero_alarm_name == "test-dev-idle-scale-to-zero"
+    error_message = "Alarm name must follow name_prefix."
+  }
+  assert {
+    condition = alltrue([for id in [
+      "service/test-dev/test-dev-gateway", "service/test-dev/test-dev-core",
+      "service/test-dev/ranikun-carelog-dev-api", "service/test-dev/ranikun-finance-dev-api",
+    ] : contains(output.idle_scale_to_zero_scalable_resource_ids, id)])
+    error_message = "Gateway, Core, Carelog and Finance must all be under the scale-to-zero policy."
+  }
+}
+
+run "idle_scale_to_zero_rejects_runtime_java_tool_options" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled = true
+    gateway_runtime = {
+      image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/gateway"
+      cpu                    = 256
+      memory                 = 512
+      environment            = { JAVA_TOOL_OPTIONS = "-Xmx256m" }
+      secrets                = {}
+      execution_secret_arns  = []
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  expect_failures = [var.gateway_runtime]
+}

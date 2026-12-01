@@ -49,6 +49,12 @@ jobs:
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
+      - name: Test DEV idle scale-to-zero module (alarm, ExactCapacity 0 policies, health exclusion)
+        if: matrix.root == 'platform'
+        working-directory: modules/idle-scale-to-zero
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
       - name: Test shared Quick Tunnel rule module
         if: matrix.root == 'platform'
         working-directory: modules/gateway-quick-tunnel-rules
