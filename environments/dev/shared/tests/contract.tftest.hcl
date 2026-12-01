@@ -14,13 +14,62 @@ run "baseline" {
   command = plan
 
   assert {
-    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 300
-    error_message = "DEV defaults must pause after five idle minutes and retain the 2 ACU cap."
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == var.aurora_max_capacity && var.aurora_max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 300
+    error_message = "DEV defaults must pause after five idle minutes, wire max_capacity to aurora_max_capacity, and keep the code default of 2 ACU."
   }
   assert {
     condition     = !aws_rds_cluster_instance.database.publicly_accessible && aws_rds_cluster.database.storage_encrypted && aws_rds_cluster.database.deletion_protection && length(aws_vpc_security_group_ingress_rule.database) == 0
     error_message = "The DB must be private, protected and closed until explicit workload grants."
   }
+}
+
+run "max_capacity_override_is_wired" {
+  command = plan
+
+  variables {
+    aurora_max_capacity = 1
+  }
+
+  assert {
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 1
+    error_message = "An explicit aurora_max_capacity must override the default 2 ACU cap."
+  }
+}
+
+# Validation: max must be 1..256 in 0.5 ACU steps and >= min. Accepting 1 at the min==max boundary.
+run "max_capacity_accepts_one_at_min_boundary" {
+  command = plan
+
+  variables {
+    database_min_capacity = 1
+    aurora_max_capacity   = 1
+  }
+
+  assert {
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 1 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 1
+    error_message = "Max 1 ACU must be accepted, including when equal to the minimum."
+  }
+}
+
+run "max_capacity_rejects_non_half_step" {
+  command = plan
+
+  variables {
+    aurora_max_capacity = 1.1
+  }
+
+  expect_failures = [var.aurora_max_capacity]
+}
+
+run "max_capacity_rejects_below_min" {
+  command = plan
+
+  variables {
+    database_min_capacity = 2
+    aurora_max_capacity   = 1
+  }
+
+  expect_failures = [var.aurora_max_capacity]
 }
 
 run "optional_warm_capacity" {
