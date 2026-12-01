@@ -126,8 +126,11 @@ variable "carelog_registration_allowed_origins" {
   default     = []
   description = "Exact https origins of the DEV Carelog frontend allowed to call the Gateway registration route (CORS). Empty denies all cross-origin registration. Requires dev_dual_auth.enabled."
   validation {
-    condition     = alltrue([for o in var.carelog_registration_allowed_origins : can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$", o))])
-    error_message = "carelog_registration_allowed_origins entries must be exact https origins: scheme and host, optional port, no path, query, fragment, userinfo, wildcard or trailing slash."
+    condition = alltrue([for o in var.carelog_registration_allowed_origins :
+      can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$", o)) &&
+      try(tonumber(regexall(":([0-9]+)$", o)[0][0]) >= 1 && tonumber(regexall(":([0-9]+)$", o)[0][0]) <= 65535, true)
+    ])
+    error_message = "carelog_registration_allowed_origins entries must be exact https origins: scheme and host, optional port in 1-65535, no path, query, fragment, userinfo, wildcard or trailing slash."
   }
   validation {
     condition     = length(var.carelog_registration_allowed_origins) == 0 || var.dev_dual_auth.enabled
