@@ -1,0 +1,43 @@
+variable "aws_region" { type = string }
+
+variable "aws_account_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.aws_account_id))
+    error_message = "aws_account_id must be a 12-digit DEV account ID."
+  }
+}
+
+variable "cluster_arn" {
+  description = "The DEV shared ECS cluster (dev-shared). Service ARNs are derived from it; the wake policy names exact services only."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws:ecs:[a-z0-9-]+:[0-9]{12}:cluster/dev-shared$", var.cluster_arn))
+    error_message = "cluster_arn must be the dev-shared ECS cluster ARN."
+  }
+}
+
+variable "ecs_wake_enabled" {
+  description = "Create the wake Lambda, its URL, role and secret. Off by default: with false this root plans nothing."
+  type        = bool
+  default     = false
+}
+
+variable "permissions_boundary_arn" {
+  description = "Exact dev-boundary policy ARN for the wake role. Created by the administrator bootstrap path, never here. Required when ecs_wake_enabled is true."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.permissions_boundary_arn == null ? true : can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/[A-Za-z0-9+=,.@_-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be an exact policy/dev-boundary/<name> ARN (no wildcards)."
+  }
+}
+
+variable "tags" {
+  type = map(string)
+  default = {
+    Environment = "dev"
+    ManagedBy   = "terraform"
+    Service     = "ecs-wake"
+  }
+}
