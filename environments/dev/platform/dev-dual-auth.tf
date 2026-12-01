@@ -33,6 +33,7 @@ locals {
     SPRING_PROFILES_ACTIVE                                        = "finance-trusted-context-reference"
     PLATFORM_ENVIRONMENT                                          = "dev"
     PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED                 = "true"
+    PLATFORM_GATEWAY_CARELOG_REGISTRATION_ALLOWED_ORIGINS         = join(",", var.carelog_registration_allowed_origins)
     PLATFORM_GATEWAY_FINANCE_BE_URI                               = "http://${var.dev_dual_auth.finance_service_name}.${var.namespace_name}:${var.dev_dual_auth.finance_container_port}"
     PLATFORM_GATEWAY_FINANCE_TRUSTED_CONTEXT_ENABLED              = "false"
     PLATFORM_GATEWAY_FINANCE_REFERENCE_ENABLED                    = "true"

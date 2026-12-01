@@ -126,8 +126,9 @@ run "default_containers_match_origin" {
 run "dev_dual_auth_enabled_plans_with_secret_arns" {
   command = plan
   variables {
-    carelog_enrollment_origin = "https://dev-carelog.dev.internal:8443"
-    carelog_claims_origin     = "https://dev-carelog.dev.internal:8443"
+    carelog_enrollment_origin            = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin                = "https://dev-carelog.dev.internal:8443"
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
     core_truststore = {
       trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
       ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
@@ -169,6 +170,14 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
   assert {
     condition     = output.gateway_container_environment["PLATFORM_GATEWAY_FINANCE_BE_URI"] == "http://ranikun-finance-dev-api.dev.internal:8080"
     error_message = "Gateway Finance route must use the Finance service name and port."
+  }
+  assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_REGISTRATION_ALLOWED_ORIGINS"] == "https://carelog-fe-dev.ranikunlabs.workers.dev"
+    error_message = "Gateway task definition env must carry the DEV Carelog frontend origin for registration CORS."
+  }
+  assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED"] == "true"
+    error_message = "Registration CORS only takes effect when the Gateway registration flag is on."
   }
   assert {
     condition     = module.core.service_name != null && module.gateway.service_name != null
@@ -793,4 +802,36 @@ run "carelog_origin_matches_carelog_output_shape" {
     condition     = var.carelog_enrollment_origin == var.carelog_claims_origin
     error_message = "Enrollment and claims use the same Carelog origin (one TLS listener)."
   }
+}
+
+run "carelog_registration_origin_rejects_path_wildcard_and_http" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev/"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_rejects_wildcard" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://*.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_rejects_plain_http" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["http://carelog-fe-dev.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
+}
+
+run "carelog_registration_origin_requires_dev_dual_auth" {
+  command = plan
+  variables {
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
+  }
+  expect_failures = [var.carelog_registration_allowed_origins]
 }
