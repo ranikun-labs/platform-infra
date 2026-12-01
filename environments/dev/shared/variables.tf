@@ -84,8 +84,14 @@ variable "aurora_max_capacity" {
   type        = number
   default     = 2
   validation {
-    condition     = var.aurora_max_capacity >= 0.5 && var.aurora_max_capacity <= 256
-    error_message = "Serverless v2 maximum must be between 0.5 and 256 ACUs."
+    # Aurora Serverless v2 scales in 0.5 ACU steps; 1..256 is the DEV-accepted range.
+    condition     = var.aurora_max_capacity >= 1 && var.aurora_max_capacity <= 256 && floor(var.aurora_max_capacity * 2) == var.aurora_max_capacity * 2
+    error_message = "Serverless v2 maximum must be between 1 and 256 ACUs, in 0.5 ACU steps."
+  }
+  # Cross-variable check (Terraform >= 1.9, required >= 1.10): Aurora rejects max < min.
+  validation {
+    condition     = var.aurora_max_capacity >= var.database_min_capacity
+    error_message = "aurora_max_capacity must be greater than or equal to database_min_capacity."
   }
 }
 variable "database_auto_pause_seconds" {

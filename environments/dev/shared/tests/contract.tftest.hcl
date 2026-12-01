@@ -36,6 +36,42 @@ run "max_capacity_override_is_wired" {
   }
 }
 
+# Validation: max must be 1..256 in 0.5 ACU steps and >= min. Accepting 1 at the min==max boundary.
+run "max_capacity_accepts_one_at_min_boundary" {
+  command = plan
+
+  variables {
+    database_min_capacity = 1
+    aurora_max_capacity   = 1
+  }
+
+  assert {
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 1 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 1
+    error_message = "Max 1 ACU must be accepted, including when equal to the minimum."
+  }
+}
+
+run "max_capacity_rejects_non_half_step" {
+  command = plan
+
+  variables {
+    aurora_max_capacity = 1.1
+  }
+
+  expect_failures = [var.aurora_max_capacity]
+}
+
+run "max_capacity_rejects_below_min" {
+  command = plan
+
+  variables {
+    database_min_capacity = 2
+    aurora_max_capacity   = 1
+  }
+
+  expect_failures = [var.aurora_max_capacity]
+}
+
 run "optional_warm_capacity" {
   command = plan
 
