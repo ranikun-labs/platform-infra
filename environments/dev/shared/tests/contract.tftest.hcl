@@ -14,12 +14,25 @@ run "baseline" {
   command = plan
 
   assert {
-    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 300
-    error_message = "DEV defaults must pause after five idle minutes and retain the 2 ACU cap."
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == var.aurora_max_capacity && var.aurora_max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 300
+    error_message = "DEV defaults must pause after five idle minutes, wire max_capacity to aurora_max_capacity, and keep the code default of 2 ACU."
   }
   assert {
     condition     = !aws_rds_cluster_instance.database.publicly_accessible && aws_rds_cluster.database.storage_encrypted && aws_rds_cluster.database.deletion_protection && length(aws_vpc_security_group_ingress_rule.database) == 0
     error_message = "The DB must be private, protected and closed until explicit workload grants."
+  }
+}
+
+run "max_capacity_override_is_wired" {
+  command = plan
+
+  variables {
+    aurora_max_capacity = 1
+  }
+
+  assert {
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == 1
+    error_message = "An explicit aurora_max_capacity must override the default 2 ACU cap."
   }
 }
 

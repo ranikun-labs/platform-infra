@@ -79,6 +79,15 @@ variable "database_min_capacity" {
     error_message = "DEV minimum must be 0, 0.5, 1, 1.5, or 2 ACUs."
   }
 }
+variable "aurora_max_capacity" {
+  description = "Serverless v2 maximum ACUs. Default keeps the code-era cap of 2. The live DEV operating value is 1: supply it through the reviewed DEV_SHARED_TFVARS_JSON secret (aurora_max_capacity = 1), since no tracked tfvars exists for this root."
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.aurora_max_capacity >= 0.5 && var.aurora_max_capacity <= 256
+    error_message = "Serverless v2 maximum must be between 0.5 and 256 ACUs."
+  }
+}
 variable "database_auto_pause_seconds" {
   description = "Idle interval for min 0; ignored otherwise."
   type        = number
