@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.abspath(HANDLER_DIR))
 import wake  # noqa: E402
 
 SECRET = b"test-secret-not-real"
+OLD_KEY = b"test-old-key-not-real"
+NEW_KEY = b"test-new-key-not-real"
 NOW = 1_800_000_000
 GATEWAY = "ranikun-platform-dev-gateway"
 CORE = "ranikun-platform-dev-core"
@@ -76,8 +78,10 @@ class WakeHandlerTest(unittest.TestCase):
     def setUp(self):
         self._old_env = dict(os.environ)
         os.environ.update(ENV)
-        wake._now = lambda: NOW
-        wake._secret = None
+        self.clock = NOW
+        wake._now = lambda: self.clock
+        wake._keys = None
+        wake._keys_fetched_at = 0
         self.secrets = FakeSecrets()
         wake._secrets = self.secrets
         self.ecs = FakeEcs({GATEWAY: 0, CORE: 0, CARELOG: 0, FINANCE: 0})
@@ -88,7 +92,8 @@ class WakeHandlerTest(unittest.TestCase):
         os.environ.update(self._old_env)
         wake._ecs = None
         wake._secrets = None
-        wake._secret = None
+        wake._keys = None
+        wake._keys_fetched_at = 0
 
     # HMAC auth
 
@@ -158,15 +163,73 @@ class WakeHandlerTest(unittest.TestCase):
         self.assertEqual(wake.handler(ev, None)["statusCode"], 202)
 
     def test_secret_read_failure_fails_closed(self):
-        wake._secrets = FakeSecrets(value="")
+        self.secrets.value = ""
         resp = wake.handler(event({"service": "carelog"}), None)
         self.assertEqual(resp["statusCode"], 500)
         self.assertEqual(self.ecs.updates, [])
 
-    def test_secret_is_read_once_per_container(self):
+    # Secret cache and two-key rotation
+
+    def test_secret_is_cached_within_ttl(self):
         wake.handler(event({"service": "carelog"}), None)
-        wake.handler(event({"service": "finance"}), None)
+        self.clock += wake.SECRET_TTL_SECONDS - 1
+        wake.handler(event({"service": "finance"}, ts=self.clock), None)
         self.assertEqual(self.secrets.calls, 1)
+
+    def test_secret_is_refetched_after_ttl(self):
+        wake.handler(event({"service": "carelog"}), None)
+        self.clock += wake.SECRET_TTL_SECONDS
+        wake.handler(event({"service": "finance"}, ts=self.clock), None)
+        self.assertEqual(self.secrets.calls, 2)
+
+    def test_rotation_new_key_is_picked_up_after_ttl(self):
+        self.assertEqual(wake.handler(event({"service": "carelog"}), None)["statusCode"], 202)
+        self.secrets.value = json.dumps({"current": NEW_KEY.decode(), "previous": SECRET.decode()})
+        self.clock += wake.SECRET_TTL_SECONDS
+        body = json.dumps({"service": "finance"}).encode()
+        ev = event(None, ts=self.clock, sig=sign(body, self.clock, secret=NEW_KEY), body_bytes=body)
+        self.assertEqual(wake.handler(ev, None)["statusCode"], 202)
+
+    def test_two_active_keys_both_verify_during_rotation(self):
+        self.secrets.value = json.dumps({"current": NEW_KEY.decode(), "previous": OLD_KEY.decode()})
+        body = json.dumps({"service": "finance"}).encode()
+        for key in (NEW_KEY, OLD_KEY):
+            with self.subTest(key=key):
+                ev = event(None, sig=sign(body, NOW, secret=key), body_bytes=body)
+                self.assertEqual(wake.handler(ev, None)["statusCode"], 202)
+
+    def test_third_key_is_rejected_with_two_active_keys(self):
+        self.secrets.value = json.dumps({"current": NEW_KEY.decode(), "previous": OLD_KEY.decode()})
+        body = json.dumps({"service": "finance"}).encode()
+        ev = event(None, sig=sign(body, NOW, secret=b"third"), body_bytes=body)
+        self.assertEqual(wake.handler(ev, None)["statusCode"], 401)
+
+    def test_removed_previous_key_stops_working_after_ttl(self):
+        self.secrets.value = json.dumps({"current": NEW_KEY.decode(), "previous": OLD_KEY.decode()})
+        body = json.dumps({"service": "carelog"}).encode()
+        self.assertEqual(wake.handler(event(None, sig=sign(body, NOW, secret=OLD_KEY), body_bytes=body), None)["statusCode"], 202)
+        self.secrets.value = json.dumps({"current": NEW_KEY.decode()})
+        self.clock += wake.SECRET_TTL_SECONDS
+        body = json.dumps({"service": "carelog"}).encode()
+        ev = event(None, ts=self.clock, sig=sign(body, self.clock, secret=OLD_KEY), body_bytes=body)
+        self.assertEqual(wake.handler(ev, None)["statusCode"], 401)
+
+    def test_json_secret_without_usable_key_fails_closed(self):
+        for raw in ['{}', '{"current": ""}', '{"previous": ""}']:
+            with self.subTest(raw=raw):
+                wake._keys = None
+                self.secrets.value = raw
+                resp = wake.handler(event({"service": "carelog"}), None)
+                self.assertEqual(resp["statusCode"], 500)
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_refresh_failure_fails_closed_not_stale(self):
+        wake.handler(event({"service": "carelog"}), None)
+        self.ecs.counts = {GATEWAY: 0, CORE: 0, CARELOG: 0, FINANCE: 0}
+        self.secrets.value = ""
+        self.clock += wake.SECRET_TTL_SECONDS
+        resp = wake.handler(event({"service": "finance"}, ts=self.clock), None)
+        self.assertEqual(resp["statusCode"], 500)
 
     # Allow-list
 

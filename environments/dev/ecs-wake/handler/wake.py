@@ -3,6 +3,19 @@
 Caller: the Cloudflare Worker, when the upstream is unavailable. Auth is HMAC-SHA256 over
 "<X-Wake-Timestamp>.<raw body>" with a shared secret. Requests more than 60 seconds away from
 now are rejected. The only action is UpdateService on an allow-listed service with desiredCount 0.
+
+Secret format (Secrets Manager SecretString):
+- plain string: the single active key.
+- JSON object {"current": "...", "previous": "..."}: two active keys during rotation. Either key
+  verifies. Remove "previous" once every caller signs with "current".
+The secret is cached for SECRET_TTL_SECONDS. After a rotation, callers switch to the new key
+within that TTL. Refresh failures fail closed (HTTP 500), never with a stale key.
+
+Response contract: 202 means ECS accepted UpdateService. It does NOT mean the service is healthy.
+ECS starts tasks asynchronously, so the Frontend must poll the service health endpoint until it
+returns OK. DB warm-up: if Aurora is paused, the first DB connection wakes it. Early connection
+errors for roughly the first minute after a 202 are expected. Treat them as "still starting",
+not as failure.
 """
 
 import base64
@@ -13,6 +26,7 @@ import logging
 import os
 
 MAX_SKEW_SECONDS = 60
+SECRET_TTL_SECONDS = 300
 TIMESTAMP_HEADER = "x-wake-timestamp"
 SIGNATURE_HEADER = "x-wake-signature"
 
@@ -22,8 +36,9 @@ log.setLevel(logging.INFO)
 # Injected by tests; created lazily from boto3 in Lambda.
 _ecs = None
 _secrets = None
-# Read once per container (cold start). Rotating the secret needs a new container.
-_secret = None
+# Cached HMAC keys, current first. Refreshed when older than SECRET_TTL_SECONDS.
+_keys = None
+_keys_fetched_at = 0
 
 
 def _now():
@@ -50,15 +65,27 @@ def _secrets_client():
     return _secrets
 
 
-def _shared_secret():
-    global _secret
-    if _secret is None:
+def _parse_secret(raw):
+    """Return the active keys as bytes, current first. Raise when no key is usable."""
+    if raw.startswith("{"):
+        obj = json.loads(raw)
+        candidates = [obj.get("current"), obj.get("previous")]
+    else:
+        candidates = [raw]
+    keys = tuple(k.encode("utf-8") for k in candidates if k)
+    if not keys:
+        raise RuntimeError("wake secret has no usable key")
+    return keys
+
+
+def _shared_secrets():
+    global _keys, _keys_fetched_at
+    now = _now()
+    if _keys is None or now - _keys_fetched_at >= SECRET_TTL_SECONDS:
         resp = _secrets_client().get_secret_value(SecretId=os.environ["WAKE_SECRET_ID"])
-        value = resp.get("SecretString") or ""
-        if not value:
-            raise RuntimeError("wake secret is empty")
-        _secret = value.encode("utf-8")
-    return _secret
+        _keys = _parse_secret(resp.get("SecretString") or "")
+        _keys_fetched_at = now
+    return _keys
 
 
 def _response(status, payload):
@@ -76,7 +103,7 @@ def _raw_body(event):
     return body.encode("utf-8")
 
 
-def _verify(headers, body, secret, now):
+def _verify(headers, body, secrets, now):
     """Return None when the request is authentic and fresh, otherwise a short reason."""
     ts = headers.get(TIMESTAMP_HEADER, "")
     sig = headers.get(SIGNATURE_HEADER, "")
@@ -86,10 +113,12 @@ def _verify(headers, body, secret, now):
         return "bad_timestamp"
     if abs(now - int(ts)) > MAX_SKEW_SECONDS:
         return "stale"
-    expected = hmac.new(secret, ts.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, sig.strip().lower()):
-        return "bad_signature"
-    return None
+    presented = sig.strip().lower()
+    for key in secrets:
+        expected = hmac.new(key, ts.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, presented):
+            return None
+    return "bad_signature"
 
 
 def _targets():
@@ -123,7 +152,7 @@ def handler(event, context):
     body = _raw_body(event)
 
     try:
-        reason = _verify(headers, body, _shared_secret(), _now())
+        reason = _verify(headers, body, _shared_secrets(), _now())
     except Exception:
         log.exception("wake auth unavailable")
         return _response(500, {"error": "internal"})
@@ -147,4 +176,5 @@ def handler(event, context):
         log.exception("wake failed for %s", service)
         return _response(500, {"error": "internal"})
     log.info("wake %s starting=%s already=%s", service, starting, already)
+    # 202 = UpdateService accepted. Health is not checked here; the caller polls it.
     return _response(202, {"starting": starting, "already": already})
