@@ -1,0 +1,46 @@
+{
+  "family": "example-gateway",
+  "containerDefinitions": [
+    {
+      "name": "ranikun-platform-dev-gateway",
+      "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "essential": true,
+      "environment": [
+        {
+          "name": "PLATFORM_GATEWAY_PORT",
+          "value": "8080"
+        },
+        {
+          "name": "PLATFORM_GATEWAY_AUTH_URI",
+          "value": "http://example-core.example.internal:8081"
+        },
+        {
+          "name": "SPRING_APPLICATION_JSON",
+          "value": "{\"spring\": {\"cloud\": {\"gateway\": {\"globalcors\": {\"add-to-simple-url-handler-mapping\": true, \"cors-configurations\": {\"[/**]\": {\"allowed-origins\": [\"https://fe.example.invalid\"]}}}}}}}"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "PLATFORM_GATEWAY_INTERNAL_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-internal"
+        }
+      ]
+    },
+    {
+      "name": "cloudflared",
+      "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "essential": true,
+      "command": [
+        "tunnel",
+        "--no-autoupdate",
+        "run"
+      ],
+      "secrets": [
+        {
+          "name": "TUNNEL_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+        }
+      ]
+    }
+  ]
+}

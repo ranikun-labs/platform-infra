@@ -1,0 +1,675 @@
+{
+  "description": "Shared Quick Tunnel verdict fixture. Placeholder values only. Read by tests/matrix.tftest.hcl (Terraform) and scripts/tests/test_quick_tunnel_equivalence.py (jq guard). expect = allow means the container passes.",
+  "cases": [
+    {
+      "id": "allow_gateway_app_cors_env",
+      "expect": "allow",
+      "note": "App container with CORS JSON (key contains -url): not a Quick Tunnel.",
+      "container": {
+        "name": "ranikun-platform-dev-gateway",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "essential": true,
+        "environment": [
+          {
+            "name": "PLATFORM_GATEWAY_PORT",
+            "value": "8080"
+          },
+          {
+            "name": "SPRING_APPLICATION_JSON",
+            "value": "{\"spring\":{\"cloud\":{\"gateway\":{\"globalcors\":{\"add-to-simple-url-handler-mapping\":true,\"cors-configurations\":{\"[/**]\":{\"allowed-origins\":[\"https://fe.example.invalid\"]}}}}}}}"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "PLATFORM_GATEWAY_INTERNAL_SECRET",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-internal"
+          }
+        ]
+      }
+    },
+    {
+      "id": "allow_named_basic",
+      "expect": "allow",
+      "note": "Named Tunnel, exact standard shape.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "allow_named_loglevel",
+      "expect": "allow",
+      "note": "Allowed option pair.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--loglevel",
+          "info",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "allow_named_metrics",
+      "expect": "allow",
+      "note": "Allowed option pair with host:port value.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--metrics",
+          "127.0.0.1:2000",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "allow_named_protocol",
+      "expect": "allow",
+      "note": "Allowed option pair.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--protocol",
+          "http2",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_non_app_sidecar_cors_env",
+      "expect": "deny",
+      "note": "A sidecar that is not the app container must be a named Tunnel. A CORS value in a generic sidecar is not allowed.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "environment": [
+          {
+            "name": "SPRING_APPLICATION_JSON",
+            "value": "{\"spring\":{\"cloud\":{\"gateway\":{\"globalcors\":{\"add-to-simple-url-handler-mapping\":true,\"cors-configurations\":{\"[/**]\":{\"allowed-origins\":[\"https://fe.example.invalid\"]}}}}}}}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_quick_container_name",
+      "expect": "deny",
+      "note": "Quick Tunnel by name, even with the named shape.",
+      "container": {
+        "name": "cloudflared-quick",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_quick_image_name",
+      "expect": "deny",
+      "note": "Quick Tunnel by image name.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared-quick@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_named_with_url_flag",
+      "expect": "deny",
+      "note": "--url inside the named shape.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--url",
+          "http://localhost:8080",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_named_url_single_dash",
+      "expect": "deny",
+      "note": "Single-dash -url inside the named shape.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "-url",
+          "http://localhost:8080",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_url_equals_form",
+      "expect": "deny",
+      "note": "--url=value form.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--url=http://localhost:8080",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_env",
+      "expect": "deny",
+      "note": "TUNNEL_URL env sets the quick URL without a flag.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "environment": [
+          {
+            "name": "TUNNEL_URL",
+            "value": "http://localhost:8080"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_env_lowercase",
+      "expect": "deny",
+      "note": "Env names compare case-insensitively.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "environment": [
+          {
+            "name": "tunnel_url",
+            "value": "http://localhost:8080"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_hello_world_env",
+      "expect": "deny",
+      "note": "Hello-world via env.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "environment": [
+          {
+            "name": "TUNNEL_HELLO_WORLD",
+            "value": "1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_cloudflared_entrypoint",
+      "expect": "deny",
+      "note": "Cloudflared sidecars must not set entryPoint.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "entryPoint": [
+          "cloudflared"
+        ]
+      }
+    },
+    {
+      "id": "deny_shell_wrapper_entrypoint",
+      "expect": "deny",
+      "note": "Shell wrapper: --url inside an element with spaces.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "entryPoint": [
+          "sh",
+          "-c",
+          "cloudflared tunnel --url http://localhost:8080"
+        ]
+      }
+    },
+    {
+      "id": "deny_single_string_run_url",
+      "expect": "deny",
+      "note": "Single string argument containing a flag.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "command": [
+          "run --url x"
+        ]
+      }
+    },
+    {
+      "id": "deny_single_string_tunnel_args",
+      "expect": "deny",
+      "note": "Whitespace inside one command token.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel --no-autoupdate run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_helper_hello_world_flag",
+      "expect": "deny",
+      "note": "Demo tunnel flag in a generic container.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "command": [
+          "cloudflared",
+          "--hello-world"
+        ]
+      }
+    },
+    {
+      "id": "deny_helper_entrypoint_url_equals",
+      "expect": "deny",
+      "note": "Quick flag in entryPoint, = form.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "entryPoint": [
+          "cloudflared",
+          "--url=http://localhost:8080"
+        ]
+      }
+    },
+    {
+      "id": "deny_token_in_environment",
+      "expect": "deny",
+      "note": "Token must come from secrets only.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "environment": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "value": "placeholder-not-a-secret"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_secret_on_named_tunnel",
+      "expect": "deny",
+      "note": "TUNNEL_URL injected as a secret is an environment variable too.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          },
+          {
+            "name": "TUNNEL_URL",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_tunnel_url_secret_on_helper",
+      "expect": "deny",
+      "note": "Quick URL injected as a secret on a generic sidecar.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "secrets": [
+          {
+            "name": "TUNNEL_URL",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_renamed_quick_sidecar",
+      "expect": "deny",
+      "note": "Renaming the sidecar must not escape the allow-list (every non-app sidecar is checked).",
+      "container": {
+        "name": "edge",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_renamed_named_sidecar_wrong_shape",
+      "expect": "deny",
+      "note": "Non-app sidecar with a shell command is not the named-tunnel shape.",
+      "container": {
+        "name": "edge",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "sh",
+          "-c",
+          "cloudflared tunnel run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_token_secret_name_superstring",
+      "expect": "deny",
+      "note": "TUNNEL_TOKEN must match exactly; a superstring name is not the token.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "OLD_TUNNEL_TOKEN_X",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_token_env_lowercase",
+      "expect": "deny",
+      "note": "Env name check is case-insensitive for TUNNEL_TOKEN too.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "environment": [
+          {
+            "name": "tunnel_token",
+            "value": "placeholder-not-a-secret"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_missing_token_secret",
+      "expect": "deny",
+      "note": "Named shape without TUNNEL_TOKEN secret.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": []
+      }
+    },
+    {
+      "id": "deny_short_command_no_run",
+      "expect": "deny",
+      "note": "Final run missing.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_unknown_option",
+      "expect": "deny",
+      "note": "Option not on the allow-list.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--edge-ip-version",
+          "auto",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_option_value_with_space",
+      "expect": "deny",
+      "note": "Option value containing whitespace.",
+      "container": {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "--loglevel",
+          "info debug",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deny_trycloudflare_value",
+      "expect": "deny",
+      "note": "Known quick hostname anywhere in the container.",
+      "container": {
+        "name": "helper",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/helper@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "environment": [
+          {
+            "name": "EXAMPLE_PUBLIC_URL",
+            "value": "https://example-random.trycloudflare.com"
+          }
+        ]
+      }
+    }
+  ]
+}

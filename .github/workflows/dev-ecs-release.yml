@@ -124,6 +124,45 @@ jobs:
             ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
           ' <<<"$task" >/dev/null
+          # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
+          # release (no new revision copies it) and any restore to it. Structural checks, not substring checks: the app
+          # env SPRING_APPLICATION_JSON legitimately contains "-url" (CORS handler key). Accepts a describe-task-definition
+          # wrapper or a bare definition. Tests extract this exact filter from this file (scripts/tests).
+          # $app is the Gateway application container (--arg app). Every other container is a sidecar: deny rules apply to
+          # all, and the allow-list applies to every sidecar. Tokens: exact TUNNEL_TOKEN in secrets; TUNNEL_URL and
+          # TUNNEL_HELLO_WORLD in environment or secrets. Same rules as modules/gateway-quick-tunnel-rules.
+          quick_tunnel_filter='(.taskDefinition // .) | [(.containerDefinitions // [])[] | . as $c |
+            ((($c.name // "") + " " + ($c.image // "")) | tostring) as $ni |
+            ($c.command // []) as $cmd | ($c.entryPoint // []) as $ep |
+            ($c.environment // []) as $env | ($c.secrets // []) as $sec |
+            (
+              ($ni | test("cloudflared-quick"; "i")) or
+              ([$cmd[], $ep[] | tostring | test("(^|\\s)--?(url|hello-world)(=|\\s|$)"; "i")] | any) or
+              ([($env + $sec)[] | (.name // "") | tostring | test("^TUNNEL_(URL|HELLO_WORLD)$"; "i")] | any) or
+              (tostring | test("trycloudflare"; "i"))
+            ) as $deny |
+            (
+              (($c.name // "") == $app) or
+              (
+                ($ep | length) == 0 and ($cmd | length) >= 3 and $cmd[0] == "tunnel" and
+                $cmd[1] == "--no-autoupdate" and $cmd[-1] == "run" and
+                ([$cmd[] | type == "string" and test("^\\S+$")] | all) and
+                ($cmd[2:-1] as $opts | ($opts | length) % 2 == 0 and
+                  ([range(0; $opts | length) as $i |
+                    if $i % 2 == 0 then ($opts[$i] | IN("--loglevel", "--metrics", "--protocol"))
+                    else ($opts[$i] | type == "string" and test("^[A-Za-z0-9._:-]+$")) end] | all)) and
+                ([$sec[] | (.name // "")] | any(. == "TUNNEL_TOKEN")) and
+                ([$env[] | (.name // "") | tostring | test("^TUNNEL_TOKEN$"; "i")] | any | not)
+              )
+            ) as $allowed |
+            ($deny | not) and $allowed
+          ] | all'
+          if [[ "$WORKLOAD" == gateway ]]; then
+            if ! jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" <<<"$task" >/dev/null; then
+              echo "Gateway release blocked: previous revision $previous carries a Quick Tunnel. Establish a quick-free COMPLETED baseline revision first (see docs/dev-ecs-runbook.md)." >&2
+              exit 1
+            fi
+          fi
           # Database migrations must run separately; rolling back an image cannot reverse DDL.
           if [[ "$WORKLOAD" != gateway ]]; then
             if ! jq -e --arg container "$CONTAINER" '
@@ -144,6 +183,9 @@ jobs:
             with_entries(select(.value != null)) |
             .containerDefinitions |= map(if .name == $container then .image = $image else . end)
           ' <<<"$task" > "$RUNNER_TEMP/task-definition.json"
+          if [[ "$WORKLOAD" == gateway ]]; then
+            jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
+          fi
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
           [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]]
           # Recheck just before update to avoid overwriting a release that started meanwhile.

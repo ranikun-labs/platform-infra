@@ -31,7 +31,12 @@ plan_dir=$(cd -- "$(dirname -- "$plan_file")" && pwd -P) || { echo 'Plan directo
 case "$plan_dir/" in "$repo/"*) echo 'Plan must be outside the repository' >&2; exit 2 ;; esac
 plan_file="$plan_dir/$(basename -- "$plan_file")"
 [[ -f $root_dir/versions.tf ]] || { echo 'DEV root is missing' >&2; exit 2; }
-command -v aws >/dev/null && command -v terraform >/dev/null && command -v sha256sum >/dev/null || { echo 'aws, terraform and sha256sum are required' >&2; exit 2; }
+# macOS ships shasum (no sha256sum) and BSD chmod (no `--`). Both branches print the same "<hex>  <path>" shape.
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi
+}
+lower_hex() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+command -v aws >/dev/null && command -v terraform >/dev/null && { command -v sha256sum >/dev/null || command -v shasum >/dev/null; } || { echo 'aws, terraform and sha256sum or shasum are required' >&2; exit 2; }
 identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text --no-cli-pager)
 IFS=$'\t' read -r actual_account actual_arn <<< "$identity"
 [[ $actual_account == "$DEV_AWS_ACCOUNT_ID" && $actual_arn == "arn:aws:sts::$DEV_AWS_ACCOUNT_ID:assumed-role/$DEV_AWS_ROLE_NAME/"* && ${actual_arn##*/} != '' ]] || { echo 'Active AWS identity does not match the expected DEV account and assumed role' >&2; exit 1; }
@@ -46,8 +51,9 @@ if [[ $operation == plan ]]; then
   [[ ! -e $plan_file && ! -L $plan_file && ! -e ${plan_file}.dev-context && ! -L ${plan_file}.dev-context ]] || { echo 'Plan file already exists' >&2; exit 1; }
   plan_path="$plan_file"
   terraform -chdir="$root_dir" plan -input=false -var="aws_account_id=$DEV_AWS_ACCOUNT_ID" -out="$plan_path"
-  chmod 600 -- "$plan_path"
-  digest=$(sha256sum -- "$plan_path")
+  # plan_path is absolute (resolved above), so it cannot be parsed as an option and `--` is not needed (BSD chmod rejects it).
+  chmod 600 "$plan_path"
+  digest=$(sha256_of "$plan_path")
   digest=${digest%% *}
   printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "$digest" > "${plan_path}.dev-context"
   printf 'Review the saved plan privately, then confirm this SHA-256 when applying:\n%s\n' "$digest"
@@ -55,11 +61,12 @@ else
   digest=$4
   [[ $digest =~ ^[0-9a-fA-F]{64}$ && -f $plan_file && ! -L $plan_file ]] || { echo 'A regular plan file and reviewed SHA-256 are required' >&2; exit 2; }
   [[ -f ${plan_file}.dev-context && ! -L ${plan_file}.dev-context ]] || { echo 'Plan context is missing' >&2; exit 1; }
-  expected_context=$(printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "${digest,,}")
+  digest=$(lower_hex "$digest")
+  expected_context=$(printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "$digest")
   [[ $(cat -- "${plan_file}.dev-context") == "$expected_context" ]] || { echo 'Plan context does not match this root, identity or backend' >&2; exit 1; }
   # Apply the copied bytes that were verified, not a path that could be replaced afterward.
   cp -- "$plan_file" "$work/reviewed.tfplan"
-  actual_digest=$(sha256sum "$work/reviewed.tfplan")
-  [[ ${actual_digest%% *} == "${digest,,}" ]] || { echo 'Plan digest does not match the reviewed SHA-256' >&2; exit 1; }
+  actual_digest=$(sha256_of "$work/reviewed.tfplan")
+  [[ ${actual_digest%% *} == "$digest" ]] || { echo 'Plan digest does not match the reviewed SHA-256' >&2; exit 1; }
   terraform -chdir="$root_dir" apply -input=false "$work/reviewed.tfplan"
 fi

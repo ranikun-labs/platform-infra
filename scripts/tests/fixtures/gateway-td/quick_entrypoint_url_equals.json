@@ -1,0 +1,49 @@
+{
+  "taskDefinition": {
+    "family": "example-gateway",
+    "revision": 1,
+    "containerDefinitions": [
+      {
+        "name": "ranikun-platform-dev-gateway",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "essential": true,
+        "environment": [
+          {
+            "name": "PLATFORM_GATEWAY_PORT",
+            "value": "8080"
+          },
+          {
+            "name": "PLATFORM_GATEWAY_AUTH_URI",
+            "value": "http://example-core.example.internal:8081"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "PLATFORM_GATEWAY_INTERNAL_SECRET",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-internal"
+          }
+        ]
+      },
+      {
+        "name": "cloudflared",
+        "image": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/platform/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "essential": true,
+        "command": [
+          "tunnel",
+          "--no-autoupdate",
+          "run"
+        ],
+        "secrets": [
+          {
+            "name": "TUNNEL_TOKEN",
+            "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:example-tunnel"
+          }
+        ],
+        "entryPoint": [
+          "cloudflared",
+          "--url=http://localhost:8080"
+        ]
+      }
+    ]
+  }
+}

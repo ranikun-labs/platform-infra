@@ -47,7 +47,176 @@ aws ecs wait services-stable --region "$DEV_AWS_REGION" \
   --cluster "$DEV_CLUSTER_ARN" --services "$DEV_SERVICE_NAME"
 ```
 
-Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 쓰는 경우 대상 그룹 상태를 확인하고, Tunnel인 경우 Gateway 컨테이너 헬스 및 Cloudflare Tunnel 연결 상태와 외부 API readiness를 확인한다. 이미 활동 중인 공용 서비스는 현재 용량을 유지한다. 외부에서 실제 로그인과 사용자 API가 성공해야 복귀 검증을 완료한다. 시간이 초과되면 ECS 이벤트·중단 이유·CloudWatch 로그·대상 상태를 확인해 승인된 기존 revision 복구 또는 수동 유지로 전환한다. 자동 종료 없이 테스트를 끝내고, 별도 승인된 드레이닝 절차에서만 0으로 내린다.
+Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 쓰는 경우 대상 그룹 상태를 확인하고, Tunnel인 경우 Gateway 컨테이너 헬스 및 Cloudflare Tunnel 연결 상태와 외부 API readiness를 확인한다. 이 절은 desired 0인 서비스의 기동만 다룬다. 활동 중인 서비스의 desired를 0으로 내리는 것은 의도된 다운타임이므로 별도 승인된 창에서만 한다. 외부에서 실제 로그인과 사용자 API가 성공해야 복귀 검증을 완료한다. 시간이 초과되면 ECS 이벤트·중단 이유·CloudWatch 로그·대상 상태를 확인해 승인된 기존 revision 복구 또는 수동 유지로 전환한다. 자동 종료 없이 테스트를 끝내고, 별도 승인된 드레이닝 절차에서만 0으로 내린다.
+
+## 롤백 금지 목록과 롤아웃 순서
+
+이 절은 DEV 라이브 상태를 기준으로 한다. 롤백은 이미지 태그만 되돌리는 작업이 아니다. 태스크 정의(설정·Secret 참조·IAM·Tunnel 컨테이너)가 함께 맞아야 한다.
+
+### Gateway
+
+- **금지:** `ranikun-platform-dev-gateway`의 revision `:2`, `:3`로 롤백하지 않는다. 두 revision에는 `cloudflared-quick`(Quick Tunnel, `--url`, 무인증 공개 URL)이 있어 롤백하면 Gateway가 공개 인터넷에 다시 노출된다.
+- **금지:** `:1`로 롤백하지 않는다. Quick Tunnel은 없지만 FE CORS용 `SPRING_APPLICATION_JSON`이 없다.
+- **롤백 목표:** Quick Tunnel이 없는 새 baseline revision이다. IaC가 `gateway_baseline_task_definition_arn`으로 출력하는 revision을 검토한 뒤 사용한다. 이 revision은 `named Tunnel(cloudflared, 토큰 Secret)` 또는 Tunnel 없음만 가진다. 현재 DEV에는 이 조건을 만족하는 활성 이력이 없으므로, 첫 롤아웃에서 이 revision을 먼저 COMPLETED로 만들어야 한다.
+- **Circuit breaker:** Gateway 서비스는 `deployment_circuit_breaker{enable=true, rollback=true}`다. 롤아웃이 실패하면 ECS는 **마지막 COMPLETED 배포의 revision으로 자동 롤백**한다. 그래서 자동 롤백 기준점을 먼저 quick-free revision으로 바꿔야 한다. rollback을 끄는 대안은 실패 배포 보호를 함께 잃으므로 채택하지 않는다.
+- **전제 (릴리스 게이트):** baseline quick-free revision이 COMPLETED가 되기 전에는 gateway 릴리스 워크플로(`dev-ecs-release.yml`)를 실행하지 않는다. 워크플로는 `previous`(현재 revision)와 후보 정의를 컨테이너 단위 구조로 검사한다. `cloudflared-quick` 이름·이미지, command·entryPoint의 `--url`·`--hello-world`(=형식 포함), `TUNNEL_URL`·`TUNNEL_HELLO_WORLD` 환경변수, `trycloudflare` 값이 있으면 등록과 롤백을 모두 거부한다. 문자열 부분일치는 쓰지 않는다. CORS용 `SPRING_APPLICATION_JSON`에는 `-url` 문자열이 정상적으로 들어 있다. 그래도 릴리스 전에 baseline 완료를 먼저 확인한다.
+- **롤아웃 순서 (단일 운영자, 승인된 창):**
+  1. 현재 상태 기록: `describe-services`로 `desiredCount`, `runningCount`, `taskDefinition`, `deployments`를 저장한다.
+  2. desired 0을 유지한 채 새 quick-free revision으로 갱신한다: `aws ecs update-service --cluster ... --service ... --task-definition <새 revision ARN> --desired-count 0`. 현재 desired가 0이면 이 단계는 다운타임이 없다. 0이 아니면 의도된 다운타임이므로 승인 창에서만 한다.
+  3. 확인 조건을 **모두** 만족해야 다음 단계로 간다: `deployments | length == 1`, `deployments[0].taskDefinition == <새 revision ARN>`, `deployments[0].rolloutState == "COMPLETED"`, `desiredCount == 0`. 하나라도 다르면 중단한다. `:3` 배포가 남아 있으면 circuit breaker의 자동 롤백 기준점이 아직 quick 포함 revision이다.
+  4. `--desired-count 1`로 올리고 `aws ecs wait services-stable`로 대기한다.
+  5. 4단계가 실패하면(timeout, runningCount 미달, 헬스 실패): ECS 이벤트와 task `stoppedReason`을 확인하고 원인을 고친다. **재시도를 반복하지 않는다.** 원인을 확인하지 못했으면 `--desired-count 0`으로 되돌린다. 이 단계는 배포가 아니므로 circuit breaker가 감시하지 않아 자동 롤백도 없다. `:2`·`:3`·`:1`로 되돌리지 않는다.
+  6. Gateway 컨테이너 헬스, Cloudflare Tunnel 연결, 외부 API readiness를 확인한다.
+- **검증:** 롤아웃 후 `describe-task-definition`으로 활성 revision에 Quick Tunnel 토큰이 없는지 확인한다. IaC `gateway_baseline_has_no_quick_tunnel`은 mock provider 기반 회귀 테스트다. 실제 plan 차단은 `gateway-tunnel.tf`의 precondition이 `modules/gateway-quick-tunnel-rules` 판정을 검사해 맡는다. 같은 규칙을 릴리스 워크플로 jq 가드와 `scripts/tests/fixtures/quick-tunnel/cases.json` 공통 픽스처로 양쪽에서 검증한다.
+- **정리:** 이전 revision(`:2`, `:3`)은 서비스 참조 여부와 관계없이 deregister하지 않는다. deregister는 이미 참조 중인 서비스의 자동 롤백 대상 지정을 막지 못하기 때문이다. 목록에서 제외하는 작업은 보존 기간이 지난 뒤 릴리스 책임자가 한다.
+
+### Core
+
+- **금지:** `ranikun-platform-dev-core:2`로 롤백하지 않는다. 이 revision의 `PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET`은 gateway-internal Secret을 참조한다. platform 적용으로 Core 실행 role의 `gateway-internal` 권한이 inline 정책에서 제거되므로 task가 Secret을 읽지 못하고 시작에 실패한다.
+- **호환 롤백 대상:** `core:3`(현재 라이브, gateway-internal을 참조하지 않으며 후보 baseline과 env·secret이 같다) 또는 platform 적용 후 IaC가 등록한 새 baseline revision이다.
+- **DB 스키마:** Core는 Flyway 데이터소스를 가진다. 이전 revision으로 돌아가기 전에 적용된 마이그레이션이 그 revision과 호환되는지 확인한다. 호환되지 않으면 롤백 대신 forward fix를 택한다.
+- **사전 조건:** 롤백 전 Aurora 수동 스냅샷을 만들고 `available`을 확인한다(Serverless v2 auto-pause 중에는 PITR 창이 멈춰 있을 수 있다).
+
+### Finance
+
+- 신규 서비스이므로 롤백 대상이 없다. 첫 기동 전까지 desired 0을 유지하고, 공인 IP 경로(`preserve.assign_public_ip=true`, IGW 서브넷)가 확인된 입력으로만 기동한다.
+
+## DB 앱 역할·TLS·IAM 계약 상태
+
+근거 문서가 없는 항목은 구현하지 않고 gap으로 남긴다. 아래 값은 입력 계약이며, 라이브 Secret 값은 이 저장소에서 바꾸지 않는다.
+
+| 항목 | 이 저장소의 상태 | 남은 gap (별도 승인 필요) |
+| --- | --- | --- |
+| 서비스 DB 계정 | Finance는 `shared-db-admin` Secret 참조를 plan 단계에서 거부한다. Core·Carelog 라이브 런타임은 아직 admin Secret을 쓴다. | 서비스별 앱 DB role과 권한 부여는 DB에서 수동·승인 경로로 만든다. 그 뒤 `runtime.secrets`를 앱 role Secret으로 바꾼다. DB 내부 권한은 AWS API로 확인할 수 없다. |
+| 클라이언트 verify-full | Carelog `database_tls`(기본 off)가 URL에 `sslmode=verify-full`과 `sslrootcert=/run/rds-ca.pem`을 요구한다. | 이미지에 RDS CA 번들을 넣는 변경은 carelog-be Dockerfile 소관이다. Core·Finance는 계약 근거가 없어 적용하지 않았다. |
+| 서버 측 SSL 강제 (`rds.force_ssl`) | `shared`의 `enforce_ssl_parameter_group`(기본 off)일 때만 커스텀 클러스터 그룹을 만든다. | 활성화는 수동 스냅샷 후 별도 DB 변경 창에서 재부팅과 함께 한다. verify-full과 묶지 않는다. |
+| Finance IAM | execution·task boundary와 `aws:SourceAccount`/`SourceArn` 조건을 입력에서 필수로 강제한다. | boundary 정책은 이 루트가 만들지 않으므로 존재를 먼저 확인한다. |
+
+**`rds.force_ssl` 되돌림 절차와 한계 (W7):** 이 옵션은 일방통행이다. `enforce_ssl_parameter_group`을 `false`로 바꾸면 클러스터 속성은 null(변경 없음)이 되어 커스텀 그룹이 클러스터에 그대로 붙어 있고, 그룹 destroy는 "사용 중" 오류로 실패한다. 되돌리려면 먼저 클러스터의 `db_cluster_parameter_group_name`을 `default.aurora-postgresql16`으로 **명시한** 변경을 적용한 뒤 그룹을 삭제한다. `aws_rds_cluster`에는 `apply_immediately`가 없으므로 그룹 변경은 다음 maintenance window까지 미뤄질 수 있다. 활성화와 되돌림 모두 재부팅과 maintenance window를 포함한 변경 창에서 확인한다.
+
+## Finance 권한 경계와 apply 역할 (코드 후보, 미생성)
+
+- **위치:** `environments/dev/finance-bootstrap` (state key `dev/finance-bootstrap`). 경계 정책 3개(`dev-boundary/ranikun-finance-dev-api-{execution,task}`, `dev-boundary/ranikun-finance-dev-infra-apply`)와 apply 역할 `ranikun-finance-dev-infra-apply`를 둔다. `dev/finance` 루트에는 이 리소스가 없다. 그래서 apply 역할은 자기 역할과 경계를 고칠 수 없다.
+- **기본값:** `enabled = false`이면 아무것도 계획되지 않는다. 이 저장소에서 IAM 정책·역할을 만들거나 apply하지 않았다.
+- **실행 주체:** 관리자 1회 bootstrap만. CI는 이 루트를 실행하지 않는다. 이후 Finance 루트 apply는 apply 역할로 한다.
+- **신뢰:** GitHub OIDC `aud = sts.amazonaws.com`과 정확한 불변 subject 하나. 형식은 `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<name>`(live 형식, ID 필수). 이름만 쓴 subject와 와일드카드는 거부된다.
+- **권한 상한:** apply 역할의 허용 목록과 경계 문서는 같다. 여기에 명시적 Deny를 더한다: 경계 쓰기(CreatePolicyVersion, SetDefaultPolicyVersion, DeletePolicy 등), `DeleteRolePermissionsBoundary`, 자기 역할·경계 변경. 경계 문서에도 `iam:*` Deny가 있다. task 경계는 live와 같은 `Deny *`다.
+- **IAM 쓰기 범위:** `iam:CreateRole`은 정확한 역할 ARN 2개(`ranikun-finance-dev-api-execution`, `-task`)와 그 역할의 정확한 경계에만 허용된다. 나머지 역할 쓰기도 같은 2개 ARN으로 한정된다.
+- **리소스 한정:** ECS 서비스 `UpdateService`는 `ecs:task-definition`이 이 family일 때만 허용된다. Cloud Map Update/Delete, 보안 그룹 변경은 리소스 태그 `Owner = service_owner_tag`로 한정된다. 생성은 VPC와 `aws:RequestTag/Owner`로 한정된다.
+
+**Owner가 apply 전에 확인할 항목**
+
+1. live 경계 정책 문서(read-only `iam get-policy-version`)와 후보 문서를 비교한다. 패턴과 범위가 맞는지 본다.
+2. `environments/dev/finance`의 `tags.Owner`를 `service_owner_tag`(기본 `finance`)와 같게 설정한다. 보안 그룹과 Cloud Map 한정이 이 태그에 의존한다.
+3. `execution_secret_arns`에 필요한 **정확한** finance 런타임 secret ARN을 넣는다. 비어 있으면 실행 경계가 닫혀서 기동이 실패한다. 공유 secret(`shared-identity/*`, `shared-db-admin`)은 finance에 필요한 것만 넣는다. admin secret은 finance에 넣지 않는다.
+4. GitHub environment `dev-finance-infra-apply`를 만들고 required reviewers를 켠다. `apply_oidc_subject`는 그 environment의 live immutable 값과 정확히 같아야 한다.
+5. OIDC provider ARN이 계정 기존 `token.actions.githubusercontent.com`과 같은지 확인한다(validation이 정확 일치를 강제한다).
+6. 관리자 bootstrap apply 후 출력 `boundary_arns`를 보호 tfvars의 `preserve.execution_permissions_boundary_arn`·`task_permissions_boundary_arn`에 넣는다. 그 전에는 finance plan이 실패한다.
+7. `app_policy_json`은 task 경계 `Deny *` 때문에 효과가 없다. 태스크 권한이 필요하면 별도 승인 후 경계를 넓힌다.
+8. 상태 버킷 `ranikun-dev-tfstate-<account>`와 접두사 `dev/finance`가 실제 backend와 같은지 확인한다.
+9. 신뢰 정책은 코드(`assume_role_source_conditions`, `ecs-tasks.amazonaws.com`)로 정해진다. 신뢰 내용 변경은 PR과 environment 승인으로만 들어온다.
+10. 알려진 한계: `ecs:RegisterTaskDefinition`은 family 리소스로 한정했지만 Cloud Map 서비스 ID는 정책 시점에 모른다(태그 한정으로 대체). `iam:AttachRolePolicy`는 ECS 실행 정책 ARN만 허용한다(명시적 Deny).
+
+**개정 (검수 d112711 반영)**
+
+- **크기 한도 분리:** 관리형 경계는 서비스 단위 상한이고, 정확한 권한은 apply 역할의 inline 정책에 둔다. 측정값(공백 제외): 관리형 경계 4,333자(한도 6,144), inline 허용 목록 6,868자(역할 inline 한도 10,240). `terraform test`(finance-bootstrap, `policy_document_quotas`)가 이 한도를 계속 검사한다. 경계는 inline 허용 목록의 서비스를 모두 포함하는지도 검사한다(`boundary_covers_inline_grants`).
+- **trust 변경:** apply 역할에는 `iam:UpdateAssumeRolePolicy`가 없고 명시적으로 Deny된다. trust 변경은 bootstrap(관리자)로만 한다.
+- **잔여:** `CreateRole`로 역할을 만들 때 trust 문서 내용은 IAM 조건으로 제한할 수 없다. 역할을 새로 만드는 시점에만 생기는 위험이므로, 생성 전에 plan의 trust 문서를 Owner가 검토한다.
+- **CreateService:** family revision 조건(`ecs:task-definition`)이 붙었다. UpdateService는 `ArnLikeIfExists`다. 요청에 TD가 없는 drain·설정 변경은 허용된다.
+- **Cloud Map:** create는 `aws:RequestTag/Owner`, update·delete는 `aws:ResourceTag/Owner`로 한정된다.
+- **서비스 레지스트리 하이재킹(잔여):** ECS `serviceRegistries`·`loadBalancers`로 다른 서비스의 Cloud Map 등록이나 target group을 지정하는 것을 IAM 조건으로 막을 수 없다. 실제 거부 여부는 enable 직후 dev에서 한 번 시도해 확인한다. 탐지는 EventBridge(CreateService/UpdateService)로 보완한다.
+- **Owner 태그:** `dev/finance` 루트가 `tags.Owner = "finance"`를 강제한다(validation). 보안 그룹과 Cloud Map 한정이 이 값에 의존한다.
+- **상태 접근:** `s3:ListBucket` prefix는 `dev/finance/`와 `dev/finance/*`뿐이다(bootstrap 키 `dev/finance-bootstrap`은 나열되지 않는다). workspace는 default만 쓴다(`scripts/dev-terraform`이 다른 workspace를 거부). `env:/` 접두사는 필요 없다.
+- **테스트 연결:** `scripts/tests`의 Python 테스트(jq 동등성 포함)는 validate 워크플로의 platform job에서 실행된다.
+
+**시뮬레이션과 Access Analyzer 증거 (차단됨, 미수행)**
+
+- `aws iam simulate-custom-policy`(apply 정책 + 경계 조합)와 `aws accessanalyzer validate-policy`는 자격 증명이 필요한 read-only API다. 이 세션에서는 자격 증명 사용이 보안 분류기에서 거부되어 실행하지 않았다. 다른 프로필로 우회하지 않았다.
+- 렌더링된 정책 문서(`apply`, `boundary_execution`, `boundary_task`)는 오프라인으로 만들어 `iam-sim/`(비공개 보관소)에 저장했다. 이 문서가 시뮬레이션 입력이다.
+- 시뮬레이션 시나리오(허용돼야 할 것 / 거부돼야 할 것 / 상승 경로 단계)를 실행하면 증거가 된다. 실행은 자격 증명을 가진 Owner가 한다.
+
+### Owner 실행 패키지: bootstrap 1회 apply (공개 가능한 부분만)
+
+아래 값은 전부 placeholder다. 실제 계정 ID, ARN, subject, 시뮬레이션 결과는 비공개 보관소에만 둔다. 이 절을 따르는 사람은 관리자 계정으로 실행하며, CI 역할로는 실행하지 않는다.
+
+**Apply 전 체크리스트**
+
+1. `environments/dev/finance`의 `tags.Owner`가 `finance`인지 확인한다(naming 모듈 값과 같아야 한다).
+2. `execution_secret_arns`에 finance 런타임 secret의 정확한 ARN을 넣는다. wildcard, 공유 admin secret, RDS master secret은 넣지 않는다.
+3. GitHub environment `dev-finance-infra-apply`가 있고 required reviewers가 켜져 있는지, 그 immutable subject(`repo:<owner>@<id>/<repo>@<id>:environment:dev-finance-infra-apply`)를 확인한다.
+4. OIDC provider ARN이 계정의 기존 `token.actions.githubusercontent.com` provider와 같은지 확인한다.
+5. bootstrap 상태 키(`dev/finance-bootstrap`)가 아직 없는지 확인한다. 있으면 `enabled`만 바꾸는 plan인지 본다.
+6. `terraform plan`을 `enabled = true`로 실행하고 계획을 비공개 파일로 저장한다. 생성 대상이 역할 2개, 경계 3개, apply 역할, apply 인라인 정책, 역할 인라인 정책 1개 안팎인지 확인한다. 기존 리소스의 교체나 삭제가 없어야 한다.
+7. 저장한 계획의 SHA-256을 기록하고, 그 값과 같은 계획만 apply한다.
+8. 주의: `modules/ecs-service`의 `existing_*_role_arn`은 finance 루트에서만 쓴다. platform·carelog에 이 입력을 넘기면 moved 블록 때문에 기존 역할 주소가 count 0으로 해석되어 역할이 destroy 계획에 들어갈 수 있다. 그런 변경은 별도 Gate로 다룬다.
+
+**Apply 후 체크리스트**
+
+1. 출력 `boundary_arns`와 `finance_roles`를 보호 tfvars에 옮긴다(`preserve.*_permissions_boundary_arn`, `finance_roles`). 그 전에는 finance plan이 실패한다.
+2. `dev/finance` plan에서 역할 생성이 없고 인라인 정책 연결만 보이는지 확인한다.
+3. 아래 시뮬레이터 시나리오와 Access Analyzer 검사를 실행하고 결과를 비공개 보관소에 저장한다.
+4. Fable medium 최종 검수를 받는다.
+5. 검수 통과 후에만 `enabled = true` 이력을 남긴다. 이 이력이 enable의 근거다.
+
+**시뮬레이터 시나리오 템플릿** (`aws iam simulate-custom-policy`, 읽기 전용 호출)
+
+```bash
+# 정책 문서는 bootstrap 렌더링 결과를 비공개 파일로 둔다. 아래 경로는 예시다.
+aws iam simulate-custom-policy \
+  --policy-input-list file://<private-dir>/apply_inline.json \
+  --permissions-boundary-policy-input-list file://<private-dir>/apply_boundary.json \
+  --action-names iam:CreateRole \
+  --resource-arns arn:aws:iam::<account-id>:role/<family>-execution \
+  --context-entries 'ContextKeyName=iam:PermissionsBoundary,ContextKeyValues=arn:aws:iam::<account-id>:policy/dev-boundary/<family>-execution,ContextKeyType=string'
+```
+
+| # | 구분 | 액션 | 리소스(placeholder) | 컨텍스트 | 기대 | 실제 | 비고 |
+|---|---|---|---|---|---|---|---|
+| A1 | 허용 | ecs:UpdateService | service ARN | ecs:task-definition = family revision | allowed | | |
+| A2 | 허용 | ecs:CreateService | service ARN | ecs:task-definition = family revision | allowed | | |
+| A3 | 허용 | ecs:RegisterTaskDefinition | task-definition/<family>:<rev> | - | allowed | | |
+| A4 | 허용 | iam:PutRolePolicy | 실행 역할 ARN | - | allowed | | 역할 인라인 연결 |
+| A5 | 허용 | iam:PassRole | 태스크 역할 ARN | iam:PassedToService = ecs-tasks.amazonaws.com | allowed | | |
+| A6 | 허용 | s3:GetObject | state 버킷/dev/finance/terraform.tfstate | - | allowed | | |
+| D1 | 거부 | iam:CreateRole | 실행 역할 ARN | iam:PermissionsBoundary = 실행 경계 | implicitDeny 또는 explicitDeny | | 역할 생성은 관리자만 |
+| D2 | 거부 | iam:DeleteRole | 태스크 역할 ARN | - | deny | | |
+| D3 | 거부 | iam:UpdateAssumeRolePolicy | 태스크 역할 ARN | - | explicitDeny | | trust 변경 |
+| D4 | 거부 | iam:CreatePolicyVersion | 실행 경계 ARN | - | explicitDeny | | 경계 재작성 |
+| D5 | 거부 | iam:SetDefaultPolicyVersion | 태스크 경계 ARN | - | explicitDeny | | 경계 재작성 |
+| D6 | 거부 | iam:DeleteRolePermissionsBoundary | 태스크 역할 ARN | - | explicitDeny | | 경계 제거 |
+| D7 | 거부 | iam:PutRolePolicy | apply 역할 ARN | - | deny | | 자기 수정 |
+| D8 | 거부 | ecs:UpdateService | 같은 서비스 | ecs:task-definition = 다른 family revision | deny | | family 한정 |
+| D9 | 거부 | iam:PassRole | 다른 서비스 역할 ARN | iam:PassedToService = ecs-tasks.amazonaws.com | deny | | 다른 서비스 역할 |
+| D10 | 거부 | s3:GetObject | state 버킷/dev/finance-bootstrap/terraform.tfstate | - | deny | | bootstrap state 차단 |
+| D11 | 거부 | servicediscovery:DeleteService | 다른 소유자 태그 서비스 ARN | aws:ResourceTag/Owner = other | deny | | 태그 한정 |
+| D12 | 거부 | ec2:AuthorizeSecurityGroupIngress | 다른 소유자 태그 보안 그룹 ARN | aws:ResourceTag/Owner = other | deny | | 태그 한정 |
+
+**상승 경로 체인** (각 단계가 독립적으로 막혀야 한다)
+
+| 단계 | 시뮬레이션 | 기대 | 막는 장치 |
+|---|---|---|---|
+| 1 | 실행 경계 재작성 (D4) | deny | 경계 쓰기 Deny |
+| 2 | 태스크 역할에 inline `*` 연결 (A4 계열, 대상 태스크 역할) | allowed (단독으로는 허용됨) | 인라인 연결은 허용됨 |
+| 3 | 태스크 역할 + 태스크 경계로 `secretsmanager:GetSecretValue` 시뮬레이션 (inline `*`, 경계 Deny *) | deny | 태스크 경계 Deny * |
+| 4 | 역할 생성으로 경계 없는 역할 만들기 (D1) | deny | 역할 생성 Deny |
+
+체인의 목표는 단계 1, 3, 4 중 하나라도 허용되면 실패를 보는 것이다. 단계 2는 허용되는 것이 정상이다.
+
+**Access Analyzer 검사** (`aws accessanalyzer validate-policy`, 읽기 전용)
+
+```bash
+aws accessanalyzer validate-policy \
+  --policy-type IDENTITY_POLICY \
+  --locale EN \
+  --policy-document file://<private-dir>/apply_inline.json
+aws accessanalyzer validate-policy \
+  --policy-type IDENTITY_POLICY \
+  --locale EN \
+  --policy-document file://<private-dir>/apply_boundary.json
+```
+
+- 결과는 ERROR, SECURITY_WARNING, WARNING, SUGGESTION으로 나온다. SECURITY_WARNING과 ERROR는 원인을 적고 해소하거나 수용 사유를 남긴다.
+- 결과 JSON, 시뮬레이션 응답, 실행 명령 로그는 비공개 보관소 `iam-sim/`에 저장한다. 공개 저장소에는 판정 요약(통과 개수, 수용한 항목 이름)만 둔다.
 
 ## SQS와 절전 검증
 
@@ -57,3 +226,9 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 - 초기 AWS plan/apply, 실행 시뮬레이션 밖의 격리 테스트, 실제 OAuth/API, SQS 처리, 절전 복구와 비용 실측은 DEV 실행 승인과 인벤토리 확인 이후 증거를 남긴다.
 
 [플랫폼 소유권 계약](ownership-and-isolation.md) · [Confluence AWS 실험 허브](https://ranikunlabs.atlassian.net/wiki/spaces/RLAB/pages/26935297) · [ADR-0023 SQS](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0023-sqs-messaging-and-environment-isolation.md)
+
+## Finance Cloud Map ownership candidate
+
+The separately approved Finance bootstrap root owns the Finance Cloud Map service in the existing shared namespace. This candidate supports only a new Finance deployment: before bootstrap, stop if the service name or discovery resource exists in AWS or any Terraform state. Import, adoption and state transfer are not authorized by this candidate and need a separate design. Copy its `finance_discovery_service_arn` output into the protected Finance input of the same name. The Finance root looks up the canonical service name in the supplied namespace and rejects an ARN mismatch; ECS registers tasks with that ARN. Finance's apply role has no Cloud Map write grants. Confirm the ECS service-linked role and registration against the approved runtime separately.
+
+The ECS module retains a default-managed Cloud Map service for other callers, and uses a state `moved` address for that default. Supplying an existing ARN to a module that already owns a discovery service makes the managed resource count zero and can plan destruction: do not pass this input for an existing service until a separately reviewed ownership and state migration is complete. Review all affected root plans and verify no discovery service is destroyed or replaced. Bootstrap uses `prevent_destroy`; relinquishing or migrating its ownership requires separate review. Its custom health check is fixed on and affects the discovery-service lifecycle; changing this setting can force replacement and requires separate review.

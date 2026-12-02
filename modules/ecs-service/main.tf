@@ -1,15 +1,59 @@
 locals {
+  discovery_service_arn = var.existing_discovery_service_arn != null ? var.existing_discovery_service_arn : aws_service_discovery_service.service[0].arn
+}
+
+locals {
   execution_secret_arns = var.cloudflared == null ? var.execution_secret_arns : setunion(
     var.execution_secret_arns, toset([var.cloudflared.token_secret_arn])
   )
+
+  # Roles are created here unless the caller supplies existing ones (bootstrap-managed, for example Finance). The
+  # inline policies below always attach to the role in use.
+  create_execution_role = var.existing_execution_role_arn == null
+  create_task_role      = var.existing_task_role_arn == null
+  execution_role_arn    = local.create_execution_role ? aws_iam_role.execution[0].arn : var.existing_execution_role_arn
+  task_role_arn         = local.create_task_role ? aws_iam_role.app[0].arn : var.existing_task_role_arn
+  execution_role_name   = regex("[^/]+$", local.execution_role_arn)
+  task_role_name        = regex("[^/]+$", local.task_role_arn)
 }
 
+# Address moves for roots that created these roles before the count was introduced (state moves, not replacements).
+moved {
+  from = aws_iam_role.execution
+  to   = aws_iam_role.execution[0]
+}
+
+moved {
+  from = aws_iam_role.app
+  to   = aws_iam_role.app[0]
+}
+
+data "aws_caller_identity" "current" {}
+
+# Task role trust. Default: ECS service principal only (unchanged). assume_role_source_conditions adds the
+# confused-deputy guards that the live DEV roles already carry.
 data "aws_iam_policy_document" "assume" {
   statement {
     actions = ["sts:AssumeRole"]
     principals {
       type        = "Service"
       identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+    dynamic "condition" {
+      for_each = var.assume_role_source_conditions ? [1] : []
+      content {
+        test     = "StringEquals"
+        variable = "aws:SourceAccount"
+        values   = [data.aws_caller_identity.current.account_id]
+      }
+    }
+    dynamic "condition" {
+      for_each = var.assume_role_source_conditions ? [1] : []
+      content {
+        test     = "ArnLike"
+        variable = "aws:SourceArn"
+        values   = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:*"]
+      }
     }
   }
 }
@@ -19,14 +63,18 @@ resource "aws_cloudwatch_log_group" "service" {
   tags              = var.tags
 }
 resource "aws_iam_role" "execution" {
-  name               = "${var.name}-execution"
-  assume_role_policy = data.aws_iam_policy_document.assume.json
-  tags               = var.tags
+  count                = local.create_execution_role ? 1 : 0
+  name                 = "${var.name}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.assume.json
+  permissions_boundary = var.execution_permissions_boundary_arn
+  tags                 = var.tags
 }
 resource "aws_iam_role" "app" {
-  name               = "${var.name}-task"
-  assume_role_policy = data.aws_iam_policy_document.assume.json
-  tags               = var.tags
+  count                = local.create_task_role ? 1 : 0
+  name                 = "${var.name}-task"
+  assume_role_policy   = data.aws_iam_policy_document.assume.json
+  permissions_boundary = var.task_permissions_boundary_arn
+  tags                 = var.tags
 }
 data "aws_iam_policy_document" "execution" {
   statement {
@@ -35,7 +83,7 @@ data "aws_iam_policy_document" "execution" {
   }
   statement {
     actions   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-    resources = concat([var.ecr_repository_arn], var.cloudflared == null ? [] : [var.cloudflared.ecr_repository_arn])
+    resources = distinct(concat([var.ecr_repository_arn], var.cloudflared == null ? [] : [var.cloudflared.ecr_repository_arn], tolist(var.additional_ecr_repository_arns))) # distinct: a repo shared by app and sidecar is listed once
   }
   statement {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -57,12 +105,12 @@ data "aws_iam_policy_document" "execution" {
   }
 }
 resource "aws_iam_role_policy" "execution" {
-  role   = aws_iam_role.execution.id
+  role   = local.execution_role_name
   policy = data.aws_iam_policy_document.execution.json
 }
 resource "aws_iam_role_policy" "app" {
   count  = var.app_policy_json == null ? 0 : 1
-  role   = aws_iam_role.app.id
+  role   = local.task_role_name
   policy = var.app_policy_json
 }
 resource "aws_security_group" "service" {
@@ -77,8 +125,14 @@ resource "aws_security_group" "service" {
   }
   tags = var.tags
 }
+moved {
+  from = aws_service_discovery_service.service
+  to   = aws_service_discovery_service.service[0]
+}
+
 resource "aws_service_discovery_service" "service" {
-  name = var.name
+  count = var.existing_discovery_service_arn == null ? 1 : 0
+  name  = var.name
   dns_config {
     namespace_id = var.namespace_id
     dns_records {
@@ -87,7 +141,10 @@ resource "aws_service_discovery_service" "service" {
     }
     routing_policy = "MULTIVALUE"
   }
-  health_check_custom_config {}
+  dynamic "health_check_custom_config" {
+    for_each = var.service_discovery_custom_health_check ? [1] : []
+    content {}
+  }
   tags = var.tags
 }
 resource "aws_ecs_task_definition" "baseline" {
@@ -96,11 +153,17 @@ resource "aws_ecs_task_definition" "baseline" {
   network_mode             = "awsvpc"
   cpu                      = tostring(var.cpu)
   memory                   = tostring(var.memory)
-  execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.app.arn
+  execution_role_arn       = local.execution_role_arn
+  task_role_arn            = local.task_role_arn
   skip_destroy             = true
+  dynamic "volume" {
+    for_each = var.volume_names
+    content {
+      name = volume.value
+    }
+  }
   lifecycle { create_before_destroy = true }
-  container_definitions = jsonencode(concat([{
+  container_definitions = jsonencode(concat([merge({
     name             = var.name
     image            = var.image
     essential        = true
@@ -110,7 +173,11 @@ resource "aws_ecs_task_definition" "baseline" {
     secrets          = [for key in sort(keys(var.secrets)) : { name = key, valueFrom = var.secrets[key] }]
     healthCheck      = { command = var.health_check.command, interval = var.health_check.interval, timeout = var.health_check.timeout, retries = var.health_check.retries, startPeriod = var.health_check.start_period }
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service.name, awslogs-region = var.region, awslogs-stream-prefix = "app" } }
-    }], var.cloudflared == null ? [] : [{
+    }, length(var.app_mount_points) == 0 ? {} : {
+    mountPoints = [for m in var.app_mount_points : { sourceVolume = m.source_volume, containerPath = m.container_path, readOnly = m.read_only }]
+    }, length(var.app_depends_on) == 0 ? {} : {
+    dependsOn = [for d in var.app_depends_on : { containerName = d.container_name, condition = d.condition }]
+    })], var.cloudflared == null ? [] : [{
     name      = "cloudflared"
     image     = var.cloudflared.image
     essential = true
@@ -125,7 +192,7 @@ resource "aws_ecs_task_definition" "baseline" {
         awslogs-stream-prefix = "tunnel"
       }
     }
-  }]))
+  }], var.additional_containers))
   tags = var.tags
 }
 resource "aws_ecs_service" "service" {
@@ -146,7 +213,7 @@ resource "aws_ecs_service" "service" {
     security_groups  = [aws_security_group.service.id]
     assign_public_ip = var.assign_public_ip
   }
-  service_registries { registry_arn = aws_service_discovery_service.service.arn }
+  service_registries { registry_arn = local.discovery_service_arn }
   dynamic "load_balancer" {
     for_each = var.target_group_arn == null ? [] : [var.target_group_arn]
     content {

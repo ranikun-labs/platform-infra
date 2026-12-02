@@ -52,6 +52,16 @@ variable "database_engine_version" {
   description = "Explicit Aurora PostgreSQL version supported by Serverless v2 in the selected region."
   type        = string
 }
+# Opt-in and OFF by default. Forces TLS on the Aurora server (rds.force_ssl). The default cluster parameter group cannot
+# change this parameter, so the custom group is needed. Enabling it modifies the live cluster and needs a DB reboot
+# (pending-reboot). Enable only in a separate, approved DB change window with a manual snapshot taken first. Client
+# verify-full is a separate per-service contract (carelog database_tls); do not couple the two.
+variable "enforce_ssl_parameter_group" {
+  description = "Create and attach a custom Aurora cluster parameter group with rds.force_ssl=1. Disabled by default."
+  type        = bool
+  default     = false
+}
+
 variable "database_name" {
   type    = string
   default = "app"
@@ -67,6 +77,21 @@ variable "database_min_capacity" {
   validation {
     condition     = contains([0, 0.5, 1, 1.5, 2], var.database_min_capacity)
     error_message = "DEV minimum must be 0, 0.5, 1, 1.5, or 2 ACUs."
+  }
+}
+variable "aurora_max_capacity" {
+  description = "Serverless v2 maximum ACUs. Default keeps the code-era cap of 2. The live DEV operating value is 1: supply it through the reviewed DEV_SHARED_TFVARS_JSON secret (aurora_max_capacity = 1), since no tracked tfvars exists for this root."
+  type        = number
+  default     = 2
+  validation {
+    # Aurora Serverless v2 scales in 0.5 ACU steps; 1..256 is the DEV-accepted range.
+    condition     = var.aurora_max_capacity >= 1 && var.aurora_max_capacity <= 256 && floor(var.aurora_max_capacity * 2) == var.aurora_max_capacity * 2
+    error_message = "Serverless v2 maximum must be between 1 and 256 ACUs, in 0.5 ACU steps."
+  }
+  # Cross-variable check (Terraform >= 1.9, required >= 1.10): Aurora rejects max < min.
+  validation {
+    condition     = var.aurora_max_capacity >= var.database_min_capacity
+    error_message = "aurora_max_capacity must be greater than or equal to database_min_capacity."
   }
 }
 variable "database_auto_pause_seconds" {
