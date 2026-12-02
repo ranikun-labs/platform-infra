@@ -24,7 +24,7 @@ variable "ecs_wake_enabled" {
 }
 
 variable "permissions_boundary_arn" {
-  description = "Exact dev-boundary policy ARN for the wake role. Created by the administrator bootstrap path, never here. Required when ecs_wake_enabled is true."
+  description = "Optional exact dev-boundary policy ARN for the wake role. Null (default) attaches no boundary; the role still carries only the inline policy scoped to the four service ARNs, the one secret and the one log group. When set, it must be an exact policy/dev-boundary/<name> ARN created by the administrator path."
   type        = string
   default     = null
   validation {

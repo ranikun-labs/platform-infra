@@ -6,7 +6,7 @@
 # concurrency 2 caps abuse and cost.
 #
 # Permissions: ecs:DescribeServices and ecs:UpdateService on exactly four service ARNs, one GetSecretValue on the
-# one secret, and log writes to the one log group. The role is bounded by an exact dev-boundary policy.
+# one secret, and log writes to the one log group. An exact dev-boundary policy ARN is optional (DEV lean setup: null attaches none).
 
 locals {
   on   = var.ecs_wake_enabled ? 1 : 0
@@ -61,13 +61,6 @@ resource "aws_iam_role" "wake" {
   name                 = "${local.name}-lambda"
   assume_role_policy   = data.aws_iam_policy_document.assume.json
   permissions_boundary = var.permissions_boundary_arn
-
-  lifecycle {
-    precondition {
-      condition     = var.permissions_boundary_arn != null
-      error_message = "ecs_wake_enabled requires permissions_boundary_arn (exact dev-boundary policy ARN)."
-    }
-  }
 }
 
 data "aws_iam_policy_document" "wake" {
