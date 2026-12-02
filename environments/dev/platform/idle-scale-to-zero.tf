@@ -15,9 +15,17 @@ variable "idle_scale_to_zero_peer_services" {
   }
 }
 
+# Hold switch for ECS deploys and manual wake-ups. Keep true except during a rollout; see environments/dev/platform/README.md.
+variable "idle_scale_to_zero_alarm_actions_enabled" {
+  description = "DEV hold: false stops the idle alarm from running scale-to-zero while the alarm keeps evaluating. Default true."
+  type        = bool
+  default     = true
+}
+
 module "idle_scale_to_zero" {
   source                 = "../../../modules/idle-scale-to-zero"
   enabled                = var.idle_scale_to_zero_enabled
+  alarm_actions_enabled  = var.idle_scale_to_zero_alarm_actions_enabled
   name_prefix            = var.name_prefix
   cluster_arn            = var.cluster_arn
   gateway_log_group_name = module.gateway.log_group_name
@@ -29,4 +37,5 @@ module "idle_scale_to_zero" {
 }
 
 output "idle_scale_to_zero_alarm_name" { value = module.idle_scale_to_zero.alarm_name }
+output "idle_scale_to_zero_alarm_actions_enabled" { value = module.idle_scale_to_zero.alarm_actions_enabled }
 output "idle_scale_to_zero_scalable_resource_ids" { value = module.idle_scale_to_zero.scalable_resource_ids }

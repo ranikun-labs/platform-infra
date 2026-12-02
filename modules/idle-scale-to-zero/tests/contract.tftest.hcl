@@ -26,6 +26,10 @@ run "disabled_by_default_creates_nothing" {
     error_message = "Default (disabled) must create no alarm or metric filter."
   }
   assert {
+    condition     = length(aws_cloudwatch_log_metric_filter.gateway_lines) == 0
+    error_message = "Default (disabled) must create no log-line guard filter."
+  }
+  assert {
     condition     = length(aws_appautoscaling_target.service) == 0 && length(aws_appautoscaling_policy.scale_to_zero) == 0
     error_message = "Default (disabled) must create no scalable target or policy."
   }
@@ -39,20 +43,106 @@ run "enabled_alarm_is_five_one_minute_periods_at_zero" {
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.idle[0].evaluation_periods == 5 && aws_cloudwatch_metric_alarm.idle[0].period == 60
-    error_message = "Alarm must evaluate 5 periods of 60 seconds (5 minutes idle)."
+    condition     = aws_cloudwatch_metric_alarm.idle[0].evaluation_periods == 5 && aws_cloudwatch_metric_alarm.idle[0].datapoints_to_alarm == 5
+    error_message = "Alarm must require 5 of 5 one-minute periods (5 minutes idle)."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.idle[0].threshold == 0 && aws_cloudwatch_metric_alarm.idle[0].comparison_operator == "LessThanOrEqualToThreshold"
-    error_message = "Alarm must fire when the request count is <= 0."
+    condition     = aws_cloudwatch_metric_alarm.idle[0].threshold == 0 && aws_cloudwatch_metric_alarm.idle[0].comparison_operator == "GreaterThanThreshold"
+    error_message = "Alarm must fire only when the idle expression is above 0 (idle = 1)."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.idle[0].treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.idle[0].statistic == "Sum"
-    error_message = "Missing data must be breaching and the statistic must be Sum."
+    condition     = alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].period == 60 && q.metric[0].stat == "Sum" if q.id != "idle"])
+    error_message = "Every metric query must use 60-second periods and the Sum statistic."
+  }
+}
+
+run "missing_data_never_counts_as_idle" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.idle[0].treat_missing_data == "notBreaching"
+    error_message = "Missing data must be notBreaching. A silent or broken log stream must never scale services to 0."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.idle[0].metric_name == aws_cloudwatch_log_metric_filter.gateway_access[0].metric_transformation[0].name && aws_cloudwatch_metric_alarm.idle[0].namespace == aws_cloudwatch_log_metric_filter.gateway_access[0].metric_transformation[0].namespace
-    error_message = "Alarm must read the metric the filter writes."
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]) == "IF(log_lines > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    error_message = "Idle expression must require log lines > 0 and zero requests, with missing requests filled as 0 and missing log lines left missing."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.return_data if q.id == "idle"]) == true && alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.return_data == false if q.id != "idle"])
+    error_message = "Only the idle expression may return data to the alarm."
+  }
+}
+
+run "alarm_reads_request_and_guard_metrics_the_filters_write" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].metric_name if q.id == "requests"]) == aws_cloudwatch_log_metric_filter.gateway_access[0].metric_transformation[0].name
+    error_message = "requests query must read the access-request metric the access filter writes."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].metric_name if q.id == "log_lines"]) == aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].name
+    error_message = "log_lines query must read the log-line metric the guard filter writes."
+  }
+  assert {
+    condition     = alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].namespace == "RanikunDev/IdleScaleToZero" if q.id != "idle"])
+    error_message = "Both metric queries must read the module's namespace."
+  }
+}
+
+run "alarm_actions_default_on_and_can_be_held" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.idle[0].actions_enabled == true && output.alarm_actions_enabled == true
+    error_message = "Alarm actions must be enabled by default."
+  }
+}
+
+run "alarm_hold_disables_actions_but_keeps_alarm" {
+  command = plan
+
+  variables {
+    enabled               = true
+    alarm_actions_enabled = false
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.idle[0].actions_enabled == false && output.alarm_actions_enabled == false
+    error_message = "alarm_actions_enabled = false must hold the policies while the alarm keeps being created."
+  }
+  assert {
+    condition     = output.alarm_name == "test-dev-idle-scale-to-zero"
+    error_message = "Holding the alarm must not remove or rename it."
+  }
+}
+
+run "log_line_guard_counts_every_gateway_line" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.gateway_lines[0].pattern == "" && aws_cloudwatch_log_metric_filter.gateway_lines[0].log_group_name == "/ecs/test-dev-gateway"
+    error_message = "Guard filter must match every line (empty pattern) in the Gateway log group, including health probes."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].name == "GatewayLogLines" && aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].value == "1"
+    error_message = "Guard filter must count one per line into GatewayLogLines."
   }
 }
 

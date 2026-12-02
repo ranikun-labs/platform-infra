@@ -9,8 +9,9 @@ locals {
   # /actuator/prometheus scrape, so probes never count as traffic.
   access_log_pattern = "\"reactor.netty.http.server.AccessLog\" -\"/actuator/\""
 
-  services    = var.enabled ? var.services : {}
-  metric_name = "GatewayAccessRequests"
+  services          = var.enabled ? var.services : {}
+  metric_name       = "GatewayAccessRequests"
+  lines_metric_name = "GatewayLogLines"
 }
 
 resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
@@ -21,6 +22,22 @@ resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
 
   metric_transformation {
     name      = local.metric_name
+    namespace = var.metric_namespace
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+# Guard signal: every Gateway log line, including /actuator/ health probes and scrapes. Proves the log pipeline is
+# alive, so a broken or silent log stream can never be read as "no requests". An empty pattern matches all events.
+resource "aws_cloudwatch_log_metric_filter" "gateway_lines" {
+  count          = var.enabled ? 1 : 0
+  name           = "${var.name_prefix}-gateway-log-lines"
+  log_group_name = var.gateway_log_group_name
+  pattern        = ""
+
+  metric_transformation {
+    name      = local.lines_metric_name
     namespace = var.metric_namespace
     value     = "1"
     unit      = "Count"
@@ -59,20 +76,52 @@ resource "aws_appautoscaling_policy" "scale_to_zero" {
   }
 }
 
-# Sum of access-log requests per minute. No datapoint (no traffic, or Gateway already at 0) counts as breaching,
-# so the alarm stays in ALARM while idle and the policies keep the services at 0.
+# Scale-in fires only when the observation is healthy AND idle:
+#   - lines: Gateway log lines per minute (guard). No datapoint means the log stream is silent, which is not idle.
+#   - requests: non-health access-log requests per minute. No datapoint means zero requests, so FILL(requests, 0).
+#   - idle = 1 only when lines > 0 and requests == 0. Any other combination (including missing lines) is not idle.
+# treat_missing_data = notBreaching: a silent or broken log stream never reaches ALARM, so it never scales to 0.
+# Five consecutive 60-second periods of idle are required before ALARM.
 resource "aws_cloudwatch_metric_alarm" "idle" {
   count               = var.enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}-idle-scale-to-zero"
-  alarm_description   = "No Gateway access requests for 5 minutes. Sets DEV services to 0 tasks. Never scales up."
-  namespace           = var.metric_namespace
-  metric_name         = local.metric_name
-  statistic           = "Sum"
-  period              = 60
-  evaluation_periods  = 5
+  alarm_description   = "Gateway log lines are flowing but no non-health requests for 5 minutes. Sets DEV services to 0 tasks. Never scales up."
+  comparison_operator = "GreaterThanThreshold"
   threshold           = 0
-  comparison_operator = "LessThanOrEqualToThreshold"
-  treat_missing_data  = "breaching"
-  alarm_actions       = [for k in keys(aws_appautoscaling_policy.scale_to_zero) : aws_appautoscaling_policy.scale_to_zero[k].arn]
-  tags                = var.tags
+  evaluation_periods  = 5
+  datapoints_to_alarm = 5
+  treat_missing_data  = "notBreaching"
+  # Hold switch: false keeps the alarm evaluating but stops it from running the scale-to-zero policies (for ECS deploys and manual wake-ups).
+  actions_enabled = var.alarm_actions_enabled
+  alarm_actions   = [for k in keys(aws_appautoscaling_policy.scale_to_zero) : aws_appautoscaling_policy.scale_to_zero[k].arn]
+  tags            = var.tags
+
+  metric_query {
+    id          = "requests"
+    return_data = false
+    metric {
+      metric_name = local.metric_name
+      namespace   = var.metric_namespace
+      period      = 60
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id          = "log_lines"
+    return_data = false
+    metric {
+      metric_name = local.lines_metric_name
+      namespace   = var.metric_namespace
+      period      = 60
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id          = "idle"
+    expression  = "IF(log_lines > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    label       = "Gateway idle: log lines flowing, no non-health requests"
+    return_data = true
+  }
 }

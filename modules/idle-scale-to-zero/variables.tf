@@ -43,6 +43,12 @@ variable "metric_namespace" {
   }
 }
 
+variable "alarm_actions_enabled" {
+  description = "Hold switch. true (default) lets the alarm run the scale-to-zero policies. Set false before an ECS deployment or manual maintenance so the alarm cannot set desired count to 0 mid-rollout, then set true again after the rollout. The alarm keeps evaluating while false."
+  type        = bool
+  default     = true
+}
+
 variable "tags" {
   type    = map(string)
   default = {}

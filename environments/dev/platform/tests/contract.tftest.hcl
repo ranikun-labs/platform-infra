@@ -1023,6 +1023,33 @@ run "idle_scale_to_zero_enabled_wiring" {
   }
 }
 
+run "idle_scale_to_zero_hold_switch_defaults_on_and_passes_through" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled = true
+  }
+
+  assert {
+    condition     = output.idle_scale_to_zero_alarm_actions_enabled == true
+    error_message = "Alarm actions must stay enabled by default (hold switch default true)."
+  }
+}
+
+run "idle_scale_to_zero_hold_switch_can_pause_actions" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled               = true
+    idle_scale_to_zero_alarm_actions_enabled = false
+  }
+
+  assert {
+    condition     = output.idle_scale_to_zero_alarm_actions_enabled == false && output.idle_scale_to_zero_alarm_name == "test-dev-idle-scale-to-zero"
+    error_message = "Setting the hold switch false must pause the alarm actions and keep the alarm."
+  }
+}
+
 run "idle_scale_to_zero_rejects_runtime_java_tool_options" {
   command = plan
 
