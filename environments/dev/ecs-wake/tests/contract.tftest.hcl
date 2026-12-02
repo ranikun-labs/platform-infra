@@ -122,14 +122,22 @@ run "enabled_contract" {
   }
 }
 
-run "enabled_requires_boundary" {
+run "enabled_without_boundary_plans" {
   command = plan
 
   variables {
     ecs_wake_enabled = true
   }
 
-  expect_failures = [aws_iam_role.wake]
+  assert {
+    condition     = aws_iam_role.wake[0].permissions_boundary == null
+    error_message = "With no boundary configured the wake role must carry no permissions boundary."
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.wake) == 1 && aws_lambda_function.wake[0].reserved_concurrent_executions == 2
+    error_message = "The wake Lambda must keep reserved concurrency 2 without a boundary."
+  }
 }
 
 run "rejects_wildcard_boundary" {
