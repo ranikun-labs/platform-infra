@@ -173,6 +173,19 @@ run "access_log_stopped_cannot_trigger_idle" {
   }
 }
 
+run "policy_step_has_lower_bound_so_aws_accepts_it" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_appautoscaling_policy.scale_to_zero : alltrue([for a in p.step_scaling_policy_configuration[0].step_adjustment : a.metric_interval_lower_bound == "0"])])
+    error_message = "Every step_adjustment must set metric_interval_lower_bound = 0. AWS rejects a step with neither bound, so an unbounded step must never come back."
+  }
+}
+
 run "policies_only_set_capacity_to_zero" {
   command = plan
 

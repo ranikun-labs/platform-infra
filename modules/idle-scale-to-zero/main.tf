@@ -69,7 +69,9 @@ resource "aws_appautoscaling_target" "service" {
 }
 
 # ExactCapacity 0 is the only action. The policy cannot scale up; the alarm can only ever set desired count to 0.
-# A single unbounded step matches any alarm metric value, so the alarm's own threshold alone decides when to act.
+# One step from 0 to +infinity: AWS rejects a step_adjustment with neither bound (ValidationException), so the lower bound
+# 0 is required. The alarm is GreaterThanThreshold with threshold 0 and idle is 1, so every breach falls in this step.
+# The alarm's own threshold alone decides when to act.
 resource "aws_appautoscaling_policy" "scale_to_zero" {
   for_each           = local.services
   name               = "${var.name_prefix}-${each.key}-idle-scale-to-zero"
@@ -84,7 +86,8 @@ resource "aws_appautoscaling_policy" "scale_to_zero" {
     metric_aggregation_type = "Maximum"
 
     step_adjustment {
-      scaling_adjustment = 0
+      scaling_adjustment          = 0
+      metric_interval_lower_bound = 0
     }
   }
 }
