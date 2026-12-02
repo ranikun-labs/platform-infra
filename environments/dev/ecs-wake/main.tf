@@ -136,20 +136,6 @@ resource "aws_lambda_function_url" "wake" {
 
 # Function URLs with auth NONE need this explicit public grant; the HMAC check in the handler is the gate.
 #
-# OPEN BLOCKER (Astra): new function URLs also need lambda:InvokeFunction with the condition
-# lambda:InvokedViaFunctionUrl = true. The aws provider pinned here (6.24.0) has no argument for that
-# condition. aws_lambda_permission.invoked_via_function_url first appears in provider 6.28.0.
-# It is NOT added here. An unconditioned InvokeFunction grant would widen direct invoke access.
-# Fix: raise this root's provider to >= 6.28.0 (own lock file), then add:
-#   resource "aws_lambda_permission" "wake_invoke" {
-#     count                    = local.on
-#     statement_id             = "AllowInvokeViaFunctionUrlOnly"
-#     action                   = "lambda:InvokeFunction"
-#     function_name            = one(aws_lambda_function.wake[*].function_name)
-#     principal                = "*"
-#     invoked_via_function_url = true
-#   }
-# Until then DEV wake may return 403 from the function URL. ecs_wake_enabled stays false.
 resource "aws_lambda_permission" "wake_url" {
   count                  = local.on
   statement_id           = "AllowPublicUrlWithHmacGate"
@@ -157,4 +143,16 @@ resource "aws_lambda_permission" "wake_url" {
   function_name          = one(aws_lambda_function.wake[*].function_name)
   principal              = "*"
   function_url_auth_type = "NONE"
+}
+
+# New function URLs also need lambda:InvokeFunction, but only when invoked through the URL.
+# invoked_via_function_url maps to the condition lambda:InvokedViaFunctionUrl = true, so direct
+# invoke by API stays denied. Requires aws provider >= 6.28.0 (pinned in versions.tf).
+resource "aws_lambda_permission" "wake_invoke" {
+  count                    = local.on
+  statement_id             = "AllowInvokeViaFunctionUrlOnly"
+  action                   = "lambda:InvokeFunction"
+  function_name            = one(aws_lambda_function.wake[*].function_name)
+  principal                = "*"
+  invoked_via_function_url = true
 }

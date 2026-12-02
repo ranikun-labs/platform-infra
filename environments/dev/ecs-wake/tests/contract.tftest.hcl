@@ -20,7 +20,7 @@ run "disabled_creates_nothing" {
   command = plan
 
   assert {
-    condition     = length(aws_lambda_function.wake) == 0 && length(aws_lambda_function_url.wake) == 0 && length(aws_lambda_permission.wake_url) == 0 && length(aws_iam_role.wake) == 0 && length(aws_iam_role_policy.wake) == 0 && length(aws_secretsmanager_secret.wake) == 0 && length(aws_cloudwatch_log_group.wake) == 0 && length(data.archive_file.wake) == 0
+    condition     = length(aws_lambda_function.wake) == 0 && length(aws_lambda_function_url.wake) == 0 && length(aws_lambda_permission.wake_url) == 0 && length(aws_lambda_permission.wake_invoke) == 0 && length(aws_iam_role.wake) == 0 && length(aws_iam_role_policy.wake) == 0 && length(aws_secretsmanager_secret.wake) == 0 && length(aws_cloudwatch_log_group.wake) == 0 && length(data.archive_file.wake) == 0
     error_message = "With ecs_wake_enabled = false (default) the wake root must create nothing and read no handler archive."
   }
   assert {
@@ -62,6 +62,15 @@ run "enabled_contract" {
   assert {
     condition     = aws_lambda_permission.wake_url[0].action == "lambda:InvokeFunctionUrl" && aws_lambda_permission.wake_url[0].principal == "*" && aws_lambda_permission.wake_url[0].function_url_auth_type == "NONE"
     error_message = "The public URL grant must be lambda:InvokeFunctionUrl with function_url_auth_type NONE, and nothing broader."
+  }
+  # New function URLs also need InvokeFunction, scoped to invocations through the URL only.
+  assert {
+    condition     = aws_lambda_permission.wake_invoke[0].action == "lambda:InvokeFunction" && aws_lambda_permission.wake_invoke[0].principal == "*" && aws_lambda_permission.wake_invoke[0].invoked_via_function_url == true
+    error_message = "The InvokeFunction grant must be lambda:InvokeFunction with invoked_via_function_url = true (condition lambda:InvokedViaFunctionUrl), and nothing broader."
+  }
+  assert {
+    condition     = aws_lambda_permission.wake_invoke[0].function_url_auth_type == null
+    error_message = "The InvokeFunction grant must not carry function_url_auth_type."
   }
 
   # Secret: name only, the value is never managed here.

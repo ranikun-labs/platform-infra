@@ -2,8 +2,9 @@ terraform {
   required_version = ">= 1.10.0"
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = ">= 5.80, < 7.0"
+      source = "hashicorp/aws"
+      # Pinned to the latest 6.x. invoked_via_function_url on aws_lambda_permission needs >= 6.28.0.
+      version = "6.74.0"
     }
     archive = {
       source  = "hashicorp/archive"
