@@ -7,6 +7,9 @@
 carelog_enrollment_origin = "https://ranikun-carelog-dev-api.REPLACE.internal:8443"
 carelog_claims_origin     = "https://ranikun-carelog-dev-api.REPLACE.internal:8443"
 
+# Exact https origin of the DEV Carelog frontend for Gateway registration CORS (not a secret; no path or trailing slash).
+carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
+
 core_truststore = {
   trust_init_image   = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/ranikun/platform/core-trust-init@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:123456789012:repository/ranikun/platform/core-trust-init"

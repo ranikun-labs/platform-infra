@@ -75,6 +75,8 @@ resource "aws_vpc_security_group_ingress_rule" "gateway" {
       condition     = endswith(var.finance_roles.execution_role_arn, "/${module.naming.service_name}-execution") && endswith(var.finance_roles.task_role_arn, "/${module.naming.service_name}-task")
       error_message = "finance_roles must name the roles ${module.naming.service_name}-execution and ${module.naming.service_name}-task (the names bootstrap creates and the apply role is scoped to)."
     }
+    # Shared DB admin secret check lives in variables.tf (runtime validation): it must run on every plan, including
+    # targeted plans of the ECS resources that never reach this gateway rule.
   }
   security_group_id            = module.service.security_group_id
   referenced_security_group_id = var.gateway_security_group_id
