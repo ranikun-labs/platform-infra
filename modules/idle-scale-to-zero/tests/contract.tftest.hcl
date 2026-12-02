@@ -26,8 +26,8 @@ run "disabled_by_default_creates_nothing" {
     error_message = "Default (disabled) must create no alarm or metric filter."
   }
   assert {
-    condition     = length(aws_cloudwatch_log_metric_filter.gateway_lines) == 0
-    error_message = "Default (disabled) must create no log-line guard filter."
+    condition     = length(aws_cloudwatch_log_metric_filter.gateway_health) == 0
+    error_message = "Default (disabled) must create no health-probe guard filter."
   }
   assert {
     condition     = length(aws_appautoscaling_target.service) == 0 && length(aws_appautoscaling_policy.scale_to_zero) == 0
@@ -68,8 +68,8 @@ run "missing_data_never_counts_as_idle" {
     error_message = "Missing data must be notBreaching. A silent or broken log stream must never scale services to 0."
   }
   assert {
-    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]) == "IF(log_lines > 0 AND FILL(requests, 0) == 0, 1, 0)"
-    error_message = "Idle expression must require log lines > 0 and zero requests, with missing requests filled as 0 and missing log lines left missing."
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]) == "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    error_message = "Idle expression must require access-log probe lines > 0 and zero requests, with missing requests filled as 0 and missing probe lines left missing."
   }
   assert {
     condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.return_data if q.id == "idle"]) == true && alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.return_data == false if q.id != "idle"])
@@ -89,8 +89,8 @@ run "alarm_reads_request_and_guard_metrics_the_filters_write" {
     error_message = "requests query must read the access-request metric the access filter writes."
   }
   assert {
-    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].metric_name if q.id == "log_lines"]) == aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].name
-    error_message = "log_lines query must read the log-line metric the guard filter writes."
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].metric_name if q.id == "health_probes"]) == aws_cloudwatch_log_metric_filter.gateway_health[0].metric_transformation[0].name
+    error_message = "health_probes query must read the probe-line metric the guard filter writes."
   }
   assert {
     condition     = alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].namespace == "RanikunDev/IdleScaleToZero" if q.id != "idle"])
@@ -129,7 +129,7 @@ run "alarm_hold_disables_actions_but_keeps_alarm" {
   }
 }
 
-run "log_line_guard_counts_every_gateway_line" {
+run "health_probe_guard_matches_only_access_log_probe_lines" {
   command = plan
 
   variables {
@@ -137,12 +137,35 @@ run "log_line_guard_counts_every_gateway_line" {
   }
 
   assert {
-    condition     = aws_cloudwatch_log_metric_filter.gateway_lines[0].pattern == "" && aws_cloudwatch_log_metric_filter.gateway_lines[0].log_group_name == "/ecs/test-dev-gateway"
-    error_message = "Guard filter must match every line (empty pattern) in the Gateway log group, including health probes."
+    condition     = aws_cloudwatch_log_metric_filter.gateway_health[0].pattern == "\"reactor.netty.http.server.AccessLog\" \"/actuator/\"" && aws_cloudwatch_log_metric_filter.gateway_health[0].log_group_name == "/ecs/test-dev-gateway"
+    error_message = "Guard filter must match the Reactor Netty access-log logger AND /actuator/ in the Gateway log group. Generic app or tunnel lines must not match."
   }
   assert {
-    condition     = aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].name == "GatewayLogLines" && aws_cloudwatch_log_metric_filter.gateway_lines[0].metric_transformation[0].value == "1"
-    error_message = "Guard filter must count one per line into GatewayLogLines."
+    condition     = aws_cloudwatch_log_metric_filter.gateway_health[0].metric_transformation[0].name == "GatewayHealthProbeLines" && aws_cloudwatch_log_metric_filter.gateway_health[0].metric_transformation[0].value == "1"
+    error_message = "Guard filter must count one per probe line into GatewayHealthProbeLines."
+  }
+}
+
+run "access_log_stopped_cannot_trigger_idle" {
+  # Metric math is not evaluated by plan. These assertions pin the inputs: with the access log stopped, neither the
+  # probe-line guard nor the request metric gets datapoints, and the idle expression needs the guard to be > 0.
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = !contains([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].metric_name if length(q.metric) > 0], "GatewayLogLines")
+    error_message = "No metric query may read the old all-lines metric. Generic log lines must never prove the access log is alive."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.gateway_health[0].log_group_name == aws_cloudwatch_log_metric_filter.gateway_access[0].log_group_name
+    error_message = "Guard and request filters must read the same Gateway log group, so a stopped access log silences both."
+  }
+  assert {
+    condition     = strcontains(one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]), "IF(health_probes > 0 AND") && aws_cloudwatch_metric_alarm.idle[0].treat_missing_data == "notBreaching"
+    error_message = "Idle must require probe lines > 0 (a missing guard is not idle) and missing data must be notBreaching."
   }
 }
 

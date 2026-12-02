@@ -9,9 +9,14 @@ locals {
   # /actuator/prometheus scrape, so probes never count as traffic.
   access_log_pattern = "\"reactor.netty.http.server.AccessLog\" -\"/actuator/\""
 
-  services          = var.enabled ? var.services : {}
-  metric_name       = "GatewayAccessRequests"
-  lines_metric_name = "GatewayLogLines"
+  # Guard: the same access-log logger restricted to /actuator/ paths (container health probe on 9091, ALB probe if
+  # enabled, prometheus scrape). The health probe is a fixed-interval request, so it writes lines even with zero traffic.
+  # A stopped access log writes none of these lines, so the guard goes missing and the alarm cannot fire.
+  health_probe_pattern = "\"reactor.netty.http.server.AccessLog\" \"/actuator/\""
+
+  services           = var.enabled ? var.services : {}
+  metric_name        = "GatewayAccessRequests"
+  health_metric_name = "GatewayHealthProbeLines"
 }
 
 resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
@@ -28,16 +33,22 @@ resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
   }
 }
 
-# Guard signal: every Gateway log line, including /actuator/ health probes and scrapes. Proves the log pipeline is
-# alive, so a broken or silent log stream can never be read as "no requests". An empty pattern matches all events.
-resource "aws_cloudwatch_log_metric_filter" "gateway_lines" {
+# Guard signal: access-log lines for /actuator/ probes. Non-zero only while the Reactor Netty access log itself is
+# writing, so it proves access logging works. A generic Gateway log line (app or tunnel) cannot satisfy it.
+# Renamed from gateway_lines (which counted every line); moved keeps an applied filter in place instead of replacing it.
+moved {
+  from = aws_cloudwatch_log_metric_filter.gateway_lines
+  to   = aws_cloudwatch_log_metric_filter.gateway_health
+}
+
+resource "aws_cloudwatch_log_metric_filter" "gateway_health" {
   count          = var.enabled ? 1 : 0
-  name           = "${var.name_prefix}-gateway-log-lines"
+  name           = "${var.name_prefix}-gateway-health-probe-lines"
   log_group_name = var.gateway_log_group_name
-  pattern        = ""
+  pattern        = local.health_probe_pattern
 
   metric_transformation {
-    name      = local.lines_metric_name
+    name      = local.health_metric_name
     namespace = var.metric_namespace
     value     = "1"
     unit      = "Count"
@@ -77,15 +88,17 @@ resource "aws_appautoscaling_policy" "scale_to_zero" {
 }
 
 # Scale-in fires only when the observation is healthy AND idle:
-#   - lines: Gateway log lines per minute (guard). No datapoint means the log stream is silent, which is not idle.
+#   - health_probes: /actuator/ access-log lines per minute (guard). Written only by the access log, so no datapoint
+#     means the access log is not writing (stopped, broken or silent). That is not idle.
 #   - requests: non-health access-log requests per minute. No datapoint means zero requests, so FILL(requests, 0).
-#   - idle = 1 only when lines > 0 and requests == 0. Any other combination (including missing lines) is not idle.
+#   - idle = 1 only when health_probes > 0 and requests == 0. Any other combination (including missing probes) is not idle.
 # treat_missing_data = notBreaching: a silent or broken log stream never reaches ALARM, so it never scales to 0.
 # Five consecutive 60-second periods of idle are required before ALARM.
+# Requires a Gateway container health check that sends an HTTP request to the management port (/actuator/...).
 resource "aws_cloudwatch_metric_alarm" "idle" {
   count               = var.enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}-idle-scale-to-zero"
-  alarm_description   = "Gateway log lines are flowing but no non-health requests for 5 minutes. Sets DEV services to 0 tasks. Never scales up."
+  alarm_description   = "Gateway access log is writing probe lines but no non-health requests for 5 minutes. Sets DEV services to 0 tasks. Never scales up."
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   evaluation_periods  = 5
@@ -108,10 +121,10 @@ resource "aws_cloudwatch_metric_alarm" "idle" {
   }
 
   metric_query {
-    id          = "log_lines"
+    id          = "health_probes"
     return_data = false
     metric {
-      metric_name = local.lines_metric_name
+      metric_name = local.health_metric_name
       namespace   = var.metric_namespace
       period      = 60
       stat        = "Sum"
@@ -120,8 +133,8 @@ resource "aws_cloudwatch_metric_alarm" "idle" {
 
   metric_query {
     id          = "idle"
-    expression  = "IF(log_lines > 0 AND FILL(requests, 0) == 0, 1, 0)"
-    label       = "Gateway idle: log lines flowing, no non-health requests"
+    expression  = "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    label       = "Gateway idle: access log writing, no non-health requests"
     return_data = true
   }
 }
