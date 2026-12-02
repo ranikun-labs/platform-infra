@@ -43,6 +43,7 @@ locals {
     PLATFORM_GATEWAY_FINANCE_REFERENCE_CLOCK_SKEW_SECONDS         = "30"
     PLATFORM_GATEWAY_FINANCE_REFERENCE_MAX_TOKEN_LIFETIME_SECONDS = "300"
     PLATFORM_GATEWAY_REDIS_TLS_ENABLED                            = tostring(var.dev_dual_auth.redis_tls_enabled)
+    PLATFORM_GATEWAY_UPSTREAM_UNAVAILABLE_MARKER_ENABLED          = "true"
   } : {}
 
   gateway_dual_secrets = local.dual_auth_on ? {

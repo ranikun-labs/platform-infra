@@ -176,6 +176,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     error_message = "Gateway task definition env must carry the DEV Carelog frontend origin for registration CORS."
   }
   assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_UPSTREAM_UNAVAILABLE_MARKER_ENABLED"] == "true"
+    error_message = "DEV Gateway must enable the product-down marker (RPL-201) for the DEV Worker wake signal."
+  }
+  assert {
     condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED"] == "true"
     error_message = "Registration CORS only takes effect when the Gateway registration flag is on."
   }
