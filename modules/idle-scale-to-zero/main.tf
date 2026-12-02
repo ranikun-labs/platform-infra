@@ -35,7 +35,9 @@ resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
 
 # Guard signal: access-log lines for /actuator/ probes. Non-zero only while the Reactor Netty access log itself is
 # writing, so it proves access logging works. A generic Gateway log line (app or tunnel) cannot satisfy it.
-# Renamed from gateway_lines (which counted every line); moved keeps an applied filter in place instead of replacing it.
+# Renamed from gateway_lines (which counted every line). `moved` keeps the resource address mapping, and the AWS filter
+# name stays `gateway-log-lines`: the provider marks `name` as ForceNew (6.24.0, logs/metric_filter.go), so renaming it
+# would replace the filter. Only `pattern` and `metric_transformation` change in place.
 moved {
   from = aws_cloudwatch_log_metric_filter.gateway_lines
   to   = aws_cloudwatch_log_metric_filter.gateway_health
@@ -43,7 +45,7 @@ moved {
 
 resource "aws_cloudwatch_log_metric_filter" "gateway_health" {
   count          = var.enabled ? 1 : 0
-  name           = "${var.name_prefix}-gateway-health-probe-lines"
+  name           = "${var.name_prefix}-gateway-log-lines"
   log_group_name = var.gateway_log_group_name
   pattern        = local.health_probe_pattern
 

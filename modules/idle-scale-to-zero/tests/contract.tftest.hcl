@@ -144,6 +144,10 @@ run "health_probe_guard_matches_only_access_log_probe_lines" {
     condition     = aws_cloudwatch_log_metric_filter.gateway_health[0].metric_transformation[0].name == "GatewayHealthProbeLines" && aws_cloudwatch_log_metric_filter.gateway_health[0].metric_transformation[0].value == "1"
     error_message = "Guard filter must count one per probe line into GatewayHealthProbeLines."
   }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.gateway_health[0].name == "test-dev-gateway-log-lines"
+    error_message = "Guard filter name must stay the original gateway-log-lines. name is ForceNew, so renaming it replaces the applied filter in the moved block."
+  }
 }
 
 run "access_log_stopped_cannot_trigger_idle" {
