@@ -172,6 +172,7 @@ resource "aws_vpc_security_group_ingress_rule" "database" {
   to_port                      = 5432
   description                  = "PostgreSQL from approved workload ${each.key}"
 }
+
 resource "aws_vpc_security_group_ingress_rule" "valkey" {
   for_each                     = var.valkey_ingress_security_group_ids
   security_group_id            = aws_security_group.valkey.id

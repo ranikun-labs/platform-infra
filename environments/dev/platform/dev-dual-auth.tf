@@ -18,6 +18,8 @@ locals {
     PLATFORM_IDENTITY_CARELOG_REGISTRATION_ENABLED                   = "true"
     PLATFORM_IDENTITY_CARELOG_ENROLLMENT_ENABLED                     = "true"
     PLATFORM_IDENTITY_CARELOG_ENROLLMENT_BASE_URL                    = var.carelog_enrollment_origin
+    PLATFORM_IDENTITY_CARELOG_ENROLLMENT_CONNECT_TIMEOUT             = "5s"
+    PLATFORM_IDENTITY_CARELOG_ENROLLMENT_READ_TIMEOUT                = "10s"
     PLATFORM_IDENTITY_PRODUCT_CLAIMS_ENABLED                         = "true"
     PLATFORM_IDENTITY_PRODUCT_CLAIMS_BASE_URL                        = var.carelog_claims_origin
     PLATFORM_IDENTITY_REDIS_TLS_ENABLED                              = tostring(var.dev_dual_auth.redis_tls_enabled)
@@ -43,6 +45,7 @@ locals {
     PLATFORM_GATEWAY_FINANCE_REFERENCE_CLOCK_SKEW_SECONDS         = "30"
     PLATFORM_GATEWAY_FINANCE_REFERENCE_MAX_TOKEN_LIFETIME_SECONDS = "300"
     PLATFORM_GATEWAY_REDIS_TLS_ENABLED                            = tostring(var.dev_dual_auth.redis_tls_enabled)
+    PLATFORM_GATEWAY_UPSTREAM_UNAVAILABLE_MARKER_ENABLED          = "true"
   } : {}
 
   gateway_dual_secrets = local.dual_auth_on ? {

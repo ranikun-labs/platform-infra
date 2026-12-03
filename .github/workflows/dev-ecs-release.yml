@@ -103,19 +103,23 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
           set -Eeuo pipefail
-          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]]
-          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
+          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
           initial=$(describe_service)
+          if [[ "$(jq -r '.services[0].desiredCount' <<<"$initial")" == 0 ]]; then
+            echo "Deploy blocked: service $SERVICE is scaled to 0 (DEV idle). Zero-desired deploy is not supported by this workflow; switch the task definition manually or wake the service first." >&2
+            exit 1
+          fi
           jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
             (.failures | length == 0) and (.services | length == 1) and
             (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
              (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
              (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
              (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
-          ' <<<"$initial" >/dev/null
+          ' <<<"$initial" >/dev/null || { echo "Deploy blocked: service must be ACTIVE with desiredCount > 0, one COMPLETED PRIMARY deployment, running equal to desired, no pending tasks, in the expected ARN" >&2; exit 1; }
           previous=$(jq -r '.services[0].taskDefinition' <<<"$initial")
           desired=$(jq -r '.services[0].desiredCount' <<<"$initial")
           task=$(aws ecs describe-task-definition --task-definition "$previous" --output json)
@@ -123,7 +127,7 @@ jobs:
             .taskDefinition.family == $family and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
-          ' <<<"$task" >/dev/null
+          ' <<<"$task" >/dev/null || { echo "Deploy blocked: previous task definition must belong to family $FAMILY and reference the DEV repository through container $CONTAINER" >&2; exit 1; }
           # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
           # release (no new revision copies it) and any restore to it. Structural checks, not substring checks: the app
           # env SPRING_APPLICATION_JSON legitimately contains "-url" (CORS handler key). Accepts a describe-task-definition
@@ -187,14 +191,14 @@ jobs:
             jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
           fi
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
-          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]]
+          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] || { echo "Deploy blocked: register-task-definition returned an unexpected ARN" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
           current=$(describe_service)
           jq -e --arg previous "$previous" --argjson desired "$desired" '
             (.failures | length == 0) and (.services | length == 1) and
             (.services[0] | .taskDefinition == $previous and .desiredCount == $desired and
              (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED")
-          ' <<<"$current" >/dev/null
+          ' <<<"$current" >/dev/null || { echo "Deploy blocked: another release took over before update; service state changed since the initial check" >&2; exit 1; }
           attempted=false
           rollback() {
             code=$?
@@ -253,7 +257,7 @@ jobs:
               (.failures | length == 0) and (.services | length == 1) and
               (.services[0] | .taskDefinition == $candidate and .desiredCount == $desired and
                any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate and .rolloutState != "FAILED"))
-            ' <<<"$state" >/dev/null
+            ' <<<"$state" >/dev/null || { echo "Deploy blocked: candidate $candidate is not the PRIMARY revision at desiredCount $desired without a FAILED rollout" >&2; false; }
             if jq -e --arg candidate "$candidate" --argjson desired "$desired" '
               .services[0] | (.deployments | length == 1) and
               .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and

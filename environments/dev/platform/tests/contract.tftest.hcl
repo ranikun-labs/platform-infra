@@ -176,6 +176,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     error_message = "Gateway task definition env must carry the DEV Carelog frontend origin for registration CORS."
   }
   assert {
+    condition     = output.gateway_container_environment["PLATFORM_GATEWAY_UPSTREAM_UNAVAILABLE_MARKER_ENABLED"] == "true"
+    error_message = "DEV Gateway must enable the product-down marker (RPL-201) for the DEV Worker wake signal."
+  }
+  assert {
     condition     = output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED"] == "true"
     error_message = "Registration CORS only takes effect when the Gateway registration flag is on."
   }
@@ -190,6 +194,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
   assert {
     condition     = output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_BASE_URL"] == "https://dev-carelog.dev.internal:8443" && startswith(output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_BASE_URL"], "https://")
     error_message = "Core rejects non-loopback http for enrollment, so the enrollment origin must be https."
+  }
+  assert {
+    condition     = output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_CONNECT_TIMEOUT"] == "5s" && output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_READ_TIMEOUT"] == "10s"
+    error_message = "Carelog enrollment timeouts must be connect 5s and read 10s so a cold-wake first TLS connection is not failed by the 1s/2s defaults."
   }
   assert {
     condition     = output.core_container_environment["JAVA_TOOL_OPTIONS"] == "-Djavax.net.ssl.trustStore=/run/carelog-trust/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
