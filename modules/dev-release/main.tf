@@ -109,7 +109,8 @@ data "aws_iam_policy_document" "deployer" {
     actions   = ["ecs:RegisterTaskDefinition"]
     resources = [local.task_definition_arn]
   }
-  # Release revisions get their tags inside the RegisterTaskDefinition payload. Limit TagResource to that call.
+  # Release revisions get their tags inside the RegisterTaskDefinition payload. Limit TagResource to that call, and to
+  # release provenance only: the request must carry td-source=release, so this role cannot stamp the Terraform baseline tag.
   statement {
     actions   = ["ecs:TagResource"]
     resources = [local.task_definition_arn]
@@ -117,6 +118,11 @@ data "aws_iam_policy_document" "deployer" {
       test     = "StringEquals"
       variable = "ecs:CreateAction"
       values   = ["RegisterTaskDefinition"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/ranikun:td-source"
+      values   = ["release"]
     }
   }
   statement {

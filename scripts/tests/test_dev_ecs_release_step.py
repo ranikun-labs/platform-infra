@@ -128,11 +128,14 @@ args = sys.argv[1:]
 if os.environ.get("FAKE_GH_FAIL") == "1":
     sys.exit(1)
 if args[:1] == ["api"] and any("/git/ref/heads/" in a for a in args):
-    print(os.environ["FAKE_TIP"])
+    p = os.path.join(os.environ["FAKE_DIR"], "gh.count")
+    n = int(open(p).read()) if os.path.exists(p) else 0
+    open(p, "w").write(str(n + 1))
+    late = os.environ.get("FAKE_TIP_LATE", "")
+    print(late if (late and n >= 1) else os.environ["FAKE_TIP"])
     sys.exit(0)
 sys.exit(1)
 """
-
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
@@ -170,6 +173,24 @@ def make_repo(base_files, test_files):
     return repo, base, test
 
 
+def make_history(*commits):
+    """Real git history: each dict adds/overwrites files on top of the previous commit. Returns (repo, [sha, ...])."""
+    repo = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    shas, files = [], {}
+    for n, step in enumerate(commits):
+        files.update(step)
+        for rel, body in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(body, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "-m", f"c{n}"],
+                       check=True, env={**os.environ, **GIT_ENV})
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                   capture_output=True, text=True).stdout.strip())
+    return repo, shas
+
+
 Result = dict
 
 
@@ -193,15 +214,15 @@ class ReleaseStepTest(unittest.TestCase):
 
     def test_new_inputs_are_optional_with_safe_defaults(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
-        for name in ("deploy_ref", "base_sha", "migration_path_regex"):
+        for name in ("deploy_ref", "db_applied_sha", "migration_path_regex"):
             self.assertRegex(wf, rf"      {name}:\n(?:        .*\n)*?        default: ''\n", name)
         self.assertNotRegex(wf, r"(?m)^      (deploy_ref|base_sha|migration_path_regex):\n        required: true")
 
     # ---- behavior --------------------------------------------------------------------------------------------------
 
     def run_step(self, queue, *, tds=None, listing=(), test_sha=TEST_SHA, deploy_ref="", tip=TEST_SHA,
-                 gh_fail=False, base_sha="", regex="", repo=None, workload="core", after_restore=None,
-                 require_dev_tip=False):
+                 gh_fail=False, db_applied_sha="", regex="", repo=None, workload="core", after_restore=None,
+                 require_dev_tip=False, tip_late=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         bin_dir = tmp / "bin"
@@ -229,7 +250,8 @@ class ReleaseStepTest(unittest.TestCase):
             "GITHUB_REPOSITORY": "ranikun-labs/platform-infra", "GH_TOKEN": "test-token-not-secret",
             "ACCOUNT": ACCOUNT, "REGION": REGION, "REPOSITORY": REPOSITORY, "WORKLOAD": workload,
             "CLUSTER": CLUSTER, "SERVICE": SERVICE, "CONTAINER": CONTAINER, "FAMILY": FAMILY, "IMAGE": IMAGE,
-            "TEST_SHA": test_sha, "DEPLOY_REF": deploy_ref, "BASE_SHA": base_sha, "MIGRATION_PATH_REGEX": regex,
+            "TEST_SHA": test_sha, "DEPLOY_REF": deploy_ref, "DB_APPLIED_SHA": db_applied_sha, "MIGRATION_PATH_REGEX": regex,
+            "FAKE_TIP_LATE": tip_late or "",
             "REQUIRE_CURRENT_DEV_TIP": "true" if require_dev_tip else "false",
         }
         proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
@@ -401,7 +423,7 @@ class ReleaseStepTest(unittest.TestCase):
 
     def test_migration_change_skips_deploy_with_notice(self):
         repo, base, test = self.migration_repo({"db/migration/V2__add_b.sql": "create table b(id int);\n"})
-        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, base_sha=base, regex="^db/migration/")
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=base, regex="^db/migration/")
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
         self.assertEqual(r["mode"], "skipped")
@@ -409,32 +431,85 @@ class ReleaseStepTest(unittest.TestCase):
 
     def test_non_migration_change_proceeds(self):
         repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
-        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, base_sha=base,
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, db_applied_sha=base,
                           regex="^db/migration/", listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertEqual(r["mode"], "dormant")
 
-    def test_unknown_base_with_gate_on_skips(self):
-        for base in ("", ZERO_SHA, OTHER_SHA):
-            with self.subTest(base=base):
+    def test_unknown_applied_sha_with_gate_on_skips(self):
+        for applied in ("", ZERO_SHA, OTHER_SHA):
+            with self.subTest(applied=applied):
                 repo, _, test = self.migration_repo({"src/app.txt": "feature\n"})
-                r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, base_sha=base, regex="^db/migration/")
+                r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=applied, regex="^db/migration/")
                 self.assertEqual(r["rc"], 0, r["err"])
                 self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
                 self.assertEqual(r["calls"], "")
 
     def test_gate_off_ignores_base_sha(self):
-        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], base_sha="", regex="",
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], db_applied_sha="", regex="",
                           listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertEqual(r["mode"], "dormant")
 
     def test_invalid_migration_regex_is_blocked_not_treated_as_no_match(self):
         repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
-        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, base_sha=base, regex="(")
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=base, regex="(")
         self.assertNotEqual(r["rc"], 0)
         self.assertIn("migration_path_regex is not a valid extended regular expression", r["err"])
         self.assertEqual(r["calls"], "")
+
+    # Codex review regressions (RPL-249 @d01ecb6)
+
+    MIGRATION_HISTORY = (
+        {"README.md": "x\n", "db/migration/V1__init.sql": "create table a(id int);\n"},
+        {"db/migration/V2__add_b.sql": "create table b(id int);\n"},
+        {"src/app.txt": "feature\n"},
+    )
+
+    def test_migration_push_then_code_only_push_both_skip(self):
+        # A skipped migration push must not let the next code-only push deploy unapplied DDL.
+        repo, (applied, migration, code) = make_history(*self.MIGRATION_HISTORY)
+        r1 = self.run_step([IDLE_ZERO], repo=repo, test_sha=migration, db_applied_sha=applied, regex="^db/migration/")
+        self.assertEqual(r1["mode"], "skipped", r1["err"])
+        self.assertEqual(r1["calls"], "")
+        r2 = self.run_step([IDLE_ZERO], repo=repo, test_sha=code, db_applied_sha=applied, regex="^db/migration/")
+        self.assertEqual(r2["mode"], "skipped", r2["err"])
+        self.assertIn("DB migration changed", r2["out"])
+        self.assertEqual(r2["calls"], "")
+
+    def test_code_only_push_deploys_once_operator_confirms_migration(self):
+        repo, (_, migration, code) = make_history(*self.MIGRATION_HISTORY)
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=code, db_applied_sha=migration,
+                          regex="^db/migration/", listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_tip_moved_during_registration_supersedes_before_dormant_update(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], deploy_ref="main", tip=TEST_SHA, tip_late=OTHER_SHA,
+                          listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("superseded by newer commit", r["out"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(self.updates(r["calls"]), [], r["calls"])
+
+    def test_tip_moved_before_live_update_supersedes(self):
+        r = self.run_step([IDLE, IDLE, READY], deploy_ref="main", tip=TEST_SHA, tip_late=OTHER_SHA)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(self.updates(r["calls"]), [], r["calls"])
+
+    def test_wake_onto_other_revision_fails_closed(self):
+        wrong_wake = svc(2, PREVIOUS, 2, 0, [dep("dep-0", PREVIOUS)])
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, wrong_wake], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("woken onto a revision other than candidate", r["err"])
+        self.assertIsNone(r["mode"])
+
+    def test_wake_with_candidate_taskdef_but_not_primary_fails_closed(self):
+        not_primary = svc(2, CANDIDATE, 0, 0, [dep("dep-0", PREVIOUS)])
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, not_primary], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIsNone(r["mode"])
 
 
 if __name__ == "__main__":

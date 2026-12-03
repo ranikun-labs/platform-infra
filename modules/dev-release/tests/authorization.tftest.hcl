@@ -57,6 +57,14 @@ run "task_definition_tag_authorization" {
     condition     = length([for c in one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:TagResource")]).condition : c if c.test == "StringEquals" && c.variable == "ecs:CreateAction" && toset(c.values) == toset(["RegisterTaskDefinition"])]) == 1
     error_message = "TagResource must only be allowed as part of RegisterTaskDefinition (ecs:CreateAction)."
   }
+  assert {
+    condition     = length([for c in one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:TagResource")]).condition : c if c.test == "StringEquals" && c.variable == "aws:RequestTag/ranikun:td-source" && toset(c.values) == toset(["release"])]) == 1
+    error_message = "TagResource must require request tag ranikun:td-source=release, so the release role cannot stamp the terraform-baseline tag."
+  }
+  assert {
+    condition     = !contains(flatten([for c in one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:TagResource")]).condition : c.values]), "terraform-baseline")
+    error_message = "The terraform-baseline tag value must not be grantable by the deployer."
+  }
 }
 
 run "exact_environment_subjects" {
