@@ -1,0 +1,43 @@
+name: DEV platform Terraform plan and gated apply
+# tfvars secret rule: DEV_PLATFORM_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
+# Roles: PRs use DEV_TERRAFORM_PR_PLAN_ROLE_ARN; main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN. Apply uses DEV_TERRAFORM_APPLY_ROLE_ARN.
+# PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
+# Push to main: plan, then apply only after approval in dev-infra-apply (main only).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dev-platform-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
+      - 'environments/dev/platform/**'
+      - 'modules/ecs-service/**'
+      - 'modules/idle-scale-to-zero/**'
+      - 'modules/gateway-quick-tunnel-rules/**'
+  pull_request:
+    paths:
+      - '.github/workflows/dev-platform-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
+      - 'environments/dev/platform/**'
+      - 'modules/ecs-service/**'
+      - 'modules/idle-scale-to-zero/**'
+      - 'modules/gateway-quick-tunnel-rules/**'
+
+permissions: {}
+
+jobs:
+  terraform:
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main') }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/dev-terraform.yml
+    with:
+      root: platform
+      tfvars_secret_name: DEV_PLATFORM_TFVARS_JSON
+      nat_free: false
+      # Committed safety input (idle scale-to-zero on). Passed last, so the secret tfvars cannot override it.
+      pinned_vars: true
+      allow_destroy: false

@@ -56,6 +56,15 @@ class DevTerraformScriptTest(unittest.TestCase):
             "STUB_LOG": str(self.log),
         }
 
+    def test_plan_passes_committed_pinned_vars_last(self):
+        # platform has a committed dev-pinned.tfvars; it must be the last -var-file on the plan command line.
+        plan = self.plans / "platform.tfplan"
+        self.assertEqual(self.run_script("plan", "platform", str(plan)).returncode, 0)
+        plan_line = [line for line in self.log.read_text().splitlines() if " plan " in f" {line} "][-1]
+        self.assertIn("dev-pinned.tfvars", plan_line)
+        self.assertTrue(plan_line.rstrip().endswith("-out=" + str(plan)))
+        self.assertRegex(plan_line, r"-var-file=\S*dev-pinned\.tfvars -out=")
+
     def run_script(self, *args):
         return subprocess.run(
             ["bash", str(SCRIPT), *args], env=self.env, capture_output=True, text=True

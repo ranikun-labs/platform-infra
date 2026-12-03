@@ -24,3 +24,10 @@ Operational notes for idle scale-to-zero:
 - **Residual risk:** if `JAVA_TOOL_OPTIONS` is removed, the access log stops and the guard goes missing, so the alarm cannot fire. That is the intended fail-safe. Keep the runtime override refused (validated in `services.tf`) and confirm the access-log line after each Gateway task-definition change.
 - **ECS deployments are not held automatically.** The alarm sets desired count to 0 on the service, and a rolling deployment with no user traffic can look idle for 5 minutes. Before a deploy or service-level maintenance, set `idle_scale_to_zero_alarm_actions_enabled = false` and apply (the alarm keeps evaluating). After the rollout, set it back to `true` and apply. A terraform apply restores the variable value, so do not rely on a CLI-only hold. `aws cloudwatch disable-alarm-actions --alarm-names <name>` is only a temporary pause and is reset by the next apply.
 - **Manual wake-up is not automated.** After scale-down, start the services manually (for example `aws ecs update-service --desired-count 1`). Health probes produce log lines but no non-health requests, so a woken stack with no user traffic is set back to 0 about 5 minutes later. Wake the Gateway with a real request, because traffic that reaches Core or Carelog directly is not counted.
+
+## Committed pinned inputs (`dev-pinned.tfvars`)
+
+- `environments/dev/platform/dev-pinned.tfvars` sets `idle_scale_to_zero_enabled = true`. It is committed on purpose so the DEV plan never turns this safety input off by omission.
+- The reusable plan workflow passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
+- `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
+- Config values only. Never put passwords, tokens, or keys in this file.

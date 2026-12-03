@@ -1,0 +1,43 @@
+{
+  "resource_changes": [
+    {
+      "address": "aws_vpc.main",
+      "type": "aws_vpc",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "cidr_block": "10.0.0.0/16",
+          "tags": {
+            "Name": "old-SECRETVAL-1"
+          }
+        },
+        "after": {
+          "cidr_block": "10.0.0.0/16",
+          "tags": {
+            "Name": "new-SECRETVAL-2"
+          }
+        }
+      }
+    }
+  ],
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_rds_cluster.database",
+          "type": "aws_rds_cluster",
+          "values": {
+            "serverlessv2_scaling_configuration": [
+              {
+                "min_capacity": 0,
+                "seconds_until_auto_pause": 300
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
