@@ -69,6 +69,10 @@ jobs:
         if: matrix.root == 'shared'
         working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v
+      - name: Test rendered bootstrap IAM policies and trust documents
+        if: matrix.root == 'github-terraform-apply'
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts -p 'test_bootstrap_policies.py' -v
       - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
         if: matrix.root == 'platform'
         working-directory: .

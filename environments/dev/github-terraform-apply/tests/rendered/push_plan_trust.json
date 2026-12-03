@@ -1,0 +1,18 @@
+{
+  "Statement": [
+    {
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"
+        }
+      },
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com"
+      }
+    }
+  ],
+  "Version": "2012-10-17"
+}

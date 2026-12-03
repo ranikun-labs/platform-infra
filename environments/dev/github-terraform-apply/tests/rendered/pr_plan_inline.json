@@ -1,0 +1,77 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:BatchGetSecretValue"
+      ],
+      "Effect": "Deny",
+      "Resource": "*",
+      "Sid": "DenySecretValues"
+    },
+    {
+      "Action": "s3:*",
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/*",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
+      ],
+      "Sid": "DenyS3OutsideDevStateObjects"
+    },
+    {
+      "Effect": "Deny",
+      "NotAction": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
+      "Sid": "DenyStateBucketAdministration"
+    },
+    {
+      "Action": [
+        "s3:ListBucketVersions",
+        "s3:ListBucket"
+      ],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": "plans/*"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
+      "Sid": "DenyListPlansPrefix"
+    },
+    {
+      "Action": [
+        "s3:ListBucketVersions",
+        "s3:ListBucket"
+      ],
+      "Condition": {
+        "Null": {
+          "s3:prefix": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
+      "Sid": "DenyUnprefixedListing"
+    },
+    {
+      "Action": "s3:GetObject",
+      "Effect": "Allow",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/*",
+      "Sid": "StateReadOnly"
+    },
+    {
+      "Action": "s3:ListBucket",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": "dev/*"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
+      "Sid": "StateListReadOnly"
+    }
+  ],
+  "Version": "2012-10-17"
+}

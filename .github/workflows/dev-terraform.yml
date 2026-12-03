@@ -49,10 +49,9 @@ jobs:
   plan:
     name: Plan DEV ${{ inputs.root }}
     runs-on: ubuntu-latest
-    # Environment chosen by event. Each environment holds its own copy of the tfvars secret (same name) and its own
-    # branch policy: dev-plan-pr (pull request refs) for PRs, dev-plan (main only) for pushes. The sub differs, so each
-    # role trusts exactly one environment.
-    environment: ${{ github.event_name == 'pull_request' && 'dev-plan-pr' || 'dev-plan' }}
+    # Environment chosen by event. Only a main push gets the push plan role (dev-plan, main only). Every other event
+    # (pull_request, and workflow_dispatch) is read-only: dev-plan-pr and the PR plan role, -lock=false, no storage, no apply.
+    environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}
     permissions:
       contents: read
       id-token: write
@@ -71,6 +70,7 @@ jobs:
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
       PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
+      READ_ONLY: ${{ github.event_name != 'push' }}
       TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     steps:
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       # Two roles, selected by event and never mixed: PR runs use only the PR plan role; main pushes use only the push role.
       - name: Configure AWS (PR plan role, pull requests only)
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name != 'push' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
@@ -91,7 +91,7 @@ jobs:
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
       - name: Configure AWS (push plan role, main pushes only)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'push' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
@@ -103,7 +103,7 @@ jobs:
           terraform_version: 1.10.5
           terraform_wrapper: false
       - name: Verify identity is the PR plan role (pull requests)
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
         run: |
@@ -113,7 +113,7 @@ jobs:
           read -r account arn <<< "$identity"
           [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
       - name: Verify identity is the push plan role (main pushes)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'push' }}
         env:
           EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
         run: |
@@ -152,9 +152,9 @@ jobs:
             [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
             var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
           fi
-          # PR plans are read-only: no state lock. Push plans take the lock, since their output is applied.
+          # Read-only plans (PR and workflow_dispatch) take no state lock. Main-push plans take the lock.
           lock_option='-lock-timeout=5m'
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then lock_option='-lock=false'; fi
+          if [[ "$READ_ONLY" == true ]]; then lock_option='-lock=false'; fi
           if ! terraform plan -input=false "$lock_option" "${var_files[@]}" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2

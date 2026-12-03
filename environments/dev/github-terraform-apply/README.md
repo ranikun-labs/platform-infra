@@ -11,8 +11,8 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 | Role (repo variable) | Used by | Trust `sub` (environment) | Permissions |
 | --- | --- | --- | --- |
 | apply (`DEV_TERRAFORM_APPLY_ROLE_ARN`) | `apply` job, after approval | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess (accepted risk, above) |
-| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests (`-lock=false`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state `dev/*` read only; no `plans/` access; secret values denied |
-| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess; state `dev/*` read/write (locks); write to `plans/*`; secret values denied |
+| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`-lock=false`, no storage) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state `dev/*` read only; no `plans/` object read or listing; secret values denied |
+| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` only | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess; state files read only; write and delete only on the lock objects `dev/<root>/terraform.tfstate.tflock`; write to `plans/*`; secret values denied |
 
 - `aud` = `sts.amazonaws.com` for all three. Trust has no `ref` condition. The IAM condition key for the GitHub OIDC `ref` claim was not verified, so it is not used. Each role is bound to one environment instead, and the environment's branch policy is what limits it.
 - Every `sub` is an exact string. No wildcard.
@@ -24,6 +24,18 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 2. `dev-plan`: deployment branch policy = `main` only. Push plan role only.
 3. `dev-plan-pr`: deployment branch policy allows pull request runs. PR plan role only.
 4. Both `dev-plan` and `dev-plan-pr` hold the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only).
+
+## Backend locking and state access
+
+- All DEV roots use S3 native locking (`use_lockfile = true`). The lock object is `<state key>.tflock`. No DynamoDB table is used.
+- Push plan role: state files are read-only (`dev/shared/terraform.tfstate`, `dev/platform/terraform.tfstate`). It writes and deletes only the two `.tflock` objects, and writes only `plans/*`. A `DenyStateFileWrites` statement enforces the state-file rule.
+- PR plan role: reads `dev/*` only. It cannot list `plans/` (a `ListBucket`/`ListBucketVersions` deny for `s3:prefix` `plans/*`, plus a deny for unprefixed listing) and cannot read `plans/` objects.
+- `workflow_dispatch` takes the PR path (read-only). It never gets the push role.
+
+## Rendered policy contract (checked by CI)
+
+- `tests/rendered/*.json` holds the policies and trust documents as Terraform renders them. `.github/scripts/test_bootstrap_policies.py` checks them in CI: each statement has exactly one of `Action` or `NotAction`; the PR role cannot list or read `plans/`; the push role cannot write state files; each trust `sub` is exact.
+- Re-render after changing `main.tf`: copy `main.tf`, `variables.tf`, `outputs.tf` to a scratch directory with a backend-free provider block and output views of `aws_iam_policy_document` data. Run `terraform plan -out=<scratch>.tfplan` (no apply), then `terraform show -json <scratch>.tfplan` and write each output value to `tests/rendered/<name>.json`. The plan is read-only and needs no AWS call.
 
 ## Plan artifact (no public artifact)
 

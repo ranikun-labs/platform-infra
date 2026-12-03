@@ -128,20 +128,27 @@ class RoleSeparationTest(unittest.TestCase):
                     found[role] = block
         return found
 
-    def test_plan_job_environment_is_chosen_by_event(self):
-        self.assertIn(
-            "environment: ${{ github.event_name == 'pull_request' && 'dev-plan-pr' || 'dev-plan' }}", self.plan_job
-        )
+    def test_plan_job_environment_is_push_only_for_the_push_plan_environment(self):
+        # Only a main push may use dev-plan (push role). PR and workflow_dispatch use dev-plan-pr.
+        self.assertIn("environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}", self.plan_job)
         self.assertNotIn("plan_environment", self.text)
+
+    def test_workflow_dispatch_is_read_only_and_never_gets_the_push_role(self):
+        self.assertIn("READ_ONLY: ${{ github.event_name != 'push' }}", self.plan_job)
+        self.assertIn('if [[ "$READ_ONLY" == true ]]; then lock_option=\'-lock=false\'; fi', self.plan_job)
+        self.assertNotIn("workflow_dispatch", self.text.split("on:", 1)[1].split("permissions:", 1)[0].replace("workflow_call", ""))
+        block = self.role_steps()["DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"]
+        self.assertIn("if: ${{ github.event_name == 'push' }}", block)
+        self.assertNotIn("!= 'push'", block)
 
     def test_pr_plan_step_uses_only_the_pr_plan_role_and_runs_on_pull_requests(self):
         block = self.role_steps()["DEV_TERRAFORM_PR_PLAN_ROLE_ARN"]
-        self.assertIn("if: ${{ github.event_name == 'pull_request' }}", block)
+        self.assertIn("if: ${{ github.event_name != 'push' }}", block)
         self.assertNotIn("DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", block)
 
     def test_push_plan_step_uses_only_the_push_plan_role_and_skips_pull_requests(self):
         block = self.role_steps()["DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"]
-        self.assertIn("if: ${{ github.event_name != 'pull_request' }}", block)
+        self.assertIn("if: ${{ github.event_name == 'push' }}", block)
         self.assertNotIn("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", block)
 
     def test_plan_job_never_uses_the_apply_role(self):

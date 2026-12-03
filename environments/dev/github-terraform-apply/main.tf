@@ -129,24 +129,59 @@ data "aws_iam_policy_document" "plan_secret_deny" {
   }
 }
 
-# S3 denies override ReadOnlyAccess (which reads every bucket). Objects outside the allowed prefixes are denied.
+# S3 denies override ReadOnlyAccess (which reads every bucket). One action form per statement: Action OR NotAction.
+# Backends use S3 native locking (use_lockfile = true): lock object = <state key>.tflock. No DynamoDB table.
+locals {
+  state_keys = {
+    shared   = "dev/shared/terraform.tfstate"
+    platform = "dev/platform/terraform.tfstate"
+  }
+  state_lock_arns = [for k in values(local.state_keys) : "${local.state_arn}/${k}.tflock"]
+  state_file_arns = [for k in values(local.state_keys) : "${local.state_arn}/${k}"]
+}
+
 data "aws_iam_policy_document" "pr_plan_s3_deny" {
+  # Objects outside the dev/ state prefix (including plans/) are denied for every S3 action.
   statement {
     sid           = "DenyS3OutsideDevStateObjects"
     effect        = "Deny"
     actions       = ["s3:*"]
     not_resources = [local.state_arn, "${local.state_arn}/dev/*"]
   }
+  # Bucket-level administration (policy, ACL, versioning, delete) is denied. Only list and location stay allowed.
   statement {
     sid         = "DenyStateBucketAdministration"
     effect      = "Deny"
-    actions     = ["s3:*"]
     not_actions = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources   = [local.state_arn]
   }
+  # ReadOnlyAccess grants s3:List* on every bucket. Deny listing of plans/ keys, and any unprefixed listing (which
+  # would enumerate plans/ keys). Versions are listed through ListBucketVersions, so it is denied too.
+  statement {
+    sid       = "DenyListPlansPrefix"
+    effect    = "Deny"
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [local.state_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["plans/*"]
+    }
+  }
+  statement {
+    sid       = "DenyUnprefixedListing"
+    effect    = "Deny"
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [local.state_arn]
+    condition {
+      test     = "Null"
+      variable = "s3:prefix"
+      values   = ["true"]
+    }
+  }
 }
 
-# The push role also writes plans/ objects, so plans/* is excluded from its deny.
+# The push role writes plans/ and lock objects only. State files are read-only for it.
 data "aws_iam_policy_document" "push_plan_s3_deny" {
   statement {
     sid           = "DenyS3OutsideStateAndPlanObjects"
@@ -157,9 +192,14 @@ data "aws_iam_policy_document" "push_plan_s3_deny" {
   statement {
     sid         = "DenyStateBucketAdministration"
     effect      = "Deny"
-    actions     = ["s3:*"]
     not_actions = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources   = [local.state_arn]
+  }
+  statement {
+    sid       = "DenyStateFileWrites"
+    effect    = "Deny"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = local.state_file_arns
   }
 }
 
@@ -185,9 +225,14 @@ data "aws_iam_policy_document" "pr_plan_inline" {
 data "aws_iam_policy_document" "push_plan_inline" {
   source_policy_documents = [data.aws_iam_policy_document.plan_secret_deny.json, data.aws_iam_policy_document.push_plan_s3_deny.json]
   statement {
-    sid       = "StateReadWriteForLocks"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [for p in local.state_dev_prefixes : "${local.state_arn}/${p}"]
+    sid       = "StateReadForPlan"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.state_arn}/dev/*"]
+  }
+  statement {
+    sid       = "StateLockWritesOnly"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = local.state_lock_arns
   }
   statement {
     sid       = "StateListForDevRoots"
@@ -196,7 +241,7 @@ data "aws_iam_policy_document" "push_plan_inline" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = local.state_dev_prefixes
+      values   = ["dev/*"]
     }
   }
   statement {
