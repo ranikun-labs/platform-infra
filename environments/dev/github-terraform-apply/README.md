@@ -2,11 +2,19 @@
 
 Rule for the DEV tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`): configuration values only. Never put passwords, tokens, or keys in them. Keep secrets in their own secret store and reference them by name or ARN.
 
-**Owner risk acceptance (2026-12-03): DEV apply role has `AdministratorAccess`. Each run is controlled by the `dev-infra-apply` environment (Owner approval). Return to a least-privilege role before PROD.**
+**Owner 위험 수용(2026-12-03): DEV apply 역할 `AdministratorAccess`. 범위: main에서 Owner가 승인한 실행까지. 실행마다 `dev-infra-apply` Owner 승인으로 통제한다. PROD 전 최소 권한으로 복귀한다.**
 
 This root creates the GitHub OIDC role that the approved DEV apply job assumes. It is applied **once, by an administrator, by hand**. CI never plans or applies this root. Its state key (`dev/github-terraform-apply/terraform.tfstate`) is separate from the DEV roots' keys.
 
 Do not apply it from this branch without the Owner's approval.
+
+## OIDC trust (exact values)
+
+- `sub` = `repo:ranikun-labs/platform-infra:environment:dev-infra-apply` (exact string match, no wildcard)
+- `aud` = `sts.amazonaws.com`
+- Checked by `tests/trust.tftest.hcl` (`terraform test`).
+
+Why the environment's branch policy matters: an environment-based `sub` has no ref in it. So the role cannot tell `main` from another branch. The `dev-infra-apply` environment's deployment branch policy must be `main` only. That is the required condition: without it, a pull request, another branch, or a `workflow_dispatch` on an arbitrary ref could enter the environment and assume the role.
 
 ## What it creates
 

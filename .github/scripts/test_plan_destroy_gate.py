@@ -106,5 +106,28 @@ class DestroyGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+class RoleSeparationTest(unittest.TestCase):
+    """The plan job may only use the read-only plan role; the apply job may only use the apply role."""
+
+    def setUp(self):
+        text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
+        self.plan_job, self.apply_job = text.split("\n  apply:\n", 1)
+        self.plan_job = "  plan:" + self.plan_job.split("\n  plan:", 1)[1]
+
+    def test_plan_job_uses_only_the_plan_role_input(self):
+        self.assertIn("role-to-assume: ${{ inputs.plan_role_arn }}", self.plan_job)
+        self.assertIn("PLAN_ROLE_ARN: ${{ inputs.plan_role_arn }}", self.plan_job)
+        self.assertNotIn("DEV_TERRAFORM_APPLY_ROLE_ARN", self.plan_job)
+
+    def test_apply_job_uses_only_the_apply_role_variable(self):
+        self.assertIn("role-to-assume: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}", self.apply_job)
+        self.assertNotIn("inputs.plan_role_arn", self.apply_job)
+        self.assertNotIn("PLAN_ROLE_ARN", self.apply_job)
+
+    def test_apply_runs_only_on_main_push_in_the_dev_infra_apply_environment(self):
+        self.assertIn("environment: dev-infra-apply", self.apply_job)
+        self.assertIn("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", self.apply_job)
+
+
 if __name__ == "__main__":
     unittest.main()
