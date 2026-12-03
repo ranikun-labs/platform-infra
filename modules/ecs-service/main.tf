@@ -193,7 +193,8 @@ resource "aws_ecs_task_definition" "baseline" {
       }
     }
   }], var.additional_containers))
-  tags = var.tags
+  # Release workflow selects the newest ACTIVE revision with td-source=terraform-baseline as its base.
+  tags = merge(var.tags, { "ranikun:td-source" = "terraform-baseline" })
 }
 resource "aws_ecs_service" "service" {
   name                               = var.name
