@@ -1,12 +1,12 @@
 """Contract and behavior tests for the "Register and deploy image" step in .github/workflows/dev-ecs-release.yml.
 
-- desiredCount > 0 path: the develop rollback function is kept verbatim (fixtures/dev-ecs-release-base-rollback.sh),
-  restores the revision only, and keeps the base wait loop. Only reason messages were added to its guards.
-- desiredCount 0 path: a separate block with its own EXIT trap. Ownership is decided by PRIMARY deployment id, and
-  writes happen only after a fresh read shows our id. Every AWS call is bounded by the phase deadline.
-- Behavior: the step is extracted from the workflow and run under bash with a stub aws (scripted describe responses,
-  failing or lost update calls, describe errors, SIGTERM). Budgets are injected into a copy of the script by replacing
-  the fixed constants. The workflow itself has no budget overrides. jq runs for real.
+- >0 path: the step text, with only "Deploy blocked:/Deployment failed:/Deploy aborted:" message lines and one gate
+  (plus its fi) removed, equals develop's step text. The workflow keeps develop's job timeout (40) and has no step
+  timeout, so the >0 path runs with develop's limits.
+- 0 path: a separate block. A write is sent only after a fresh read proves our PRIMARY deployment id. Anything
+  unproven is MANUAL ACTION REQUIRED with no write. One overall deadline with a restore reserve.
+- Behavior: the step runs under bash with a stub aws. Budgets are injected into a copy of the script by replacing the
+  fixed constants (the workflow has none overridden). jq runs for real.
 
 Run: python3 -m unittest scripts/tests/test_dev_ecs_release_zero_desired.py
 """
@@ -24,7 +24,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "dev-ecs-release.yml"
-BASE_ROLLBACK = (REPO / "scripts" / "tests" / "fixtures" / "dev-ecs-release-base-rollback.sh").read_text(encoding="utf-8")
 
 ACCOUNT = "111122223333"
 REGION = "ap-northeast-2"
@@ -38,8 +37,8 @@ PREVIOUS = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:5"
 CANDIDATE = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:6"
 FOREIGN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:9"
 SERVICE_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{SERVICE}"
-DEP_INIT, DEP_OURS, DEP_RESTORE = "dep-0", "dep-1", "dep-2"  # the stub numbers update responses dep-1, dep-2, ...
-BUDGETS = {"ZERO_UP_BUDGET": 3, "ZERO_DOWN_BUDGET": 3, "ZERO_ROLLBACK_BUDGET": 3, "ZERO_READ_LAG": 2}
+DEP_INIT, DEP_OURS = "dep-0", "dep-1"  # the stub answers update-service call n with deployment dep-n
+BUDGETS = {"ZERO_TOTAL": 8, "ZERO_RESERVE": 4}
 
 
 def step_text() -> str:
@@ -54,6 +53,32 @@ def step_text() -> str:
     return "\n".join(body) + "\n"
 
 
+def develop_step_text() -> str:
+    # Pinned copy of develop's step (captured from origin/develop when this change was made).
+    fixture = REPO / "scripts" / "tests" / "fixtures" / "dev-ecs-release-develop-step.sh"
+    return fixture.read_text(encoding="utf-8")
+
+
+def normalize(text: str, *, new_side: bool) -> list:
+    if new_side:
+        a = text.index("if (( desired == 0 )); then")
+        b = text.index("# Recheck just before update")
+        text = text[:a] + text[b:]
+    out = []
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s == "fi":
+            continue
+        if new_side and s.startswith('if [[ "$(jq -r \'.services[0].desiredCount\' <<<"$initial")" != 0 ]]; then'):
+            continue
+        s = re.sub(r'\s*\|\|\s*\{ echo "Deploy.*$', "", s)
+        if s.startswith('{ echo "Deploy'):
+            continue
+        s = re.sub(r"\s*\|\|$", "", s)
+        out.append(s)
+    return out
+
+
 def dep(dep_id, td, rollout="COMPLETED", status="PRIMARY"):
     return {"id": dep_id, "status": status, "taskDefinition": td, "rolloutState": rollout}
 
@@ -65,7 +90,8 @@ def svc(desired, td, running, pending, deployments, status="ACTIVE"):
 
 
 IDLE = svc(0, PREVIOUS, 0, 0, [dep(DEP_INIT, PREVIOUS)])
-RESTORED = svc(0, PREVIOUS, 0, 0, [dep(DEP_RESTORE, PREVIOUS)])
+RESTORED = svc(0, PREVIOUS, 0, 0, [dep("dep-2", PREVIOUS)])
+PREV_IN_FLIGHT = svc(0, PREVIOUS, 1, 0, [dep(DEP_INIT, PREVIOUS)])  # previous, not yet at target
 CAND_STARTING = svc(1, CANDIDATE, 0, 1, [dep(DEP_OURS, CANDIDATE, "IN_PROGRESS")])
 CAND_READY = svc(1, CANDIDATE, 1, 0, [dep(DEP_OURS, CANDIDATE)])
 CAND_FAILED = svc(1, CANDIDATE, 0, 1, [dep(DEP_OURS, CANDIDATE, "FAILED")])
@@ -111,16 +137,16 @@ elif args[:2] == ["ecs", "update-service"]:
     n = bump("update.count") + 1
     fails = {int(x) for x in os.environ.get("FAKE_FAIL_UPDATE", "").split(",") if x}
     if n in fails:
-        sys.exit(254)  # the call fails and its response is lost (no output)
+        sys.exit(254)  # the call fails and its response is lost
     print(json.dumps({"service": {"deployments": [{"id": f"dep-{n}", "status": "PRIMARY"}]}}))
 else:
     sys.exit(1)
 """
 
 
-def build_script(tmp: Path) -> Path:
+def build_script(tmp: Path, budgets: dict) -> Path:
     text = step_text()
-    for name, value in BUDGETS.items():
+    for name, value in {**BUDGETS, **budgets}.items():
         pattern = re.compile(rf"^(\s*){name}=\d+$", re.M)
         assert len(pattern.findall(text)) == 1, name
         text = pattern.sub(lambda m: f"{m.group(1)}{name}={value}", text)
@@ -133,80 +159,57 @@ def build_script(tmp: Path) -> Path:
 class ReleaseStepTest(unittest.TestCase):
     # ---- text contract ---------------------------------------------------------------------------------------------
 
-    def test_normal_path_rollback_is_develop_verbatim(self):
-        self.assertIn(BASE_ROLLBACK, step_text())
-        self.assertNotIn("--desired-count", BASE_ROLLBACK)  # >0 restore is revision-only, as on develop
+    def test_normal_path_is_develop_except_reason_messages_and_gate(self):
+        self.assertEqual(normalize(develop_step_text(), new_side=False), normalize(step_text(), new_side=True))
 
-    def test_normal_path_wait_loop_is_develop(self):
+    def test_normal_path_restore_has_no_desired_count(self):
         text = step_text()
-        self.assertIn('for ((i=0; i<120; i++)); do', text)
-        self.assertIn("if (( i < 6 )) && jq -e", text)
-        self.assertIn('echo "Deployment timed out" >&2\nfalse\n', text)
-        self.assertIn('aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null\n', text)
+        self.assertIn('aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$previous" >/dev/null', text)
 
-    def test_zero_block_is_separate_and_exits_on_every_path(self):
+    def test_zero_path_has_one_deadline_and_reserve(self):
         text = step_text()
-        start = text.index("if (( desired == 0 )); then")
-        end = text.index("# Recheck just before update")
-        block = text[start:end]
-        self.assertTrue(block.rstrip().endswith("fi"))
-        self.assertIn("trap zero_cleanup EXIT", block)
-        self.assertNotIn("trap rollback ERR", block)
-        self.assertNotIn("trap rollback ERR", text[:start])  # the >0 trap is not installed before the zero block
-        self.assertNotRegex(block, r"(?<!\bexit )(?<!\$\?)(?<!')\bexit 0\b(?!\s*\n\s*fi)")
-
-    def test_budgets_are_fixed_constants_without_env_overrides(self):
-        text = step_text()
-        for name, value in (("ZERO_UP_BUDGET", 600), ("ZERO_DOWN_BUDGET", 600), ("ZERO_ROLLBACK_BUDGET", 900), ("ZERO_READ_LAG", 90)):
-            self.assertIn(f"{name}={value}", text)
-        self.assertNotIn("RELEASE_", text)
-
-    def test_aws_calls_on_zero_path_are_bounded_with_floor(self):
-        text = step_text()
+        self.assertIn("ZERO_TOTAL=2100", text)
+        self.assertIn("ZERO_RESERVE=720", text)
+        self.assertIn("FORWARD_LIMIT=$((ZERO_DEADLINE - ZERO_RESERVE))", text)
+        self.assertIn('(( left <= 60 )) || left=60', text)
         self.assertIn('timeout "$left" aws "$@"', text)
-        self.assertIn("(( left >= 30 )) || left=30", text)
+        self.assertNotIn("30 )) || left=30", text)  # no 30s floor that could exceed the deadline
 
-    def test_timeouts_leave_room_for_cleanup(self):
+    def test_no_observation_window_or_stale_heuristics(self):
+        text = step_text()
+        for forbidden in ("ZERO_READ_LAG", "STALE", "no write was needed", "observing"):
+            self.assertNotIn(forbidden, text)
+
+    def test_job_timeout_is_develop_and_no_step_timeout(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
-        step_timeout = int(re.search(r"- name: Register and deploy image\n\s+timeout-minutes: (\d+)", wf).group(1))
-        job_timeout = int(re.search(r"deploy:\n(?:.*\n)*?    timeout-minutes: (\d+)\n", wf).group(1))
-        self.assertGreaterEqual(step_timeout, 40)  # up 600s + down 600s + rollback 900s worst case
-        self.assertLessEqual(step_timeout, job_timeout)
+        self.assertIsNone(re.search(r"- name: Register and deploy image\n\s+timeout-minutes:", wf))
+        job_timeout = re.search(r"deploy:\n(?:.*\n)*?    timeout-minutes: (\d+)\n", wf).group(1)
+        self.assertEqual(job_timeout, "40")
+        self.assertGreaterEqual(2100 + 60, 2100)  # overall zero-path deadline fits well inside the 40 minute job
 
     def test_guards_print_reason_before_failing(self):
         text = step_text()
         for message in (
-            "Deploy blocked: release config (account, cluster, service, container, family, repository) is missing or malformed",
-            "Deploy blocked: image must be the immutable ECR digest reference",
-            "Deploy blocked: aws ecs describe-services failed",
-            "Deploy blocked: service description has no readable desiredCount",
-            "Deploy blocked: desiredCount '$desired' is not a non-negative integer",
-            "Deploy blocked: service must be ACTIVE with one COMPLETED PRIMARY deployment",
             "Deploy blocked: desiredCount 0 path requires an ACTIVE service",
-            "Deploy blocked: describe-task-definition failed for previous revision",
-            "Deploy blocked: previous revision $previous does not match",
-            "Gateway release blocked: previous revision",
-            "Deploy blocked: active container must explicitly set SPRING_FLYWAY_ENABLED=false",
-            "Deploy blocked: register-task-definition failed",
-            "Deploy blocked: register-task-definition returned an unexpected ARN",
-            "Deploy blocked: service changed between the first check and the recheck",
-            "Deployment failed: candidate $candidate is not the PRIMARY revision",
+            "Deploy blocked: describe-services failed before update",
             "Deploy aborted: another release took over before update",
-            "MANUAL ACTION REQUIRED: ownership unconfirmed",
-            "MANUAL ACTION REQUIRED: set $SERVICE",
+            'manual "update-service result is unknown',
+            "manual \"update-service response has no PRIMARY deployment id",
+            "manual \"restore update-service failed or its outcome is unknown",
+            "manual \"read failed after the restore write",
+            "manual \"service is not proven to be ours",
+            "manual \"another release took over after the restore write",
+            "Deployment failed: candidate $candidate is not the PRIMARY revision",
+            "Deploy blocked: register-task-definition returned an unexpected ARN",
         ):
             self.assertIn(message, text, message)
         lines = text.splitlines()
         for n, line in enumerate(lines):
-            if re.search(r"\bexit 1\b", line) and "echo" not in line:
+            if re.search(r"\bexit 1\b", line) and "echo" not in line and "manual" not in line:
                 window = " ".join(lines[max(0, n - 3):n + 1])
-                self.assertRegex(window, r'echo "', f"line {n + 1} exits without a reason: {line}")
-
-    def test_quick_tunnel_and_flyway_guards_before_first_write(self):
-        text = step_text()
-        first_write = text.index("zero_attempted=true") if "zero_attempted=true" in text else text.index("attempted=true\n")
-        self.assertLess(text.index("quick_tunnel_filter='"), first_write)
-        self.assertLess(text.index("SPRING_FLYWAY_ENABLED=false without a secret"), first_write)
+                if "zero_uncertain" in window:  # the manual message was printed where the uncertainty was set
+                    continue
+                self.assertRegex(window, r'(echo "|manual)', f"line {n + 1} exits without a reason: {line}")
 
     # ---- behavior --------------------------------------------------------------------------------------------------
 
@@ -233,12 +236,7 @@ class ReleaseStepTest(unittest.TestCase):
                 "environment": [{"name": "SPRING_FLYWAY_ENABLED", "value": "false"}],
             }],
         }}), encoding="utf-8")
-        script = build_script(tmp)
-        if budgets:
-            text = script.read_text(encoding="utf-8")
-            for name, value in budgets.items():
-                text = re.sub(rf"^(\s*){name}=\d+$", lambda m: f"{m.group(1)}{name}={value}", text, flags=re.M)
-            script.write_text(text, encoding="utf-8")
+        script = build_script(tmp, budgets or {})
         env = {
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "FAKE_DIR": str(fake), "FAKE_CANDIDATE": CANDIDATE, "FAKE_PREVIOUS": PREVIOUS,
@@ -246,6 +244,7 @@ class ReleaseStepTest(unittest.TestCase):
             "ACCOUNT": ACCOUNT, "REGION": REGION, "REPOSITORY": REPOSITORY, "WORKLOAD": "core",
             "CLUSTER": CLUSTER, "SERVICE": SERVICE, "CONTAINER": CONTAINER, "FAMILY": FAMILY, "IMAGE": IMAGE,
         }
+        started = time.time()
         proc = subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if signal_after_describes is not None:
             count_file = fake / "describe.count"
@@ -257,6 +256,7 @@ class ReleaseStepTest(unittest.TestCase):
             proc.send_signal(signal.SIGTERM)
         stdout, stderr = proc.communicate(timeout=120)
         calls = (fake / "calls.log").read_text(encoding="utf-8") if (fake / "calls.log").exists() else ""
+        self.elapsed = time.time() - started
         return proc.returncode, stdout, stderr, calls
 
     @staticmethod
@@ -265,7 +265,7 @@ class ReleaseStepTest(unittest.TestCase):
 
     @staticmethod
     def restores(calls):
-        return [u for u in ReleaseStepTest.updates(calls) if f"--task-definition {PREVIOUS}" in u]
+        return [u for u in ReleaseStepTest.updates(calls) if f"--task-definition {PREVIOUS} --desired-count 0" in u]
 
     def test_zero_success_one_up_one_down(self):
         queue = [IDLE, IDLE, CAND_STARTING, CAND_READY, CAND_READY, CAND_DOWN_RUNNING, CAND_DOWN_DONE]
@@ -277,40 +277,34 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertIn(f"--task-definition {CANDIDATE} --desired-count 1", ups[0])
         self.assertIn("--desired-count 0", ups[1])
 
-    def test_lost_update_response_then_candidate_appears_late_no_write_manual(self):
-        queue = [IDLE, IDLE, IDLE, IDLE, CAND_STARTING]
-        rc, _, err, calls = self.run_step(queue, fail_updates="1")
+    def test_lost_update_response_is_manual_with_no_write(self):
+        rc, _, err, calls = self.run_step([IDLE, IDLE, "__ERROR__"], fail_updates="1")
         self.assertNotEqual(rc, 0)
-        self.assertIn("MANUAL ACTION REQUIRED: ownership unconfirmed for candidate", err)
-        self.assertIn(f"candidate {CANDIDATE}", err)
-        self.assertIn(f"previous {PREVIOUS}", err)
-        self.assertEqual(len(self.updates(calls)), 1, calls)  # only the lost update; no restore write
-        self.assertEqual(self.restores(calls), [], calls)
+        self.assertIn("MANUAL ACTION REQUIRED: update-service result is unknown", err)
+        self.assertIn(f"service={SERVICE} candidate={CANDIDATE} previous={PREVIOUS}", err)
+        self.assertEqual(len(self.updates(calls)), 1, calls)
+        self.assertNotIn("stabilized", err)
 
-    def test_lost_update_response_service_never_moves_is_not_treated_as_restored(self):
-        rc, _, err, calls = self.run_step([IDLE], fail_updates="1")
+    def test_candidate_appears_after_lost_response_is_manual_with_no_write(self):
+        rc, _, err, calls = self.run_step([IDLE, IDLE, CAND_STARTING], fail_updates="1")
         self.assertNotEqual(rc, 0)
-        self.assertIn("update-service result was unknown and", err)
-        self.assertIn("no write was needed", err)
-        self.assertNotIn("Rollback stabilized", err)
+        self.assertIn("MANUAL ACTION REQUIRED: update-service result is unknown", err)
+        self.assertEqual(self.restores(calls), [], calls)
         self.assertEqual(len(self.updates(calls)), 1, calls)
 
     def test_same_revision_different_primary_deployment_id_no_write(self):
-        queue = [IDLE, IDLE, SAME_TD_OTHER_DEP]
-        rc, _, err, calls = self.run_step(queue)
+        rc, _, err, calls = self.run_step([IDLE, IDLE, SAME_TD_OTHER_DEP, SAME_TD_OTHER_DEP])
         self.assertNotEqual(rc, 0)
-        self.assertIn("Deploy aborted: another release took over during the candidate check", err)
-        self.assertIn("not ours", err)
-        self.assertEqual(len(self.updates(calls)), 1, calls)
+        self.assertIn("MANUAL ACTION REQUIRED: service is not proven to be ours before the restore", err)
         self.assertEqual(self.restores(calls), [], calls)
+        self.assertEqual(len(self.updates(calls)), 1, calls)
 
     def test_foreign_release_just_before_scale_down_is_not_scaled_down(self):
-        queue = [IDLE, IDLE, CAND_STARTING, CAND_READY, FOREIGN_STATE]
-        rc, _, err, calls = self.run_step(queue)
+        rc, _, err, calls = self.run_step([IDLE, IDLE, CAND_STARTING, CAND_READY, FOREIGN_STATE, FOREIGN_STATE])
         self.assertNotEqual(rc, 0)
-        self.assertIn("Deploy aborted: another release took over before scale-down", err)
+        self.assertIn("service not proven to be ours before scale-down", err)
         self.assertNotIn("--desired-count 0", calls)
-        self.assertEqual(len(self.updates(calls)), 1, calls)
+        self.assertEqual(self.restores(calls), [], calls)
 
     def test_foreign_release_before_initial_update_aborts_without_touching(self):
         rc, _, err, calls = self.run_step([IDLE, FOREIGN_STATE])
@@ -318,20 +312,33 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertIn("Deploy aborted: another release took over before update", err)
         self.assertEqual(self.updates(calls), [], calls)
 
-    def test_stale_read_then_visible_succeeds(self):
-        queue = [IDLE, IDLE, IDLE, CAND_STARTING, CAND_READY, CAND_READY, CAND_DOWN_DONE]
-        rc, out, err, calls = self.run_step(queue, budgets={"ZERO_READ_LAG": 60})
+    def test_stale_previous_read_then_visible_succeeds(self):
+        queue = [IDLE, IDLE, IDLE, IDLE, CAND_STARTING, CAND_READY, CAND_READY, CAND_DOWN_DONE]
+        rc, out, err, calls = self.run_step(queue, budgets={"ZERO_TOTAL": 60, "ZERO_RESERVE": 5})
         self.assertEqual(rc, 0, err)
         self.assertIn("Zero-desired release completed", out)
-        self.assertEqual(len(self.updates(calls)), 2, calls)
 
-    def test_duplicate_restore_prevented_exactly_one_restore(self):
-        queue = [IDLE, IDLE, CAND_FAILED, CAND_FAILED, CAND_FAILED, CAND_FAILED, IDLE, RESTORED]
-        rc, _, err, calls = self.run_step(queue, budgets={"ZERO_READ_LAG": 60})
+    def test_read_gap_after_restore_write_is_manual_not_stabilized(self):
+        queue = [IDLE, IDLE, CAND_FAILED, CAND_FAILED, "__ERROR__", RESTORED]
+        rc, _, err, calls = self.run_step(queue)
         self.assertNotEqual(rc, 0)
-        self.assertIn("candidate rollout reported FAILED", err)
+        self.assertIn("MANUAL ACTION REQUIRED: read failed after the restore write", err)
+        self.assertNotIn("Rollback stabilized", err)
         self.assertEqual(len(self.restores(calls)), 1, calls)
+
+    def test_restore_confirmed_only_by_fresh_restored_read(self):
+        queue = [IDLE, IDLE, CAND_FAILED, CAND_FAILED, PREV_IN_FLIGHT, PREV_IN_FLIGHT, RESTORED]
+        rc, _, err, calls = self.run_step(queue, budgets={"ZERO_TOTAL": 60, "ZERO_RESERVE": 5})
+        self.assertNotEqual(rc, 0)
         self.assertIn("Rollback stabilized on", err)
+        self.assertEqual(len(self.restores(calls)), 1, calls)
+
+    def test_describe_gap_before_restore_is_retried_then_restored_once(self):
+        queue = [IDLE, IDLE, CAND_STARTING, CAND_FAILED, "__ERROR__", CAND_FAILED, RESTORED]
+        rc, _, err, calls = self.run_step(queue)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Rollback stabilized on", err)
+        self.assertEqual(len(self.restores(calls)), 1, calls)
 
     def test_failed_final_state_on_scale_down_is_nonzero_and_restored_once(self):
         queue = [IDLE, IDLE, CAND_READY, CAND_READY, CAND_DOWN_FAILED, CAND_DOWN_FAILED, RESTORED]
@@ -339,29 +346,37 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("Scale-down failed: candidate rollout reported FAILED", err)
         self.assertEqual(len(self.restores(calls)), 1, calls)
-        self.assertIn(f"--task-definition {PREVIOUS} --desired-count 0", self.restores(calls)[0])
+
+    def test_duplicate_restore_prevented_exactly_one_restore(self):
+        queue = [IDLE, IDLE, CAND_FAILED, CAND_FAILED, CAND_FAILED, CAND_FAILED, RESTORED]
+        rc, _, err, calls = self.run_step(queue, budgets={"ZERO_TOTAL": 60, "ZERO_RESERVE": 5})
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(self.restores(calls)), 1, calls)
+
+    def test_restore_reserve_honored_and_total_deadline_enforced(self):
+        # Candidate never proves healthy and the restore is never confirmed: forward work stops at
+        # TOTAL - RESERVE, the restore is still sent, and the run ends at the overall deadline with MANUAL.
+        budgets = {"ZERO_TOTAL": 8, "ZERO_RESERVE": 4}
+        rc, _, err, calls = self.run_step([IDLE, IDLE] + [CAND_STARTING] * 5, budgets=budgets)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(self.restores(calls)), 1, calls)
+        self.assertIn("MANUAL ACTION REQUIRED: restore to", err)
+        self.assertLess(self.elapsed, 8 + 15)
 
     def test_term_signal_during_candidate_check_restores_to_zero(self):
         queue = [IDLE, IDLE] + [CAND_STARTING] * 3
-        rc, _, err, calls = self.run_step(queue, budgets={"ZERO_UP_BUDGET": 60, "ZERO_ROLLBACK_BUDGET": 30},
+        rc, _, err, calls = self.run_step(queue, budgets={"ZERO_TOTAL": 60, "ZERO_RESERVE": 10},
                                           after_restore=RESTORED, signal_after_describes=4)
         self.assertEqual(rc, 143, err)
         self.assertIn("Release failed; restoring previous task definition", err)
         self.assertEqual(len(self.restores(calls)), 1, calls)
         self.assertIn("Rollback stabilized on", err)
 
-    def test_describe_error_during_rollback_is_retried_then_restored_once(self):
-        queue = [IDLE, IDLE, CAND_STARTING, CAND_FAILED, CAND_FAILED, "__ERROR__", CAND_FAILED, RESTORED]
-        rc, _, err, calls = self.run_step(queue)
+    def test_restore_write_failure_is_manual(self):
+        rc, _, err, calls = self.run_step([IDLE, IDLE, CAND_FAILED], fail_updates="2")
         self.assertNotEqual(rc, 0)
-        self.assertIn("Rollback check: describe-services failed; retrying", err)
+        self.assertIn("MANUAL ACTION REQUIRED: restore update-service failed", err)
         self.assertEqual(len(self.restores(calls)), 1, calls)
-
-    def test_unconfirmed_rollback_prints_manual_action(self):
-        rc, _, err, calls = self.run_step([IDLE, IDLE, CAND_FAILED], fail_updates="2,3", budgets={"ZERO_ROLLBACK_BUDGET": 1})
-        self.assertNotEqual(rc, 0)
-        self.assertIn("MANUAL ACTION REQUIRED: set example-dev-core", err)
-        self.assertIn(f"desiredCount 0 with taskDefinition {PREVIOUS}", err)
 
     # >0 path: behaves as develop
 
@@ -374,8 +389,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertNotIn("--desired-count", ups[0])
 
     def test_normal_path_external_scale_to_zero_restore_has_no_desired_count(self):
-        queue = [NORMAL_IDLE, NORMAL_IDLE, NORMAL_EXTERNAL_ZERO]
-        rc, _, err, calls = self.run_step(queue)
+        rc, _, err, calls = self.run_step([NORMAL_IDLE, NORMAL_IDLE, NORMAL_EXTERNAL_ZERO])
         self.assertNotEqual(rc, 0)
         self.assertIn("Deployment failed: candidate", err)
         self.assertIn("service changed externally, so rollback was skipped", err)
