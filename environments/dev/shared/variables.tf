@@ -80,7 +80,7 @@ variable "database_min_capacity" {
   }
 }
 variable "aurora_max_capacity" {
-  description = "Serverless v2 maximum ACUs. Default keeps the code-era cap of 2. The live DEV operating value is 1: supply it through the reviewed DEV_SHARED_TFVARS_JSON secret (aurora_max_capacity = 1), since no tracked tfvars exists for this root."
+  description = "Serverless v2 maximum ACUs. Default 2. RPL-174 raises the live DEV cap from 1 to 2 so a cold wake with Core and carelog-be booting together does not saturate the DB. The DEV value is supplied through the reviewed DEV_SHARED_TFVARS_JSON secret, since no tracked tfvars exists for this root; that secret must carry aurora_max_capacity = 2 for the live value to match."
   type        = number
   default     = 2
   validation {
