@@ -128,6 +128,12 @@ class RoleSeparationTest(unittest.TestCase):
                     found[role] = block
         return found
 
+    def test_plan_job_environment_is_chosen_by_event(self):
+        self.assertIn(
+            "environment: ${{ github.event_name == 'pull_request' && 'dev-plan-pr' || 'dev-plan' }}", self.plan_job
+        )
+        self.assertNotIn("plan_environment", self.text)
+
     def test_pr_plan_step_uses_only_the_pr_plan_role_and_runs_on_pull_requests(self):
         block = self.role_steps()["DEV_TERRAFORM_PR_PLAN_ROLE_ARN"]
         self.assertIn("if: ${{ github.event_name == 'pull_request' }}", block)

@@ -16,7 +16,7 @@ variables {
   github_oidc_provider_arn = "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com"
 }
 
-run "subjects_use_the_issued_id_format" {
+run "subjects_use_the_issued_id_format_and_one_environment_each" {
   command = plan
 
   assert {
@@ -25,8 +25,13 @@ run "subjects_use_the_issued_id_format" {
   }
 
   assert {
-    condition     = output.plan_trust_subject == "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"
-    error_message = "The plan sub must be the ID-bearing dev-plan environment subject, exactly."
+    condition     = output.pr_plan_trust_subject == "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr"
+    error_message = "The PR plan sub must be the ID-bearing dev-plan-pr environment subject, exactly."
+  }
+
+  assert {
+    condition     = output.push_plan_trust_subject == "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"
+    error_message = "The push plan sub must be the ID-bearing dev-plan environment subject, exactly."
   }
 
   assert {
@@ -35,22 +40,13 @@ run "subjects_use_the_issued_id_format" {
   }
 
   assert {
-    condition     = !strcontains(output.apply_trust_subject, "*") && !strcontains(output.plan_trust_subject, "*")
+    condition     = output.pr_plan_trust_subject != output.push_plan_trust_subject
+    error_message = "PR and push plan roles must be bound to different environments."
+  }
+
+  assert {
+    condition     = !strcontains(output.apply_trust_subject, "*") && !strcontains(output.pr_plan_trust_subject, "*") && !strcontains(output.push_plan_trust_subject, "*")
     error_message = "No subject may contain a wildcard."
-  }
-}
-
-run "pr_and_push_plan_are_separated_by_ref" {
-  command = plan
-
-  assert {
-    condition     = output.pr_plan_trust_ref == "refs/pull/*/merge"
-    error_message = "The PR plan role trusts pull request refs only."
-  }
-
-  assert {
-    condition     = output.push_plan_trust_ref == "refs/heads/main"
-    error_message = "The push plan role trusts refs/heads/main exactly."
   }
 }
 

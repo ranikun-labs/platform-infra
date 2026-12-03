@@ -1,12 +1,11 @@
 # GitHub OIDC roles for the DEV roots (dev/shared, dev/platform). Administrator bootstrap only: applied once by a human.
 # CI never applies this root. Its state key (dev/github-terraform-apply) is not in any role's S3 grant.
 #
-# Three roles, one purpose each:
-#   * apply:     AdministratorAccess (Owner risk acceptance 2026-12-03). Assumed only by the dev-infra-apply environment.
-#   * pr_plan:   read-only plan for pull requests. State read only. No lock writes (the plan runs with -lock=false).
-#   * push_plan: plan for main pushes. State read/write (lock files) and write to the plans/ prefix only.
-# pr_plan and push_plan both come from environment dev-plan, so the sub alone cannot tell them apart. Their trust adds
-# the ref claim: pull request refs match refs/pull/*/merge, and push_plan requires refs/heads/main exactly.
+# Three roles, one purpose each. Each role is bound to ONE GitHub environment, so the exact sub is the separator.
+#   * apply:     AdministratorAccess (Owner risk acceptance 2026-12-03). Environment dev-infra-apply (main only).
+#   * pr_plan:   read-only plan for pull requests. Environment dev-plan-pr (PR refs allowed). No lock writes (-lock=false).
+#   * push_plan: plan for main pushes. Environment dev-plan (main only). State read/write (locks), plans/ write only.
+# No ref condition is used: the IAM ref condition key for GitHub OIDC was not verified, so trust is sub + aud only.
 #
 # Subjects carry immutable IDs in the form GitHub actually issues:
 #   repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<name>
@@ -21,10 +20,9 @@ locals {
 
   sub_prefix         = "repo:${local.owner}@${var.github_repository_owner_id}/${local.repo}@${var.github_repository_id}"
   apply_subject      = "${local.sub_prefix}:environment:dev-infra-apply"
-  plan_subject       = "${local.sub_prefix}:environment:dev-plan"
+  pr_plan_subject    = "${local.sub_prefix}:environment:dev-plan-pr"
+  push_plan_subject  = "${local.sub_prefix}:environment:dev-plan"
   trust_audience     = "sts.amazonaws.com"
-  pr_plan_ref        = "refs/pull/*/merge"
-  push_plan_ref      = "refs/heads/main"
   plan_prefix        = "plans/*"
   state_dev_prefixes = ["dev/shared/*", "dev/platform/*"]
 }
@@ -66,12 +64,7 @@ data "aws_iam_policy_document" "pr_plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [local.plan_subject]
-    }
-    condition {
-      test     = "StringLike"
-      variable = "token.actions.githubusercontent.com:ref"
-      values   = [local.pr_plan_ref]
+      values   = [local.pr_plan_subject]
     }
   }
 }
@@ -91,12 +84,7 @@ data "aws_iam_policy_document" "push_plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [local.plan_subject]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:ref"
-      values   = [local.push_plan_ref]
+      values   = [local.push_plan_subject]
     }
   }
 }

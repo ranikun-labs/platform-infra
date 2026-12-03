@@ -62,7 +62,6 @@ jobs:
     uses: ./.github/workflows/dev-terraform.yml
     with:
       root: shared
-      plan_environment: dev-plan
       tfvars_secret_name: DEV_SHARED_TFVARS_JSON
       # Live DEV is NAT-free. Push and pull request plans always use the live shape; dispatch keeps its input.
       nat_free: ${{ github.event_name != 'workflow_dispatch' || inputs.nat_free }}

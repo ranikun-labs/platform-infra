@@ -8,17 +8,22 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 
 ## Roles
 
-| Role (repo variable) | Used by | Trust `sub` | Extra trust condition | Permissions |
-| --- | --- | --- | --- | --- |
-| apply (`DEV_TERRAFORM_APPLY_ROLE_ARN`) | `apply` job, after approval in `dev-infra-apply` | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | none | AdministratorAccess (accepted risk, above) |
-| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests (`-lock=false`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | `ref` matches `refs/pull/*/merge` | ReadOnlyAccess; state `dev/*` read only; no `plans/` access; secret values denied |
-| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` | same as PR plan | `ref` equals `refs/heads/main` | ReadOnlyAccess; state `dev/*` read/write (locks); write to `plans/*`; secret values denied |
+| Role (repo variable) | Used by | Trust `sub` (environment) | Permissions |
+| --- | --- | --- | --- |
+| apply (`DEV_TERRAFORM_APPLY_ROLE_ARN`) | `apply` job, after approval | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess (accepted risk, above) |
+| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests (`-lock=false`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state `dev/*` read only; no `plans/` access; secret values denied |
+| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess; state `dev/*` read/write (locks); write to `plans/*`; secret values denied |
 
-- `aud` = `sts.amazonaws.com` for all three.
-- `sub` values are exact strings. No wildcard appears in any `sub`. The `ref` for PR plans is a pattern because the PR number changes.
+- `aud` = `sts.amazonaws.com` for all three. Trust has no `ref` condition. The IAM condition key for the GitHub OIDC `ref` claim was not verified, so it is not used. Each role is bound to one environment instead, and the environment's branch policy is what limits it.
+- Every `sub` is an exact string. No wildcard.
 - The `sub` carries immutable IDs in the form GitHub issues (owner 211108135, repository 1416285118). It is derived in `main.tf`, not taken as input.
 
-**Required before any role is used: the `dev-infra-apply` environment's deployment branch policy = `main` only, with the Owner as required reviewer.** An environment-based `sub` has no ref in it. Without this policy, a pull request, another branch, or a `workflow_dispatch` on an arbitrary ref could enter the environment and assume the apply role. The plan roles' `ref` condition does not protect the apply role.
+**Required before any role is used (Owner settings in GitHub):**
+
+1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the apply role.
+2. `dev-plan`: deployment branch policy = `main` only. Push plan role only.
+3. `dev-plan-pr`: deployment branch policy allows pull request runs. PR plan role only.
+4. Both `dev-plan` and `dev-plan-pr` hold the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only).
 
 ## Plan artifact (no public artifact)
 
@@ -60,6 +65,5 @@ External requirements (outside this repository; the bucket is not managed here):
 
 - The apply role can do anything in the DEV account. It is limited only by the `dev-infra-apply` approval, the `main` branch policy, and the destroy guard in the workflow (the guard is not in IAM).
 - ReadOnlyAccess covers many read APIs. The PR and push plan roles are denied only secret values and state-bucket objects outside the allowed prefixes. Other read APIs (for example SSM parameters) are still readable. Before PROD, narrow them.
-- The `ref` claim is a standard GitHub OIDC claim. It is not yet captured from a live run for these roles. Confirm with a filtered diagnostic before relying on it.
-- Any workflow that runs on `main` with environment `dev-plan` can use the push plan role. Protect `dev-plan` accordingly.
+- `dev-plan-pr` can be requested by a workflow on any branch, not only by pull requests (a branch policy cannot match PR merge refs). The PR role is read-only and cannot read secret values, but the job that uses `dev-plan-pr` can read its tfvars secret. Owner decision.
 - Before PROD: replace `AdministratorAccess` with a least-privilege policy and re-verify the DEV roots against it.

@@ -17,17 +17,14 @@ output "apply_trust_subject" {
   value = local.apply_subject
 }
 
-output "plan_trust_subject" {
-  description = "Shared by pr_plan and push_plan (environment dev-plan)."
-  value       = local.plan_subject
+output "pr_plan_trust_subject" {
+  description = "Exact sub of the PR plan role (environment dev-plan-pr)."
+  value       = local.pr_plan_subject
 }
 
-output "pr_plan_trust_ref" {
-  value = local.pr_plan_ref
-}
-
-output "push_plan_trust_ref" {
-  value = local.push_plan_ref
+output "push_plan_trust_subject" {
+  description = "Exact sub of the push plan role (environment dev-plan, main only)."
+  value       = local.push_plan_subject
 }
 
 output "trust_audience" {

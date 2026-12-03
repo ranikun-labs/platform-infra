@@ -10,8 +10,8 @@ name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 # Its SHA-256 goes to the job output. The apply job runs only after approval in dev-infra-apply (main only), downloads that
 # object with the apply role (DEV_TERRAFORM_APPLY_ROLE_ARN), checks the SHA-256, and applies that file. No re-plan.
 #
-# Rule for the tfvars secret (dev-plan environment, DEV_*_TFVARS_JSON): configuration values only. Never put passwords,
-# tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name, not as tfvars values.
+# Rule for the tfvars secret (DEV_*_TFVARS_JSON, registered in BOTH dev-plan-pr and dev-plan): configuration values only.
+# Never put passwords, tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name.
 #
 # Pinned inputs: with pinned_vars, the committed dev-pinned.tfvars is passed after the secret tfvars, so it wins.
 # Destroy guard: any delete or replace fails the plan (PR and push) unless allow_destroy is true.
@@ -21,10 +21,6 @@ on:
     inputs:
       root:
         description: DEV root directory name under environments/dev (shared or platform).
-        required: true
-        type: string
-      plan_environment:
-        description: GitHub environment that holds the tfvars secret for the plan job (dev-plan).
         required: true
         type: string
       tfvars_secret_name:
@@ -53,7 +49,10 @@ jobs:
   plan:
     name: Plan DEV ${{ inputs.root }}
     runs-on: ubuntu-latest
-    environment: ${{ inputs.plan_environment }}
+    # Environment chosen by event. Each environment holds its own copy of the tfvars secret (same name) and its own
+    # branch policy: dev-plan-pr (pull request refs) for PRs, dev-plan (main only) for pushes. The sub differs, so each
+    # role trusts exactly one environment.
+    environment: ${{ github.event_name == 'pull_request' && 'dev-plan-pr' || 'dev-plan' }}
     permissions:
       contents: read
       id-token: write
