@@ -196,6 +196,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     error_message = "Core rejects non-loopback http for enrollment, so the enrollment origin must be https."
   }
   assert {
+    condition     = output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_CONNECT_TIMEOUT"] == "5s" && output.core_container_environment["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_READ_TIMEOUT"] == "10s"
+    error_message = "Carelog enrollment timeouts must be connect 5s and read 10s so a cold-wake first TLS connection is not failed by the 1s/2s defaults."
+  }
+  assert {
     condition     = output.core_container_environment["JAVA_TOOL_OPTIONS"] == "-Djavax.net.ssl.trustStore=/run/carelog-trust/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
     error_message = "Core must read the derived truststore that trusts the Carelog enrollment CA."
   }
