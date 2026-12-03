@@ -183,7 +183,11 @@ locals {
 }
 
 # 키가 database_ingress_security_group_ids(Owner 관리 tfvars)에 있을 때만 import한다.
-# 기본값 {}나 현재 secret에서도 계획이 깨지지 않으며, 코드 머지와 secret 갱신의 순서가 무관하다.
+# 기본값 {}나 현재 secret에서도 계획이 깨지지 않는다.
+# 순서를 지켜야 한다: (1) 이 PR 머지 → (2) 그 다음에만 DEV_SHARED_TFVARS_JSON에 두 키 추가
+# → (3) import 블록이 있는 revision으로 계획해 "2 to import, 0 to add" 확인 → (4) 별도 apply 승인.
+# secret을 먼저 바꾸고 import 블록이 없는 revision을 계획하면 두 규칙을 CREATE로 보고,
+# apply는 InvalidPermission.Duplicate로 실패한다.
 import {
   for_each = {
     for key, rule_id in local.database_adopt_rule_ids : key => rule_id
