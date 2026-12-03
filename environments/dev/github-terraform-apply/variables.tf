@@ -41,12 +41,3 @@ variable "apply_role_name" {
     error_message = "apply_role_name must start with ranikun-dev-."
   }
 }
-
-variable "iam_permissions_boundary_arns" {
-  description = "Existing permissions boundary policy ARNs that roles created for DEV ECS services must carry (the platform preserve variables). Required: an empty list would make every platform IAM role create fail closed."
-  type        = list(string)
-  validation {
-    condition     = length(var.iam_permissions_boundary_arns) >= 1 && alltrue([for a in var.iam_permissions_boundary_arns : can(regex("^arn:aws:iam::[0-9]{12}:policy/.+$", a))])
-    error_message = "Supply at least one IAM policy ARN for the permissions boundaries."
-  }
-}
