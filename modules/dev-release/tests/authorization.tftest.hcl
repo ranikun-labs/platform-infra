@@ -39,6 +39,26 @@ run "ecs_authorization" {
   }
 }
 
+run "task_definition_tag_authorization" {
+  command = plan
+  assert {
+    condition     = one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:ListTaskDefinitions")]).resources == toset(["*"])
+    error_message = "ListTaskDefinitions has no resource-level support and must be wildcard."
+  }
+  assert {
+    condition     = one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:ListTagsForResource")]).resources == toset(["arn:aws:ecs:us-east-1:123456789012:task-definition/dev-carelog:*"])
+    error_message = "ListTagsForResource must be limited to the workload task family revisions."
+  }
+  assert {
+    condition     = one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:TagResource")]).resources == toset(["arn:aws:ecs:us-east-1:123456789012:task-definition/dev-carelog:*"])
+    error_message = "TagResource must be limited to the workload task family revisions."
+  }
+  assert {
+    condition     = length([for c in one([for s in data.aws_iam_policy_document.deployer.statement : s if contains(s.actions, "ecs:TagResource")]).condition : c if c.test == "StringEquals" && c.variable == "ecs:CreateAction" && toset(c.values) == toset(["RegisterTaskDefinition"])]) == 1
+    error_message = "TagResource must only be allowed as part of RegisterTaskDefinition (ecs:CreateAction)."
+  }
+}
+
 run "exact_environment_subjects" {
   command = plan
   assert {

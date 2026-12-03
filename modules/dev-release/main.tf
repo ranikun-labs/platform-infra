@@ -95,9 +95,29 @@ data "aws_iam_policy_document" "deployer" {
     actions   = ["ecs:DescribeTaskDefinition"]
     resources = ["*"]
   }
+  # ListTaskDefinitions does not support resource-level permissions; the release workflow filters results to its family.
+  statement {
+    actions   = ["ecs:ListTaskDefinitions"]
+    resources = ["*"]
+  }
+  # Reads the tags of family revisions (describe-task-definition --include TAGS) to find the Terraform baseline.
+  statement {
+    actions   = ["ecs:ListTagsForResource"]
+    resources = [local.task_definition_arn]
+  }
   statement {
     actions   = ["ecs:RegisterTaskDefinition"]
     resources = [local.task_definition_arn]
+  }
+  # Release revisions get their tags inside the RegisterTaskDefinition payload. Limit TagResource to that call.
+  statement {
+    actions   = ["ecs:TagResource"]
+    resources = [local.task_definition_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "ecs:CreateAction"
+      values   = ["RegisterTaskDefinition"]
+    }
   }
   statement {
     actions = ["iam:PassRole"]
