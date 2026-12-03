@@ -30,4 +30,6 @@ DEV 배포 워크플로는 마이그레이션 게이트가 켜진 서비스(`mig
 5. **값이 비었거나 조상이 아니면**: 배포가 건너뛰어진다(publish는 수행). 알림은 "DB migration changed — run migration manually then re-run deploy"이며, 값이 비었을 때도 같은 알림이 나온다.
 6. **호출부 연결**: 호출부(서비스 저장소 워크플로)에 `db_applied_sha`와 `migration_path_regex`를 연결하는 작업은 RPL-251이 맡는다. 이 README는 값의 의미와 운영 절차만 정의하며, 호출부는 아직 이 입력을 넘기지 않는다.
 
+db_applied_sha가 유효한 조상이어도, db_applied_sha..배포 SHA 사이에 마이그레이션 경로(migration_path_regex) 변경이 있으면 배포를 건너뛴다. 이때는 마이그레이션을 실행한 뒤 변수를 새 SHA로 갱신하고 deploy를 다시 실행한다.
+
 순서: 마이그레이션 실행 확인 → 저장소 변수 갱신 → 배포 재실행.
