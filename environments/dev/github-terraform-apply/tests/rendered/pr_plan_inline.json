@@ -42,8 +42,11 @@
       "Condition": {
         "StringNotLike": {
           "s3:prefix": [
-            "dev/platform/*",
-            "dev/shared/*"
+            "env:/",
+            "dev/platform/terraform.tfstate",
+            "dev/shared/terraform.tfstate",
+            "dev/platform/terraform.tfstate.tflock",
+            "dev/shared/terraform.tfstate.tflock"
           ]
         }
       }
@@ -65,10 +68,13 @@
       "Action": "s3:ListBucket",
       "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
       "Condition": {
-        "StringLike": {
+        "StringEquals": {
           "s3:prefix": [
-            "dev/platform/*",
-            "dev/shared/*"
+            "env:/",
+            "dev/platform/terraform.tfstate",
+            "dev/shared/terraform.tfstate",
+            "dev/platform/terraform.tfstate.tflock",
+            "dev/shared/terraform.tfstate.tflock"
           ]
         }
       }

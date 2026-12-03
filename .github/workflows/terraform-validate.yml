@@ -77,6 +77,10 @@ jobs:
         if: matrix.root == 'github-terraform-apply'
         working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_bootstrap_policies.py' -v
+      - name: Test DEV apply log filter (error bodies shown, outputs hidden)
+        if: matrix.root == 'github-terraform-apply'
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts -p 'test_apply_log_filter.py' -v
       - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
         if: matrix.root == 'platform'
         working-directory: .

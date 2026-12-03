@@ -268,12 +268,12 @@ jobs:
             -backend-config='allowed_account_ids=["124495093425"]'
       - name: Apply the reviewed plan file (no re-plan)
         working-directory: environments/dev/${{ inputs.root }}
-        # Full apply output can contain output values (the Outputs block). Keep it in a private temp file and print only
-        # the summary and error titles. Trade-off: detailed error text is not shown in this log.
+        # The full output goes to a private temp file. .github/scripts/filter_apply_log.sh prints the summary on success
+        # and the Error blocks on failure. The Outputs block (values) is never printed.
         run: |
           log="$(mktemp)"
           status=0
           terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan" > "$log" 2>&1 || status=$?
-          grep -E '^(Apply complete!|Error:)' "$log" || true
+          bash "${GITHUB_WORKSPACE}/.github/scripts/filter_apply_log.sh" "$log" "$status"
           rm -f "$log"
           exit "$status"

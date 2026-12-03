@@ -173,11 +173,11 @@ class RoleSeparationTest(unittest.TestCase):
         self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}"', self.apply_job)
         self.assertIn("digest does not match the plan job output", self.apply_job)
 
-    def test_apply_log_prints_only_the_summary_and_error_titles(self):
-        # The full apply output includes the Outputs block (values). It goes to a private temp file and only these
-        # lines are printed. The exit status must still be returned to the job.
+    def test_apply_log_goes_through_the_filter_and_keeps_the_exit_status(self):
+        # The full output (it includes the Outputs block) goes to a private temp file. Only the filter's lines are
+        # printed (test_apply_log_filter.py). The exit status must still be returned to the job.
         self.assertIn('> "$log" 2>&1 || status=$?', self.apply_job)
-        self.assertIn("grep -E '^(Apply complete!|Error:)' \"$log\"", self.apply_job)
+        self.assertIn('bash "${GITHUB_WORKSPACE}/.github/scripts/filter_apply_log.sh" "$log" "$status"', self.apply_job)
         self.assertIn('exit "$status"', self.apply_job)
         self.assertIn('terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"', self.apply_job)
 

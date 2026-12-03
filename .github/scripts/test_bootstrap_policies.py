@@ -83,14 +83,33 @@ class PrPlanRoleTest(unittest.TestCase):
             reads.extend(resources)
         self.assertEqual(sorted(reads), sorted(STATE_FILES + LOCK_FILES))
 
-    def test_listing_is_limited_to_the_two_root_prefixes(self):
-        # Every listing other than dev/shared/* or dev/platform/* is denied. An absent s3:prefix (unprefixed listing)
-        # also matches StringNotLike, so plans/ keys cannot be enumerated.
+    # Exact s3:prefix values: "env:/" is the S3 backend's workspace-discovery listing (observed with -lock=false,
+    # no other listing). The four keys are the two state files and their lock objects.
+    LIST_PREFIXES = sorted([
+        "env:/",
+        "dev/shared/terraform.tfstate", "dev/shared/terraform.tfstate.tflock",
+        "dev/platform/terraform.tfstate", "dev/platform/terraform.tfstate.tflock",
+    ])
+
+    def test_listing_is_allowed_only_for_the_exact_prefixes(self):
+        allow = [st for st in self.doc["Statement"] if st.get("Sid") == "StateListReadOnly"]
+        self.assertEqual(len(allow), 1)
+        self.assertEqual(allow[0]["Effect"], "Allow")
+        self.assertEqual(allow[0]["Action"], "s3:ListBucket")
+        self.assertEqual(sorted(allow[0]["Condition"]["StringEquals"]["s3:prefix"]), self.LIST_PREFIXES)
+
+    def test_listing_is_denied_for_every_other_prefix_including_unprefixed(self):
+        # StringNotLike also matches an absent s3:prefix (unprefixed listing), so plans/ keys cannot be enumerated.
         deny = [st for st in self.doc["Statement"] if st.get("Sid") == "DenyListOutsideRootPrefixes"]
-        self.assertEqual(len(deny), 1, "PR role needs one listing deny outside the two root prefixes")
+        self.assertEqual(len(deny), 1, "PR role needs one listing deny outside the exact prefixes")
         self.assertEqual(deny[0]["Effect"], "Deny")
         self.assertEqual(sorted(deny[0]["Action"]), ["s3:ListBucket", "s3:ListBucketVersions"])
-        self.assertEqual(sorted(deny[0]["Condition"]["StringNotLike"]["s3:prefix"]), ["dev/platform/*", "dev/shared/*"])
+        self.assertEqual(sorted(deny[0]["Condition"]["StringNotLike"]["s3:prefix"]), self.LIST_PREFIXES)
+
+    def test_no_wildcard_in_any_pr_listing_condition(self):
+        for st in self.doc["Statement"]:
+            if "s3:prefix" in json.dumps(st.get("Condition", {})):
+                self.assertNotIn("*", json.dumps(st["Condition"]), st.get("Sid"))
 
     def test_plans_objects_are_outside_every_allow_and_denied_by_scope(self):
         self.assertFalse(any(

@@ -11,7 +11,7 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 | Role (repo variable) | Used by | Trust `sub` (environment) | Permissions |
 | --- | --- | --- | --- |
 | apply (`DEV_TERRAFORM_APPLY_ROLE_ARN`) | `apply` job, after approval | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess (accepted risk, above) |
-| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`-lock=false`, no storage) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state read only for the `dev/shared` and `dev/platform` state files and their `.tflock` objects; listing only under those two prefixes; no `plans/` object read or listing; S3 objects outside them denied; secret values denied |
+| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`-lock=false`, no storage) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state read only for the `dev/shared` and `dev/platform` state files and their `.tflock` objects; listing only for the exact `s3:prefix` values `env:/` and the four state and lock keys; no `plans/` object read or listing; S3 objects outside them denied; secret values denied |
 | push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` only | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess kept (fallback option, see Known limits); state files read only; write and delete only on the lock objects `dev/<root>/terraform.tfstate.tflock`; write to `plans/*`; S3 reads and writes outside state and `plans/*` denied in every bucket; secret values denied |
 
 - `aud` = `sts.amazonaws.com` for all three. Trust has no `ref` condition. The IAM condition key for the GitHub OIDC `ref` claim was not verified, so it is not used. Each role is bound to one environment instead, and the environment's branch policy is what limits it.
@@ -29,7 +29,7 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 
 - All DEV roots use S3 native locking (`use_lockfile = true`). The lock object is `<state key>.tflock`. No DynamoDB table is used.
 - Push plan role: state files are read-only (`dev/shared/terraform.tfstate`, `dev/platform/terraform.tfstate`). It writes and deletes only the two `.tflock` objects, and writes only `plans/*`. A `DenyStateFileWrites` statement enforces the state-file rule.
-- PR plan role: reads only the `dev/shared` and `dev/platform` state files and their `.tflock` objects. It lists only under `dev/shared/*` and `dev/platform/*`. A `ListBucket`/`ListBucketVersions` deny applies to any other `s3:prefix`, including unprefixed listing, so `plans/` keys cannot be enumerated. It cannot read `plans/` objects.
+- PR plan role: reads only the `dev/shared` and `dev/platform` state files and their `.tflock` objects. It may list only the exact `s3:prefix` values `env:/` (the S3 backend's workspace discovery, observed as the only listing call during a `-lock=false` plan) and the two state keys and two lock keys. Any other prefix, including unprefixed listing, is denied for `ListBucket` and `ListBucketVersions`, so `plans/` keys cannot be enumerated. It cannot read `plans/` objects.
 - `workflow_dispatch` takes the PR path (read-only). It never gets the push role.
 
 ## Rendered policy contract (checked by CI)
@@ -44,7 +44,8 @@ The plan job stores the reviewed plan in the state bucket, not in a GitHub artif
 - Key: `plans/<root>/<run_id>-<run_attempt>.tfplan`. Each attempt writes a new key.
 - The plan job's job output carries the SHA-256 of the file. The apply job downloads the object with the apply role, checks the SHA-256 against that output, and applies only that file.
 - The GitHub job summary and logs show addresses, actions, and changed attribute **names** only. No values.
-- The apply job prints only the `Apply complete!` summary and `Error:` title lines. The Outputs block (values) is not printed. Trade-off: the body of an error is not in the log, because it can contain values. Check the error through an authorized route, not by widening the log.
+- Apply log (`.github/scripts/filter_apply_log.sh`): on success the job prints only the `Apply complete!` summary. The Outputs block is never printed. On failure it prints each `Error:` block with its body, so a cause such as a state lock conflict is visible in the job log. The filter is tested by `test_apply_log_filter.py`.
+- Known risk: an `Error:` body can contain a value (for example, a `Lock Info` `Info` field or a provider message that echoes an attribute). The failure path accepts that risk so that the cause can be diagnosed from the job log. Do not paste a failure log into a ticket or chat without reading it first. If an error body must not reach the log, the Owner must decide to narrow the filter again.
 - The object is encrypted by the bucket's encryption setting. Access is limited by IAM to the push plan role (write), and to the apply role (read).
 
 External requirements (outside this repository; the bucket is not managed here):

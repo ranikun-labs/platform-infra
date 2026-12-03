@@ -138,6 +138,9 @@ locals {
   }
   state_lock_arns = [for k in values(local.state_keys) : "${local.state_arn}/${k}.tflock"]
   state_file_arns = [for k in values(local.state_keys) : "${local.state_arn}/${k}"]
+  # Exact s3:prefix values the PR plan role may list. The S3 backend lists env:/ for workspace discovery even with
+  # -lock=false (probed against the backend, see README). No other listing is needed.
+  pr_plan_list_prefixes = concat(["env:/"], values(local.state_keys), [for k in values(local.state_keys) : "${k}.tflock"])
 }
 
 data "aws_iam_policy_document" "pr_plan_s3_deny" {
@@ -157,8 +160,8 @@ data "aws_iam_policy_document" "pr_plan_s3_deny" {
     not_actions = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources   = [local.state_arn]
   }
-  # Listing is allowed only under the two root state prefixes. StringNotLike also matches an absent s3:prefix
-  # (unprefixed listing), so plans/ keys cannot be enumerated. Versions are listed through ListBucketVersions.
+  # Listing is allowed only for the exact prefixes in local.pr_plan_list_prefixes. StringNotLike also matches an absent
+  # s3:prefix (unprefixed listing), so plans/ keys cannot be enumerated. ListBucketVersions is denied too.
   statement {
     sid       = "DenyListOutsideRootPrefixes"
     effect    = "Deny"
@@ -167,7 +170,7 @@ data "aws_iam_policy_document" "pr_plan_s3_deny" {
     condition {
       test     = "StringNotLike"
       variable = "s3:prefix"
-      values   = [for k in values(local.state_keys) : "${dirname(k)}/*"]
+      values   = local.pr_plan_list_prefixes
     }
   }
 }
@@ -207,9 +210,9 @@ data "aws_iam_policy_document" "pr_plan_inline" {
     actions   = ["s3:ListBucket"]
     resources = [local.state_arn]
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "s3:prefix"
-      values   = [for k in values(local.state_keys) : "${dirname(k)}/*"]
+      values   = local.pr_plan_list_prefixes
     }
   }
 }
