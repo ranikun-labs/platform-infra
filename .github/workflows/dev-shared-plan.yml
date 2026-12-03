@@ -1,15 +1,23 @@
-name: DEV shared Terraform plan
+name: DEV shared Terraform plan and gated apply
 
 on:
   push:
     branches: [main]
     paths:
       - '.github/workflows/dev-shared-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
+      - 'environments/dev/shared/**'
+  pull_request:
+    paths:
+      - '.github/workflows/dev-shared-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
       - 'environments/dev/shared/**'
   workflow_dispatch:
     inputs:
       nat_free:
-        description: Plan the DEV shared root without a NAT gateway
+        description: Plan the DEV shared root without a NAT gateway (matches live DEV)
         required: true
         type: boolean
         default: true
@@ -22,108 +30,38 @@ on:
 permissions: {}
 
 jobs:
-  plan:
-    if: github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'
+  diagnostics:
+    if: ${{ github.repository == 'ranikun-labs/platform-infra' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     environment: dev-plan
     permissions:
       contents: read
       id-token: write
-    concurrency:
-      group: dev-shared-terraform-plan
-      cancel-in-progress: false
     defaults:
       run:
         shell: bash
-        working-directory: environments/dev/shared
-    env:
-      AWS_REGION: ap-northeast-2
-      AWS_DEFAULT_REGION: ap-northeast-2
-      TF_IN_AUTOMATION: 'true'
-      TF_INPUT: 'false'
-      TF_VAR_aws_account_id: '124495093425'
-      TF_VAR_aws_region: ap-northeast-2
+        working-directory: .
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Test OIDC diagnostic output filtering
-        working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_oidc_claim_diagnostics.py' -v
       - name: Print filtered GitHub OIDC metadata
-        working-directory: .
         run: python3 .github/scripts/oidc_claim_diagnostics.py
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only) }}
-        with:
-          role-to-assume: arn:aws:iam::124495093425:role/ranikun-dev-shared-plan
-          aws-region: ap-northeast-2
-          audience: sts.amazonaws.com
-          allowed-account-ids: '124495093425'
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
-        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only) }}
-        with:
-          terraform_version: 1.10.5
-          terraform_wrapper: false
-      - name: Verify AWS identity
-        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only) }}
-        run: |
-          set -euo pipefail
-          identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
-          read -r account arn <<< "$identity"
-          [[ "$account" == 124495093425 && "$arn" == arn:aws:sts::124495093425:assumed-role/ranikun-dev-shared-plan/* ]]
-      - name: Initialize and plan shared root
-        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only) }}
-        env:
-          DEV_SHARED_TFVARS_JSON: ${{ secrets.DEV_SHARED_TFVARS_JSON }}
-          NAT_FREE: ${{ github.event_name == 'workflow_dispatch' && inputs.nat_free }}
-        run: |
-          set -euo pipefail
-          [[ -n "$DEV_SHARED_TFVARS_JSON" ]] || { echo 'Missing reviewed DEV_SHARED_TFVARS_JSON environment secret' >&2; exit 1; }
-          tfvars=$(mktemp "${RUNNER_TEMP}/dev-shared.XXXXXXXX.tfvars.json")
-          plan=$(mktemp "${RUNNER_TEMP}/dev-shared.XXXXXXXX.tfplan")
-          planlog=$(mktemp "${RUNNER_TEMP}/dev-shared.XXXXXXXX.log")
-          trap 'rm -f -- "$tfvars" "$plan" "$planlog"' EXIT
-          chmod 600 "$tfvars"
-          printf '%s' "$DEV_SHARED_TFVARS_JSON" > "$tfvars"
-          terraform init -input=false -lockfile=readonly \
-            -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
-            -backend-config='region=ap-northeast-2' \
-            -backend-config='allowed_account_ids=["124495093425"]'
-          plan_options=()
-          if [[ "$NAT_FREE" == true ]]; then
-            plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=300')
-          fi
-          if ! terraform plan -input=false -lock-timeout=5m -var-file="$tfvars" "${plan_options[@]}" \
-            -var="aws_account_id=124495093425" -var="aws_region=ap-northeast-2" \
-            -out="$plan" -no-color >"$planlog" 2>&1; then
-            echo 'Terraform plan failed. Inspect diagnostics through an approved private operator path.' >&2
-            exit 1
-          fi
-          terraform show -json "$plan" | jq -er '
-            .planned_values.root_module.resources[] |
-            select(.address == "aws_rds_cluster.database") |
-            .values.serverlessv2_scaling_configuration[0] |
-            "Aurora DEV: minimum ACUs=\(.min_capacity), auto-pause seconds=\(.seconds_until_auto_pause // "disabled")"
-          '
-          if [[ "$NAT_FREE" == true ]]; then
-            terraform show -json "$plan" | jq -e '
-              ([.planned_values.root_module.resources[] |
-                select(.address == "aws_rds_cluster.database") |
-                .values.serverlessv2_scaling_configuration[0] |
-                select(.min_capacity == 0 and .seconds_until_auto_pause == 300)] | length == 1)
-              and
-              ([.planned_values.root_module.resources[] |
-                select(.type == "aws_nat_gateway" or .type == "aws_eip" or .address == "aws_route.private_egress[0]")] | length == 0)
-            ' >/dev/null
-            echo 'NAT-free plan verified: no NAT gateway, NAT EIP, or private egress route; Aurora 0 ACU / 300 seconds.'
-          fi
-          terraform show -json "$plan" | jq -r '
-            [.resource_changes[]? | {
-              address: (.address | if contains("[\"") then split("[\"")[0] + "[key omitted]" else . end),
-              type: .type,
-              action: (.change.actions | join(" -> "))
-            }] |
-            (.[] | "\(.address) | \(.type) | \(.action)"),
-            ("Resource actions: " + (group_by(.action) | map("\(.[0].action)=\(length)") | join(", ")))
-          '
+
+  terraform:
+    needs: diagnostics
+    if: ${{ always() && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped') && (github.event_name != 'workflow_dispatch' || !inputs.diagnostics_only) && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main')) }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/dev-terraform.yml
+    with:
+      root: shared
+      plan_role_arn: arn:aws:iam::124495093425:role/ranikun-dev-shared-plan
+      plan_environment: dev-plan
+      tfvars_secret_name: DEV_SHARED_TFVARS_JSON
+      # Live DEV is NAT-free. Push and pull request plans always use the live shape; dispatch keeps its input.
+      nat_free: ${{ github.event_name != 'workflow_dispatch' || inputs.nat_free }}
+      allow_destroy: false

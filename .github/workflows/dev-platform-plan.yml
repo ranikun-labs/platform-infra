@@ -1,0 +1,40 @@
+name: DEV platform Terraform plan and gated apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dev-platform-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
+      - 'environments/dev/platform/**'
+      - 'modules/ecs-service/**'
+      - 'modules/idle-scale-to-zero/**'
+      - 'modules/gateway-quick-tunnel-rules/**'
+  pull_request:
+    paths:
+      - '.github/workflows/dev-platform-plan.yml'
+      - '.github/workflows/dev-terraform.yml'
+      - '.github/scripts/plan_destroy_gate.sh'
+      - 'environments/dev/platform/**'
+      - 'modules/ecs-service/**'
+      - 'modules/idle-scale-to-zero/**'
+      - 'modules/gateway-quick-tunnel-rules/**'
+
+permissions: {}
+
+jobs:
+  terraform:
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main') }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/dev-terraform.yml
+    with:
+      root: platform
+      # Owner prerequisite: a read-only platform plan role. Repository variable, not a hardcoded ARN; unset fails closed.
+      plan_role_arn: ${{ vars.DEV_PLATFORM_PLAN_ROLE_ARN }}
+      plan_environment: dev-plan
+      tfvars_secret_name: DEV_PLATFORM_TFVARS_JSON
+      nat_free: false
+      allow_destroy: false

@@ -1,0 +1,32 @@
+{
+  "resource_changes": [
+    {
+      "address": "aws_rds_cluster_instance.db",
+      "type": "aws_rds_cluster_instance",
+      "change": {
+        "actions": [
+          "delete",
+          "create"
+        ]
+      }
+    }
+  ],
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_rds_cluster.database",
+          "type": "aws_rds_cluster",
+          "values": {
+            "serverlessv2_scaling_configuration": [
+              {
+                "min_capacity": 0,
+                "seconds_until_auto_pause": 300
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

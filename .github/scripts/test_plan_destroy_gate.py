@@ -1,0 +1,78 @@
+"""Behavior tests for .github/scripts/plan_destroy_gate.sh using sample plan JSON fixtures.
+
+Run: python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v
+Needs bash and jq only. No AWS, Terraform, or network access. Fixtures contain no real values.
+"""
+
+import os
+import subprocess
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+GATE = HERE / "plan_destroy_gate.sh"
+FIXTURES = HERE / "fixtures"
+
+
+def run_gate(fixture, policy="block", nat_free="false"):
+    env = {"PATH": os.environ["PATH"], "DESTROY_POLICY": policy, "NAT_FREE": nat_free}
+    return subprocess.run(
+        ["bash", str(GATE), str(FIXTURES / fixture)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class DestroyGateTest(unittest.TestCase):
+    def test_no_op_plan_passes_and_reports_no_actions(self):
+        result = run_gate("plan_noop.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Resource actions: none", result.stdout)
+        self.assertIn("Destructive changes (delete or replace): 0", result.stdout)
+
+    def test_in_place_update_is_not_destructive(self):
+        result = run_gate("plan_update.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("update=1", result.stdout)
+        self.assertIn("Destructive changes (delete or replace): 0", result.stdout)
+
+    def test_plain_delete_is_blocked(self):
+        result = run_gate("plan_delete.json", policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+        self.assertIn("Blocked", result.stderr)
+
+    def test_replace_counts_as_destructive(self):
+        result = run_gate("plan_replace.json", policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("delete -> create=1", result.stdout)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+
+    def test_report_policy_never_blocks_destructive_plans(self):
+        result = run_gate("plan_replace.json", policy="report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+
+    def test_nat_free_shape_passes_when_no_nat_is_planned(self):
+        result = run_gate("plan_nat_free.json", nat_free="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NAT-free DEV shape verified", result.stdout)
+
+    def test_nat_free_shape_fails_when_nat_gateway_is_planned(self):
+        result = run_gate("plan_nat_present.json", nat_free="true")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("NAT-free DEV shape check failed", result.stderr)
+
+    def test_nat_gateway_without_nat_free_flag_is_not_checked(self):
+        result = run_gate("plan_nat_present.json", nat_free="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_invalid_policy_is_rejected(self):
+        result = run_gate("plan_noop.json", policy="allow")
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
