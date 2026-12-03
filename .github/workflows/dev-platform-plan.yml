@@ -40,4 +40,6 @@ jobs:
       plan_environment: dev-plan
       tfvars_secret_name: DEV_PLATFORM_TFVARS_JSON
       nat_free: false
+      # Committed safety input (idle scale-to-zero on). Passed last, so the secret tfvars cannot override it.
+      pinned_vars: true
       allow_destroy: false

@@ -50,7 +50,10 @@ terraform -chdir="$root_dir" init -input=false -reconfigure -lockfile=readonly \
 if [[ $operation == plan ]]; then
   [[ ! -e $plan_file && ! -L $plan_file && ! -e ${plan_file}.dev-context && ! -L ${plan_file}.dev-context ]] || { echo 'Plan file already exists' >&2; exit 1; }
   plan_path="$plan_file"
-  terraform -chdir="$root_dir" plan -input=false -var="aws_account_id=$DEV_AWS_ACCOUNT_ID" -out="$plan_path"
+  # A committed dev-pinned.tfvars (safety inputs, config values only) is passed LAST so it overrides any operator tfvars.
+  pinned=()
+  if [[ -f $root_dir/dev-pinned.tfvars && ! -L $root_dir/dev-pinned.tfvars ]]; then pinned=(-var-file="$root_dir/dev-pinned.tfvars"); fi
+  terraform -chdir="$root_dir" plan -input=false -var="aws_account_id=$DEV_AWS_ACCOUNT_ID" ${pinned[@]+"${pinned[@]}"} -out="$plan_path"
   # plan_path is absolute (resolved above), so it cannot be parsed as an option and `--` is not needed (BSD chmod rejects it).
   chmod 600 "$plan_path"
   digest=$(sha256_of "$plan_path")

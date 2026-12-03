@@ -67,6 +67,26 @@ class DestroyGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
 
+    def test_ecs_wake_disabled_input_deletes_live_wake_and_is_blocked(self):
+        # Regression for the incident: a plan with the default ecs_wake_enabled=false deletes the 8 live wake resources.
+        result = run_gate("plan_ecs_wake_disabled.json", policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 8", result.stdout)
+        self.assertIn("aws_lambda_function.wake | delete", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stdout)
+        self.assertIn("Blocked", result.stderr)
+
+    def test_destroy_is_blocked_on_both_pr_and_push_by_default(self):
+        # The workflow maps the default allow_destroy=false to DESTROY_POLICY=block for every event.
+        workflow = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
+        self.assertIn("DESTROY_POLICY: ${{ inputs.allow_destroy && 'report' || 'block' }}", workflow)
+        self.assertNotIn("github.event_name == 'push' && !inputs.allow_destroy", workflow)
+
+    def test_pinned_vars_are_passed_last_in_the_plan_command(self):
+        workflow = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
+        self.assertIn('var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars', workflow)
+        self.assertIn('[[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file', workflow)
+
     def test_nat_free_shape_passes_when_no_nat_is_planned(self):
         result = run_gate("plan_nat_free.json", nat_free="true")
         self.assertEqual(result.returncode, 0, result.stderr)

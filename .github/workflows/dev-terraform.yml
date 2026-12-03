@@ -8,6 +8,9 @@ name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 #
 # Rule for the tfvars secret (dev-plan environment, DEV_*_TFVARS_JSON): configuration values only. Never put passwords,
 # tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name, not as tfvars values.
+#
+# Pinned inputs: with pinned_vars, the committed dev-pinned.tfvars is passed after the secret tfvars, so it wins.
+# Destroy guard: any delete or replace fails the plan unless allow_destroy is true (PR and push alike).
 
 on:
   workflow_call:
@@ -34,7 +37,12 @@ on:
         type: boolean
         default: false
       allow_destroy:
-        description: Allow an apply plan that deletes or replaces resources. Keep false; set true only for a reviewed one-off change.
+        description: Allow a plan that deletes or replaces resources (PR and push). Keep false; set true only for a reviewed one-off change, approved by the Owner.
+        required: false
+        type: boolean
+        default: false
+      pinned_vars:
+        description: Pass the committed environments/dev/<root>/dev-pinned.tfvars LAST so it overrides any secret tfvars. The file must exist.
         required: false
         type: boolean
         default: false
@@ -63,6 +71,7 @@ jobs:
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
       PLAN_ROLE_ARN: ${{ inputs.plan_role_arn }}
+      PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
       TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
     steps:
       - name: Reject unknown roots
@@ -116,7 +125,13 @@ jobs:
           # PR plans are read-only: no state lock. Push plans take the lock, since their output is applied.
           lock_option='-lock-timeout=5m'
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then lock_option='-lock=false'; fi
-          if ! terraform plan -input=false "$lock_option" -var-file="$work/terraform.tfvars.json" \
+          var_files=(-var-file="$work/terraform.tfvars.json")
+          if [[ "$PINNED_VARS" == true ]]; then
+            pinned="$GITHUB_WORKSPACE/environments/dev/$ROOT/dev-pinned.tfvars"
+            [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
+            var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
+          fi
+          if ! terraform plan -input=false "$lock_option" "${var_files[@]}" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
             exit 1
@@ -129,7 +144,7 @@ jobs:
         working-directory: environments/dev/${{ inputs.root }}
         env:
           NAT_FREE: ${{ inputs.nat_free && 'true' || 'false' }}
-          DESTROY_POLICY: ${{ (github.event_name == 'push' && !inputs.allow_destroy) && 'block' || 'report' }}
+          DESTROY_POLICY: ${{ inputs.allow_destroy && 'report' || 'block' }}
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/dev-${ROOT}"

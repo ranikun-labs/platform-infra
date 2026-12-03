@@ -6,5 +6,8 @@
 *.tfplan.dev-context
 *.tfvars
 *.tfvars.json
+# Pinned DEV inputs are committed on purpose (exact paths only).
+!environments/dev/ecs-wake/dev-pinned.tfvars
+!environments/dev/platform/dev-pinned.tfvars
 crash.log
 crash.*.log

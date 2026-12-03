@@ -1,0 +1,113 @@
+{
+  "resource_changes": [
+    {
+      "address": "aws_secretsmanager_secret.wake",
+      "type": "aws_secretsmanager_secret",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_group.wake",
+      "type": "aws_cloudwatch_log_group",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_iam_role.wake",
+      "type": "aws_iam_role",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.wake",
+      "type": "aws_iam_role_policy",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_lambda_function.wake",
+      "type": "aws_lambda_function",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_lambda_function_url.wake",
+      "type": "aws_lambda_function_url",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_lambda_permission.wake_url",
+      "type": "aws_lambda_permission",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_lambda_permission.wake_invoke",
+      "type": "aws_lambda_permission",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "name": "SECRETVAL-wake"
+        },
+        "after": null
+      }
+    }
+  ],
+  "planned_values": {
+    "root_module": {
+      "resources": []
+    }
+  }
+}
