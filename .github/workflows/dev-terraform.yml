@@ -1,16 +1,20 @@
 name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 
-# Called by the per-root caller workflows. Pull requests: plan only, read-only role, no state lock (-lock=false), summary
-# of addresses, actions and changed attribute NAMES only (no values, no plan text), and no artifact upload.
-# Push to main: plan with -out, upload the plan and its SHA-256, then the apply job runs only after an approval in the
-# dev-infra-apply environment (main only). The apply job never re-plans; it applies the reviewed plan file after a
-# digest check.
+# Called by the per-root caller workflows.
+#
+# Pull requests: plan only, with the read-only PR plan role (DEV_TERRAFORM_PR_PLAN_ROLE_ARN), -lock=false, and a summary
+# of addresses, actions and changed attribute NAMES only. Nothing is uploaded.
+#
+# Push to main: plan with the push plan role (DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN, lock writes and plans/ writes only). The
+# reviewed plan file goes to the state bucket under plans/<root>/<run>-<attempt>.tfplan, not to a public GitHub artifact.
+# Its SHA-256 goes to the job output. The apply job runs only after approval in dev-infra-apply (main only), downloads that
+# object with the apply role (DEV_TERRAFORM_APPLY_ROLE_ARN), checks the SHA-256, and applies that file. No re-plan.
 #
 # Rule for the tfvars secret (dev-plan environment, DEV_*_TFVARS_JSON): configuration values only. Never put passwords,
 # tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name, not as tfvars values.
 #
 # Pinned inputs: with pinned_vars, the committed dev-pinned.tfvars is passed after the secret tfvars, so it wins.
-# Destroy guard: any delete or replace fails the plan unless allow_destroy is true (PR and push alike).
+# Destroy guard: any delete or replace fails the plan (PR and push) unless allow_destroy is true.
 
 on:
   workflow_call:
@@ -19,12 +23,8 @@ on:
         description: DEV root directory name under environments/dev (shared or platform).
         required: true
         type: string
-      plan_role_arn:
-        description: Read-only OIDC plan role ARN in the DEV account.
-        required: true
-        type: string
       plan_environment:
-        description: GitHub environment that holds the tfvars secret for the plan job (for example dev-plan).
+        description: GitHub environment that holds the tfvars secret for the plan job (dev-plan).
         required: true
         type: string
       tfvars_secret_name:
@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       allow_destroy:
-        description: Allow a plan that deletes or replaces resources (PR and push). Keep false; set true only for a reviewed one-off change, approved by the Owner.
+        description: Allow a plan that deletes or replaces resources (PR and push). Keep false; Owner decision only.
         required: false
         type: boolean
         default: false
@@ -61,7 +61,8 @@ jobs:
       group: dev-terraform-${{ inputs.root }}
       cancel-in-progress: false
     outputs:
-      plan_sha256: ${{ steps.artifact.outputs.sha256 }}
+      plan_sha256: ${{ steps.stage.outputs.sha256 }}
+      plan_key: ${{ steps.stage.outputs.key }}
     env:
       AWS_REGION: ap-northeast-2
       AWS_DEFAULT_REGION: ap-northeast-2
@@ -70,9 +71,9 @@ jobs:
       TF_VAR_aws_account_id: '124495093425'
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
-      PLAN_ROLE_ARN: ${{ inputs.plan_role_arn }}
       PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
       TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
+      STATE_BUCKET: ranikun-dev-tfstate-124495093425
     steps:
       - name: Reject unknown roots
         run: |
@@ -81,9 +82,20 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      # Two roles, selected by event and never mixed: PR runs use only the PR plan role; main pushes use only the push role.
+      - name: Configure AWS (PR plan role, pull requests only)
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ inputs.plan_role_arn }}
+          role-to-assume: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
+          aws-region: ap-northeast-2
+          audience: sts.amazonaws.com
+          allowed-account-ids: '124495093425'
+      - name: Configure AWS (push plan role, main pushes only)
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
@@ -91,10 +103,23 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Verify AWS identity is the expected plan role
+      - name: Verify identity is the PR plan role (pull requests)
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
         run: |
           set -euo pipefail
-          expected_role=${PLAN_ROLE_ARN##*/}
+          expected_role=${EXPECTED_ROLE_ARN##*/}
+          identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
+          read -r account arn <<< "$identity"
+          [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
+      - name: Verify identity is the push plan role (main pushes)
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          expected_role=${EXPECTED_ROLE_ARN##*/}
           identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
           read -r account arn <<< "$identity"
           [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
@@ -122,15 +147,15 @@ jobs:
           if [[ "$NAT_FREE" == true ]]; then
             plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=300')
           fi
-          # PR plans are read-only: no state lock. Push plans take the lock, since their output is applied.
-          lock_option='-lock-timeout=5m'
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then lock_option='-lock=false'; fi
           var_files=(-var-file="$work/terraform.tfvars.json")
           if [[ "$PINNED_VARS" == true ]]; then
             pinned="$GITHUB_WORKSPACE/environments/dev/$ROOT/dev-pinned.tfvars"
             [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
             var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
           fi
+          # PR plans are read-only: no state lock. Push plans take the lock, since their output is applied.
+          lock_option='-lock-timeout=5m'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then lock_option='-lock=false'; fi
           if ! terraform plan -input=false "$lock_option" "${var_files[@]}" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
@@ -140,7 +165,7 @@ jobs:
           terraform show -json "$work/reviewed.tfplan" > "$work/plan.json"
           chmod 600 "$work/plan.json"
           echo 'Plan saved.'
-      - name: Destroy gate and resource-count summary
+      - name: Destroy gate and resource-change summary (addresses, actions, attribute names only)
         working-directory: environments/dev/${{ inputs.root }}
         env:
           NAT_FREE: ${{ inputs.nat_free && 'true' || 'false' }}
@@ -157,28 +182,19 @@ jobs:
       - name: Remove tfvars copy from the runner
         if: ${{ always() }}
         run: rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"
-      - name: Stage reviewed plan with SHA-256 (push to main only)
-        id: artifact
+      - name: Store reviewed plan in the state bucket and output its SHA-256 (main pushes only)
+        id: stage
         if: ${{ github.event_name == 'push' }}
         run: |
           set -euo pipefail
-          work="${RUNNER_TEMP}/dev-${ROOT}"
-          stage="${RUNNER_TEMP}/dev-${ROOT}-artifact"
-          mkdir -p "$stage"
-          chmod 700 "$stage"
-          cp -- "$work/reviewed.tfplan" "$stage/reviewed.tfplan"
-          digest=$(sha256sum -- "$stage/reviewed.tfplan")
+          plan="${RUNNER_TEMP}/dev-${ROOT}/reviewed.tfplan"
+          key="plans/${ROOT}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"
+          digest=$(sha256sum -- "$plan")
           digest=${digest%% *}
-          printf '%s  reviewed.tfplan\n' "$digest" > "$stage/reviewed.tfplan.sha256"
+          aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"
           echo "sha256=${digest}" >> "$GITHUB_OUTPUT"
-      - name: Upload reviewed plan (push to main only)
-        if: ${{ github.event_name == 'push' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dev-tfplan-${{ inputs.root }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dev-${{ inputs.root }}-artifact/
-          retention-days: 1
-          if-no-files-found: error
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+          echo "Reviewed plan stored under plans/${ROOT}/ (object key and digest are job outputs; contents are not printed)."
 
   apply:
     name: Apply reviewed DEV ${{ inputs.root }} plan
@@ -198,34 +214,22 @@ jobs:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
       ROOT: ${{ inputs.root }}
-      APPLY_ROLE_ARN: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
+      STATE_BUCKET: ranikun-dev-tfstate-124495093425
+      PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
       EXPECTED_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
     steps:
       - name: Reject unknown roots and missing inputs
+        env:
+          APPLY_ROLE_ARN: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
         run: |
           set -euo pipefail
           case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
           [[ -n "$APPLY_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_APPLY_ROLE_ARN' >&2; exit 1; }
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest from the plan job' >&2; exit 1; }
+          [[ "$PLAN_KEY" == "plans/${ROOT}/"*".tfplan" ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Download reviewed plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: dev-tfplan-${{ inputs.root }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/reviewed
-      - name: Verify plan digest against the plan job output
-        run: |
-          set -euo pipefail
-          plan="${RUNNER_TEMP}/reviewed/reviewed.tfplan"
-          [[ -f "$plan" && ! -L "$plan" ]] || { echo 'Reviewed plan file is missing' >&2; exit 1; }
-          actual=$(sha256sum -- "$plan")
-          actual=${actual%% *}
-          [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match the plan job output' >&2; exit 1; }
-          file_digest=$(cut -d' ' -f1 "${RUNNER_TEMP}/reviewed/reviewed.tfplan.sha256")
-          [[ "$file_digest" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Digest file does not match the plan job output' >&2; exit 1; }
-          echo "Reviewed plan digest verified."
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
@@ -236,13 +240,25 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Verify AWS identity is the expected apply role
+      - name: Verify identity is the apply role
+        env:
+          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
         run: |
           set -euo pipefail
-          expected_role=${APPLY_ROLE_ARN##*/}
+          expected_role=${EXPECTED_ROLE_ARN##*/}
           identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
           read -r account arn <<< "$identity"
           [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
+      - name: Download the reviewed plan object and verify its SHA-256
+        run: |
+          set -euo pipefail
+          reviewed="${RUNNER_TEMP}/reviewed"
+          mkdir -p "$reviewed"
+          aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}" "$reviewed/reviewed.tfplan"
+          actual=$(sha256sum -- "$reviewed/reviewed.tfplan")
+          actual=${actual%% *}
+          [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match the plan job output' >&2; exit 1; }
+          echo "Reviewed plan digest verified."
       - name: Initialize root (backend only, no tfvars)
         working-directory: environments/dev/${{ inputs.root }}
         run: |

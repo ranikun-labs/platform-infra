@@ -3,12 +3,33 @@ output "apply_role_arn" {
   value       = aws_iam_role.apply.arn
 }
 
-output "trust_subject" {
-  description = "Exact OIDC sub the role trusts (checked by tests/trust.tftest.hcl)."
-  value       = local.trust_subject
+output "pr_plan_role_arn" {
+  description = "Value for the GitHub repository variable DEV_TERRAFORM_PR_PLAN_ROLE_ARN."
+  value       = aws_iam_role.pr_plan.arn
+}
+
+output "push_plan_role_arn" {
+  description = "Value for the GitHub repository variable DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN."
+  value       = aws_iam_role.push_plan.arn
+}
+
+output "apply_trust_subject" {
+  value = local.apply_subject
+}
+
+output "plan_trust_subject" {
+  description = "Shared by pr_plan and push_plan (environment dev-plan)."
+  value       = local.plan_subject
+}
+
+output "pr_plan_trust_ref" {
+  value = local.pr_plan_ref
+}
+
+output "push_plan_trust_ref" {
+  value = local.push_plan_ref
 }
 
 output "trust_audience" {
-  description = "Exact OIDC aud the role trusts (checked by tests/trust.tftest.hcl)."
-  value       = local.trust_audience
+  value = local.trust_audience
 }

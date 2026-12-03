@@ -1,9 +1,8 @@
-# Trust contract for the DEV apply role. Plan-only with a mock provider: no AWS calls, no credentials.
-# The trust must match exactly: no wildcard, no other environment, no other audience.
+# Trust contract for the three DEV OIDC roles. Plan-only with a mock provider: no AWS calls, no credentials.
+# The mock returns a valid placeholder for policy document data sources (the roles need valid JSON). The assertions do
+# not read that placeholder. They read outputs built from the same locals the real trust documents use.
+# Rendered trust/policy JSON was checked separately from a backend-free plan copy (see README).
 
-# The mock returns a valid placeholder for the policy document data source (the role needs valid JSON). The assertions
-# do not read that placeholder: they read the outputs trust_subject and trust_audience, which are the same locals the real
-# document is built from.
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = {
@@ -17,31 +16,50 @@ variables {
   github_oidc_provider_arn = "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com"
 }
 
-run "trust_is_exactly_the_dev_infra_apply_environment" {
+run "subjects_use_the_issued_id_format" {
   command = plan
 
   assert {
-    condition     = output.trust_subject == "repo:ranikun-labs/platform-infra:environment:dev-infra-apply"
-    error_message = "The OIDC sub must match exactly the dev-infra-apply environment of ranikun-labs/platform-infra."
+    condition     = output.apply_trust_subject == "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply"
+    error_message = "The apply sub must be the ID-bearing dev-infra-apply environment subject, exactly."
+  }
+
+  assert {
+    condition     = output.plan_trust_subject == "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"
+    error_message = "The plan sub must be the ID-bearing dev-plan environment subject, exactly."
   }
 
   assert {
     condition     = output.trust_audience == "sts.amazonaws.com"
-    error_message = "The OIDC aud must be sts.amazonaws.com."
+    error_message = "The aud must be sts.amazonaws.com."
   }
 
   assert {
-    condition     = !strcontains(output.trust_subject, "*")
-    error_message = "The OIDC sub must not contain a wildcard."
+    condition     = !strcontains(output.apply_trust_subject, "*") && !strcontains(output.plan_trust_subject, "*")
+    error_message = "No subject may contain a wildcard."
   }
 }
 
-run "other_subjects_are_rejected_at_the_variable" {
+run "pr_and_push_plan_are_separated_by_ref" {
+  command = plan
+
+  assert {
+    condition     = output.pr_plan_trust_ref == "refs/pull/*/merge"
+    error_message = "The PR plan role trusts pull request refs only."
+  }
+
+  assert {
+    condition     = output.push_plan_trust_ref == "refs/heads/main"
+    error_message = "The push plan role trusts refs/heads/main exactly."
+  }
+}
+
+run "owner_and_repo_ids_must_be_numeric" {
   command = plan
 
   variables {
-    github_subject = "repo:ranikun-labs/platform-infra:ref:refs/heads/main"
+    github_repository_id = "platform-infra"
   }
 
-  expect_failures = [var.github_subject]
+  expect_failures = [var.github_repository_id]
 }

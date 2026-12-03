@@ -1,5 +1,6 @@
 name: DEV platform Terraform plan and gated apply
 # tfvars secret rule: DEV_PLATFORM_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
+# Roles: PRs use DEV_TERRAFORM_PR_PLAN_ROLE_ARN; main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN. Apply uses DEV_TERRAFORM_APPLY_ROLE_ARN.
 # PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
 # Push to main: plan, then apply only after approval in dev-infra-apply (main only).
 
@@ -35,8 +36,6 @@ jobs:
     uses: ./.github/workflows/dev-terraform.yml
     with:
       root: platform
-      # Owner prerequisite: a read-only platform plan role. Repository variable, not a hardcoded ARN; unset fails closed.
-      plan_role_arn: ${{ vars.DEV_PLATFORM_PLAN_ROLE_ARN }}
       plan_environment: dev-plan
       tfvars_secret_name: DEV_PLATFORM_TFVARS_JSON
       nat_free: false

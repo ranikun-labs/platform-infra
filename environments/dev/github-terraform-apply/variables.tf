@@ -23,13 +23,26 @@ variable "github_oidc_provider_arn" {
   }
 }
 
-variable "github_subject" {
-  description = "OIDC subject allowed to assume the apply role. Only the protected dev-infra-apply environment."
+# Immutable IDs for the ID-bearing OIDC subject. Observed repository metadata (owner 211108135, repository 1416285118),
+# matching the shared-plan token recorded in environments/dev/release/README.md. Input only so a fork or rename fails
+# validation instead of silently widening trust.
+variable "github_repository_owner_id" {
+  description = "Observed immutable GitHub owner ID of ranikun-labs."
   type        = string
-  default     = "repo:ranikun-labs/platform-infra:environment:dev-infra-apply"
+  default     = "211108135"
   validation {
-    condition     = var.github_subject == "repo:ranikun-labs/platform-infra:environment:dev-infra-apply"
-    error_message = "The apply role may only trust the dev-infra-apply environment of ranikun-labs/platform-infra."
+    condition     = can(regex("^[0-9]+$", var.github_repository_owner_id))
+    error_message = "Supply the observed numeric GitHub repository owner ID."
+  }
+}
+
+variable "github_repository_id" {
+  description = "Observed immutable GitHub repository ID of ranikun-labs/platform-infra."
+  type        = string
+  default     = "1416285118"
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "Supply the observed numeric GitHub repository ID."
   }
 }
 
@@ -40,4 +53,28 @@ variable "apply_role_name" {
     condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.apply_role_name))
     error_message = "apply_role_name must start with ranikun-dev-."
   }
+}
+
+variable "pr_plan_role_name" {
+  type    = string
+  default = "ranikun-dev-terraform-pr-plan"
+  validation {
+    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.pr_plan_role_name))
+    error_message = "pr_plan_role_name must start with ranikun-dev-."
+  }
+}
+
+variable "push_plan_role_name" {
+  type    = string
+  default = "ranikun-dev-terraform-push-plan"
+  validation {
+    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.push_plan_role_name))
+    error_message = "push_plan_role_name must start with ranikun-dev-."
+  }
+}
+
+variable "manage_plan_prefix_lifecycle" {
+  description = "Manage the state bucket's lifecycle configuration in this root. Off by default. Enabling it REPLACES the bucket's whole lifecycle configuration: check existing rules first (README)."
+  type        = bool
+  default     = false
 }

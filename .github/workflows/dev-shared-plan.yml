@@ -1,7 +1,7 @@
 name: DEV shared Terraform plan and gated apply
 # tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
-# Push to main: plan, then apply only after approval in dev-infra-apply (main only).
+# Roles: PRs use DEV_TERRAFORM_PR_PLAN_ROLE_ARN (read-only, -lock=false). Main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN.
+# Apply only after approval in dev-infra-apply (main only), using DEV_TERRAFORM_APPLY_ROLE_ARN.
 
 on:
   push:
@@ -62,7 +62,6 @@ jobs:
     uses: ./.github/workflows/dev-terraform.yml
     with:
       root: shared
-      plan_role_arn: arn:aws:iam::124495093425:role/ranikun-dev-shared-plan
       plan_environment: dev-plan
       tfvars_secret_name: DEV_SHARED_TFVARS_JSON
       # Live DEV is NAT-free. Push and pull request plans always use the live shape; dispatch keeps its input.

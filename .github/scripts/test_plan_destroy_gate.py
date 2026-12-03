@@ -107,26 +107,64 @@ class DestroyGateTest(unittest.TestCase):
 
 
 class RoleSeparationTest(unittest.TestCase):
-    """The plan job may only use the read-only plan role; the apply job may only use the apply role."""
+    """Each job uses only its own role variable, and each plan step is guarded by its event."""
 
-    def setUp(self):
-        text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
-        self.plan_job, self.apply_job = text.split("\n  apply:\n", 1)
-        self.plan_job = "  plan:" + self.plan_job.split("\n  plan:", 1)[1]
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
+        cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
+        cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
 
-    def test_plan_job_uses_only_the_plan_role_input(self):
-        self.assertIn("role-to-assume: ${{ inputs.plan_role_arn }}", self.plan_job)
-        self.assertIn("PLAN_ROLE_ARN: ${{ inputs.plan_role_arn }}", self.plan_job)
+    @staticmethod
+    def steps(job_text):
+        # Each step starts with "      - "; return the step blocks as strings.
+        return ["      - " + block for block in job_text.split("\n      - ")[1:]]
+
+    def role_steps(self):
+        found = {}
+        for block in self.steps(self.plan_job):
+            for role in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"):
+                if f"role-to-assume: ${{{{ vars.{role} }}}}" in block:
+                    found[role] = block
+        return found
+
+    def test_pr_plan_step_uses_only_the_pr_plan_role_and_runs_on_pull_requests(self):
+        block = self.role_steps()["DEV_TERRAFORM_PR_PLAN_ROLE_ARN"]
+        self.assertIn("if: ${{ github.event_name == 'pull_request' }}", block)
+        self.assertNotIn("DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", block)
+
+    def test_push_plan_step_uses_only_the_push_plan_role_and_skips_pull_requests(self):
+        block = self.role_steps()["DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"]
+        self.assertIn("if: ${{ github.event_name != 'pull_request' }}", block)
+        self.assertNotIn("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", block)
+
+    def test_plan_job_never_uses_the_apply_role(self):
         self.assertNotIn("DEV_TERRAFORM_APPLY_ROLE_ARN", self.plan_job)
 
     def test_apply_job_uses_only_the_apply_role_variable(self):
         self.assertIn("role-to-assume: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}", self.apply_job)
-        self.assertNotIn("inputs.plan_role_arn", self.apply_job)
-        self.assertNotIn("PLAN_ROLE_ARN", self.apply_job)
+        self.assertNotIn("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", self.apply_job)
+        self.assertNotIn("DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", self.apply_job)
 
     def test_apply_runs_only_on_main_push_in_the_dev_infra_apply_environment(self):
         self.assertIn("environment: dev-infra-apply", self.apply_job)
         self.assertIn("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", self.apply_job)
+
+    def test_no_public_artifact_is_uploaded_or_downloaded(self):
+        self.assertNotIn("upload-artifact", self.text)
+        self.assertNotIn("download-artifact", self.text)
+
+    def test_plan_object_is_stored_under_plans_prefix_and_verified_before_apply(self):
+        self.assertIn('key="plans/${ROOT}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"', self.plan_job)
+        self.assertIn('aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"', self.plan_job)
+        self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}"', self.apply_job)
+        self.assertIn("digest does not match the plan job output", self.apply_job)
+        self.assertIn('terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"', self.apply_job)
+
+    def test_callers_do_not_pass_a_plan_role_input(self):
+        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
+            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
+            self.assertNotIn("plan_role_arn", text, caller)
 
 
 if __name__ == "__main__":
