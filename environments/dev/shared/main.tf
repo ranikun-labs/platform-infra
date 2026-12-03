@@ -172,6 +172,27 @@ resource "aws_vpc_security_group_ingress_rule" "database" {
   to_port                      = 5432
   description                  = "PostgreSQL from approved workload ${each.key}"
 }
+
+locals {
+  # RPL-174 일회성 채택: 수동으로 만들어진 DEV DB 인그레스 규칙의 sgr ID.
+  # 채택 apply 이후 제거해도 된다(그 뒤에는 import 블록이 필요 없다).
+  database_adopt_rule_ids = {
+    "platform-core" = "sgr-0f934337f3ea158e6"
+    "carelog-api"   = "sgr-01c002ab06b36f86a"
+  }
+}
+
+# 키가 database_ingress_security_group_ids(Owner 관리 tfvars)에 있을 때만 import한다.
+# 기본값 {}나 현재 secret에서도 계획이 깨지지 않으며, 코드 머지와 secret 갱신의 순서가 무관하다.
+import {
+  for_each = {
+    for key, rule_id in local.database_adopt_rule_ids : key => rule_id
+    if contains(keys(var.database_ingress_security_group_ids), key)
+  }
+  to = aws_vpc_security_group_ingress_rule.database[each.key]
+  id = each.value
+}
+
 resource "aws_vpc_security_group_ingress_rule" "valkey" {
   for_each                     = var.valkey_ingress_security_group_ids
   security_group_id            = aws_security_group.valkey.id
