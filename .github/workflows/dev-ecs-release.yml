@@ -18,6 +18,26 @@ on:
       test_sha:
         required: true
         type: string
+      deploy_ref:
+        description: Branch whose current tip must equal test_sha before any ECS write. Empty disables the stale-commit check.
+        default: ''
+        type: string
+      require_current_dev_tip:
+        description: Compatibility with the PR #14 contract. true runs the stale-commit check against dev when deploy_ref is empty; an explicit deploy_ref takes precedence. Leave false for manual reruns and rollbacks.
+        default: false
+        type: boolean
+      db_applied_sha:
+        description: Commit up to which DB migrations are confirmed applied (caller passes the repository variable DB_APPLIED_SHA_<SERVICE>, updated by an operator after running migrations). Used only when migration_path_regex is set. Empty, all-zero or unreachable skips the deploy.
+        default: ''
+        type: string
+      migration_path_regex:
+        description: Extended regex of DB migration paths. Empty disables the gate. A migration change between db_applied_sha and test_sha, or an unknown db_applied_sha, skips the deploy (publish still runs).
+        default: ''
+        type: string
+    outputs:
+      deploy_mode:
+        description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
+        value: ${{ jobs.deploy.outputs.deploy_mode }}
 
 permissions:
   contents: read
@@ -81,16 +101,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     concurrency:
-      group: dev-ecs-${{ inputs.service }}
+      group: dev-${{ inputs.service }}-deploy
       cancel-in-progress: false
     environment: dev-${{ inputs.service }}-deploy
+    outputs:
+      deploy_mode: ${{ steps.deploy.outputs.deploy_mode }}
     steps:
       - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
         with:
           role-to-assume: ${{ vars.DEV_DEPLOYER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           allowed-account-ids: ${{ vars.DEV_AWS_ACCOUNT_ID }}
+      # Only needed for the DB migration gate (diffs db_applied_sha..test_sha). Skipped when the gate is off.
+      - name: Check out tested commit for migration gate
+        if: ${{ inputs.migration_path_regex != '' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.test_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Register and deploy image
+        id: deploy
         env:
           ACCOUNT: ${{ vars.DEV_AWS_ACCOUNT_ID }}
           REGION: ${{ vars.AWS_REGION }}
@@ -101,33 +132,103 @@ jobs:
           CONTAINER: ${{ vars.DEV_ECS_CONTAINER }}
           FAMILY: ${{ vars.DEV_ECS_TASK_FAMILY }}
           IMAGE: ${{ needs.publish.outputs.image }}
+          TEST_SHA: ${{ inputs.test_sha }}
+          DEPLOY_REF: ${{ inputs.deploy_ref }}
+          REQUIRE_CURRENT_DEV_TIP: ${{ inputs.require_current_dev_tip }}
+          DB_APPLIED_SHA: ${{ inputs.db_applied_sha }}
+          MIGRATION_PATH_REGEX: ${{ inputs.migration_path_regex }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
+          emit_mode() { echo "deploy_mode=$1" >> "$GITHUB_OUTPUT"; }
           [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
           [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
+          [[ "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: test_sha must be a full commit SHA" >&2; exit 1; }
+          [[ -z "$DEPLOY_REF" || ( "$DEPLOY_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$DEPLOY_REF" != *..* ) ]] || { echo "Deploy blocked: deploy_ref has an invalid format" >&2; exit 1; }
+          if [[ -z "$DEPLOY_REF" && "$REQUIRE_CURRENT_DEV_TIP" == true ]]; then
+            DEPLOY_REF=dev
+          fi
+          # Stale-commit gate: a newer push to the deploy branch deploys on its own run, so this run must not write.
+          # Checked before any AWS call and again right before each update-service, since a push can land while the
+          # candidate is being registered. Registered revisions may remain; the service is never pointed at a stale SHA.
+          # A failed GitHub read fails closed.
+          supersede_if_stale() {
+            local tip
+            tip=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${DEPLOY_REF}" --jq '.object.sha') || { echo "Deploy blocked: unable to read the current tip of $DEPLOY_REF" >&2; exit 1; }
+            [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: invalid tip response for $DEPLOY_REF" >&2; exit 1; }
+            if [[ "$tip" != "$TEST_SHA" ]]; then
+              echo "::notice title=Deploy skipped::superseded by newer commit ($DEPLOY_REF is at $tip; this run tested $TEST_SHA)"
+              emit_mode skipped
+              exit 0
+            fi
+          }
+          if [[ -n "$DEPLOY_REF" ]]; then
+            supersede_if_stale
+          else
+            echo "::notice::Stale-commit check is off: caller did not set deploy_ref"
+          fi
+          # DB migration gate: rolling back an image cannot reverse DDL. The diff base is the operator-confirmed applied SHA,
+          # not the previous push: otherwise a code-only push after a skipped migration push would deploy unapplied
+          # migrations. Every skip keeps the base unchanged, so later pushes keep skipping until an operator confirms.
+          if [[ -n "$MIGRATION_PATH_REGEX" ]]; then
+            zero_sha=0000000000000000000000000000000000000000
+            applied_known=false
+            # Must exist AND be an ancestor of test_sha. Mere existence is not enough: after a history rewrite or from
+            # another branch, the object can exist while the diff base is not on this commit's history.
+            if [[ "$DB_APPLIED_SHA" =~ ^[0-9a-f]{40}$ && "$DB_APPLIED_SHA" != "$zero_sha" ]] && git cat-file -e "${DB_APPLIED_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$DB_APPLIED_SHA" "$TEST_SHA" 2>/dev/null; then
+              applied_known=true
+            fi
+            if [[ "$applied_known" != true ]]; then
+              echo "DB migration gate: db_applied_sha is empty, all-zero, unreachable or not an ancestor of test_sha; cannot prove that no migration is unapplied."
+              echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
+              emit_mode skipped
+              exit 0
+            fi
+            changed=$(git diff --name-only --no-renames "$DB_APPLIED_SHA" "$TEST_SHA")
+            rc=0
+            grep -E -- "$MIGRATION_PATH_REGEX" >/dev/null <<<"$changed" || rc=$?
+            (( rc <= 1 )) || { echo "Deploy blocked: migration_path_regex is not a valid extended regular expression" >&2; exit 1; }
+            if (( rc == 0 )); then
+              echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
+              emit_mode skipped
+              exit 0
+            fi
+          fi
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
           initial=$(describe_service)
-          if [[ "$(jq -r '.services[0].desiredCount' <<<"$initial")" == 0 ]]; then
-            echo "Deploy blocked: service $SERVICE is scaled to 0 (DEV idle). Zero-desired deploy is not supported by this workflow; switch the task definition manually or wake the service first." >&2
-            exit 1
-          fi
-          jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
-            (.failures | length == 0) and (.services | length == 1) and
-            (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
-             (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
-             (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
-             (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
-          ' <<<"$initial" >/dev/null || { echo "Deploy blocked: service must be ACTIVE with desiredCount > 0, one COMPLETED PRIMARY deployment, running equal to desired, no pending tasks, in the expected ARN" >&2; exit 1; }
-          previous=$(jq -r '.services[0].taskDefinition' <<<"$initial")
           desired=$(jq -r '.services[0].desiredCount' <<<"$initial")
+          if [[ "$desired" == 0 ]]; then
+            # Dormant (DEV idle): register the candidate and point the service at it WITHOUT setting desiredCount.
+            # No task starts, so the release is not verified at runtime; the next wake starts this revision.
+            mode=dormant
+            jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
+              (.failures | length == 0) and (.services | length == 1) and
+              (.services[0] | .status == "ACTIVE" and .desiredCount == 0 and .runningCount == 0 and .pendingCount == 0 and
+               (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
+               (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
+               (.deployments[0].rolloutState == "COMPLETED"))
+            ' <<<"$initial" >/dev/null || { echo "Deploy blocked: idle service must be ACTIVE with desiredCount 0, no running or pending tasks, one COMPLETED PRIMARY deployment, in the expected ARN" >&2; exit 1; }
+          else
+            mode=live
+            jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
+              (.failures | length == 0) and (.services | length == 1) and
+              (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
+               (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
+               (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
+               (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
+            ' <<<"$initial" >/dev/null || { echo "Deploy blocked: service must be ACTIVE with desiredCount > 0, one COMPLETED PRIMARY deployment, running equal to desired, no pending tasks, in the expected ARN" >&2; exit 1; }
+          fi
+          previous=$(jq -r '.services[0].taskDefinition' <<<"$initial")
           task=$(aws ecs describe-task-definition --task-definition "$previous" --output json)
-          jq -e --arg family "$FAMILY" --arg container "$CONTAINER" --arg repository "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}" '
-            .taskDefinition.family == $family and
-            ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
-            ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
-          ' <<<"$task" >/dev/null || { echo "Deploy blocked: previous task definition must belong to family $FAMILY and reference the DEV repository through container $CONTAINER" >&2; exit 1; }
+          # Same guards for every definition that can reach ECS: previous (rollback target), base, candidate.
+          # Gateway: a Quick Tunnel anywhere blocks the release. Other workloads: Flyway must be disabled explicitly.
+          # Structural checks, not substring checks: the app env SPRING_APPLICATION_JSON legitimately contains "-url".
+          # $app is the Gateway application container (--arg app). Every other container is a sidecar: deny rules apply to
+          # all, and the allow-list applies to every sidecar. Tokens: exact TUNNEL_TOKEN in secrets; TUNNEL_URL and
+          # TUNNEL_HELLO_WORLD in environment or secrets. Same rules as modules/gateway-quick-tunnel-rules.
+          # Tests extract this exact filter from this file (scripts/tests).
           # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
           # release (no new revision copies it) and any restore to it. Structural checks, not substring checks: the app
           # env SPRING_APPLICATION_JSON legitimately contains "-url" (CORS handler key). Accepts a describe-task-definition
@@ -161,35 +262,64 @@ jobs:
             ) as $allowed |
             ($deny | not) and $allowed
           ] | all'
-          if [[ "$WORKLOAD" == gateway ]]; then
-            if ! jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" <<<"$task" >/dev/null; then
-              echo "Gateway release blocked: previous revision $previous carries a Quick Tunnel. Establish a quick-free COMPLETED baseline revision first (see docs/dev-ecs-runbook.md)." >&2
-              exit 1
+          guard_td() {
+            local doc="$1" label="$2"
+            jq -e --arg family "$FAMILY" --arg container "$CONTAINER" --arg repository "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}" '
+              (.taskDefinition // .) as $td |
+              $td.family == $family and
+              ([$td.containerDefinitions[] | select(.name == $container)] | length == 1) and
+              ([$td.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
+            ' <<<"$doc" >/dev/null || { echo "Deploy blocked: $label must belong to family $FAMILY and reference the DEV repository through container $CONTAINER" >&2; exit 1; }
+            if [[ "$WORKLOAD" == gateway ]]; then
+              jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" <<<"$doc" >/dev/null || { echo "Gateway release blocked: $label carries a Quick Tunnel. Establish a quick-free COMPLETED baseline revision first (see docs/dev-ecs-runbook.md)." >&2; exit 1; }
+            else
+              # Database migrations must run separately; rolling back an image cannot reverse DDL.
+              jq -e --arg container "$CONTAINER" '
+                [(.taskDefinition // .).containerDefinitions[] | select(.name == $container) |
+                 (([.environment[]? | select(.name == "SPRING_FLYWAY_ENABLED" and .value == "false")] | length) == 1 and
+                  ([.environment[]? | select(.name == "SPRING_FLYWAY_ENABLED")] | length) == 1 and
+                  ([.secrets[]? | select(.name == "SPRING_FLYWAY_ENABLED")] | length) == 0)] == [true]
+              ' <<<"$doc" >/dev/null || { echo "Deploy blocked: active container in $label must explicitly set SPRING_FLYWAY_ENABLED=false without a secret of the same name" >&2; exit 1; }
             fi
-          fi
-          # Database migrations must run separately; rolling back an image cannot reverse DDL.
-          if [[ "$WORKLOAD" != gateway ]]; then
-            if ! jq -e --arg container "$CONTAINER" '
-              [.taskDefinition.containerDefinitions[] | select(.name == $container) |
-               (([.environment[]? | select(.name == "SPRING_FLYWAY_ENABLED" and .value == "false")] | length) == 1 and
-                ([.environment[]? | select(.name == "SPRING_FLYWAY_ENABLED")] | length) == 1 and
-                ([.secrets[]? | select(.name == "SPRING_FLYWAY_ENABLED")] | length) == 0)] == [true]
-            ' <<<"$task" >/dev/null; then
-              echo "Deploy blocked: active container must explicitly set SPRING_FLYWAY_ENABLED=false without a secret of the same name" >&2
-              exit 1
+          }
+          guard_td "$task" "previous task definition $previous"
+          # Base = newest ACTIVE revision of this family tagged by Terraform (ranikun:td-source=terraform-baseline).
+          # Release revisions are tagged td-source=release, so they never become the base.
+          listing=$(aws ecs list-task-definitions --family-prefix "$FAMILY" --status ACTIVE --sort DESC --output json)
+          base_arn=""
+          base_doc=""
+          while IFS= read -r arn; do
+            doc=$(aws ecs describe-task-definition --task-definition "$arn" --include TAGS --output json)
+            if jq -e '[(.tags // [])[] | select(.key == "ranikun:td-source" and .value == "terraform-baseline")] | length == 1' <<<"$doc" >/dev/null; then
+              base_arn="$arn"
+              base_doc="$doc"
+              break
             fi
+          done < <(jq -r --arg prefix "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:" '(.taskDefinitionArns // [])[] | select(startswith($prefix))' <<<"$listing" | head -n 200)
+          if [[ -n "$base_arn" ]]; then
+            echo "Base revision: $base_arn (tagged terraform-baseline)"
+          else
+            # Transitional until Terraform applies the tag. Uses the service's current revision, which may carry release drift.
+            base_arn="$previous"
+            base_doc="$task"
+            echo "::warning title=No tagged baseline::no ACTIVE revision of $FAMILY carries ranikun:td-source=terraform-baseline; using current revision $previous as base"
           fi
+          guard_td "$base_doc" "base task definition $base_arn"
           # Explicit RegisterTaskDefinition fields; server-generated metadata is never submitted.
-          jq --arg container "$CONTAINER" --arg image "$IMAGE" '
-            .taskDefinition | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions,
+          # Tags: keep the base's other tags, replace the two provenance tags.
+          tags=$(jq -c --arg base "$base_arn" '
+            [(.tags // [])[] | select(.key != "ranikun:td-source" and .key != "ranikun:base-revision")] +
+            [{key: "ranikun:td-source", value: "release"}, {key: "ranikun:base-revision", value: $base}]
+          ' <<<"$base_doc")
+          jq --arg container "$CONTAINER" --arg image "$IMAGE" --argjson tags "$tags" '
+            (.taskDefinition // .) | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions,
               volumes, placementConstraints, requiresCompatibilities, cpu, memory, pidMode, ipcMode,
               proxyConfiguration, inferenceAccelerators, ephemeralStorage, runtimePlatform, enableFaultInjection} |
             with_entries(select(.value != null)) |
-            .containerDefinitions |= map(if .name == $container then .image = $image else . end)
-          ' <<<"$task" > "$RUNNER_TEMP/task-definition.json"
-          if [[ "$WORKLOAD" == gateway ]]; then
-            jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
-          fi
+            .containerDefinitions |= map(if .name == $container then .image = $image else . end) |
+            . + {tags: $tags}
+          ' <<<"$base_doc" > "$RUNNER_TEMP/task-definition.json"
+          guard_td "$(cat "$RUNNER_TEMP/task-definition.json")" "candidate task definition"
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
           [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] || { echo "Deploy blocked: register-task-definition returned an unexpected ARN" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
@@ -199,6 +329,41 @@ jobs:
             (.services[0] | .taskDefinition == $previous and .desiredCount == $desired and
              (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED")
           ' <<<"$current" >/dev/null || { echo "Deploy blocked: another release took over before update; service state changed since the initial check" >&2; exit 1; }
+          if [[ "$mode" == dormant ]]; then
+            [[ -z "$DEPLOY_REF" ]] || supersede_if_stale
+            aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null
+            for ((i=0; i<6; i++)); do
+              state=$(describe_service)
+              if jq -e --arg candidate "$candidate" '
+                (.failures | length == 0) and (.services | length == 1) and
+                (.services[0] | .taskDefinition == $candidate and .desiredCount == 0 and
+                 any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
+              ' <<<"$state" >/dev/null; then
+                echo "Dormant deploy: $candidate is set on idle service $SERVICE (desiredCount 0). The new revision starts on the next wake; no task was started, so runtime health was not verified in this run."
+                emit_mode dormant
+                exit 0
+              fi
+              # Desired moved above 0 during the release (wake raced). Succeed without waiting only when the service
+              # already runs the candidate as PRIMARY. A concurrent wake onto another revision is a failure.
+              if jq -e '(.services | length == 1) and (.services[0].desiredCount > 0)' <<<"$state" >/dev/null; then
+                echo "Service was woken during the release; not waiting for rollout. Current state:" >&2
+                jq -c '.services[0] | {taskDefinition, desiredCount, runningCount, pendingCount, deployments: [.deployments[] | {status, taskDefinition, rolloutState}]}' <<<"$state"
+                if jq -e --arg candidate "$candidate" '
+                  (.services | length == 1) and
+                  (.services[0] | .taskDefinition == $candidate and any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
+                ' <<<"$state" >/dev/null; then
+                  emit_mode woken
+                  exit 0
+                fi
+                echo "Deploy blocked: service was woken onto a revision other than candidate $candidate; re-run the release" >&2
+                exit 1
+              fi
+              # ECS reads can briefly show the old revision after an accepted update; retry the read only.
+              sleep 5
+            done
+            echo "Deploy blocked: candidate $candidate is not the service revision at desiredCount 0 after update" >&2
+            exit 1
+          fi
           attempted=false
           rollback() {
             code=$?
@@ -238,6 +403,7 @@ jobs:
             exit "$code"
           }
           trap rollback ERR
+          [[ -z "$DEPLOY_REF" ]] || supersede_if_stale
           attempted=true
           aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null
           for ((i=0; i<120; i++)); do
@@ -263,6 +429,7 @@ jobs:
               .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and
               .deployments[0].rolloutState == "COMPLETED" and .runningCount == $desired and .pendingCount == 0
             ' <<<"$state" >/dev/null; then
+              emit_mode live
               echo "Deployment completed: $candidate"
               exit 0
             fi

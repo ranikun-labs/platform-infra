@@ -1,10 +1,12 @@
 """Contract and behavior tests for the "Register and deploy image" step in .github/workflows/dev-ecs-release.yml.
 
-- Contract: the step equals develop's step (pinned in fixtures/dev-ecs-release-develop-step.sh) except for
-  "Deploy blocked:" message additions and one early gate that fails when desiredCount is 0. The zero-desired
-  deploy path is not implemented; the gate prevents any write for that state.
-- Behavior: the step runs under bash with a stub aws. jq runs for real.
+- Dormant (desiredCount 0): registers the candidate and updates the service without desiredCount. No task starts.
+- Live (desiredCount > 0): stability wait and rollback, unchanged apart from the base revision.
+- Base revision: newest ACTIVE revision of the family tagged ranikun:td-source=terraform-baseline; fallback to the
+  service's current revision with a WARNING.
+- Gates before any write: stale-commit (deploy_ref tip) and DB migration (migration_path_regex, base_sha).
 
+The step runs under bash with stub aws/gh and sleep. jq and git run for real.
 Run: python3 -m unittest scripts/tests/test_dev_ecs_release_step.py
 """
 
@@ -19,7 +21,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "dev-ecs-release.yml"
-FIXTURE = REPO / "scripts" / "tests" / "fixtures" / "dev-ecs-release-develop-step.sh"
 
 ACCOUNT = "111122223333"
 REGION = "ap-northeast-2"
@@ -29,42 +30,31 @@ CONTAINER = "core"
 FAMILY = "example-dev-core"
 REPOSITORY = "example-dev-core"
 IMAGE = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{REPOSITORY}@sha256:{'a' * 64}"
-PREVIOUS = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:5"
-CANDIDATE = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:6"
+TD_PREFIX = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}:"
+PREVIOUS = TD_PREFIX + "5"   # service's current revision (a release revision)
+BASE = TD_PREFIX + "4"       # Terraform baseline revision
+CANDIDATE = TD_PREFIX + "7"
 SERVICE_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{SERVICE}"
+ZERO_SHA = "0" * 40
+TEST_SHA = "b" * 40
+OTHER_SHA = "c" * 40
 
-ZERO_GATE = (  # as it appears in step_text(), which strips the 10-space YAML indent of the run block
-    'if [[ "$(jq -r \'.services[0].desiredCount\' <<<"$initial")" == 0 ]]; then\n'
-    '  echo "Deploy blocked: service $SERVICE is scaled to 0 (DEV idle). Zero-desired deploy is not supported by this workflow; switch the task definition manually or wake the service first." >&2\n'
-    '  exit 1\n'
-    'fi\n'
-)
-
-
-def step_text() -> str:
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == "- name: Register and deploy image")
-    run = next(i for i in range(start, len(lines)) if lines[i] == "        run: |")
-    body = []
-    for line in lines[run + 1:]:
-        if line.strip() and not line.startswith(" " * 10):
-            break
-        body.append(line[10:] if line.strip() else "")
-    return "\n".join(body) + "\n"
+FLYWAY_OFF = {"name": "SPRING_FLYWAY_ENABLED", "value": "false"}
+TAG_BASELINE = {"key": "ranikun:td-source", "value": "terraform-baseline"}
+TAG_RELEASE = {"key": "ranikun:td-source", "value": "release"}
 
 
-def normalize(text: str) -> list:
-    out = []
-    for raw in text.splitlines():
-        s = raw.strip()
-        if not s or s == "fi":
-            continue
-        s = re.sub(r'\s*\|\|\s*\{ echo "Deploy.*$', "", s)
-        if s.startswith('{ echo "Deploy'):
-            continue
-        s = re.sub(r"\s*\|\|$", "", s)
-        out.append(s)
-    return out
+def td_doc(env=None, containers=None, tags=None, family=FAMILY, image=None):
+    cdef = {"name": CONTAINER, "image": image or f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{REPOSITORY}:old",
+            "environment": [FLYWAY_OFF] if env is None else env, "secrets": []}
+    return {"taskDefinition": {"family": family, "containerDefinitions": [cdef] + (containers or []),
+                               "networkMode": "awsvpc", "requiresCompatibilities": ["FARGATE"],
+                               "cpu": "256", "memory": "512"},
+            "tags": tags or []}
+
+
+QUICK_TUNNEL = {"name": "cloudflared-quick", "image": "example/cloudflared:latest",
+                "command": ["tunnel", "--url", "http://localhost:8080"], "environment": [], "secrets": []}
 
 
 def dep(dep_id, td, rollout="COMPLETED", status="PRIMARY"):
@@ -80,6 +70,8 @@ def svc(desired, td, running, pending, deployments):
 IDLE_ZERO = svc(0, PREVIOUS, 0, 0, [dep("dep-0", PREVIOUS)])
 IDLE = svc(2, PREVIOUS, 2, 0, [dep("dep-0", PREVIOUS)])
 READY = svc(2, CANDIDATE, 2, 0, [dep("dep-1", CANDIDATE)])
+DORMANT_READY = svc(0, CANDIDATE, 0, 0, [dep("dep-1", CANDIDATE)])
+WOKEN = svc(2, CANDIDATE, 0, 1, [dep("dep-1", CANDIDATE, "IN_PROGRESS")])
 CAND_FAILED = svc(2, CANDIDATE, 0, 1, [dep("dep-1", CANDIDATE, "FAILED")])
 EXTERNAL_ZERO = svc(0, CANDIDATE, 0, 0, [dep("dep-1", CANDIDATE, "IN_PROGRESS")])
 RESTORED = svc(2, PREVIOUS, 2, 0, [dep("dep-2", PREVIOUS)])
@@ -97,6 +89,9 @@ def bump(name):
     open(p, "w").write(str(n + 1))
     return n
 
+def load(name):
+    return json.load(open(os.path.join(d, name)))
+
 if args[:2] == ["ecs", "describe-services"]:
     n = bump("describe.count")
     lines = open(os.path.join(d, "calls.log")).read().splitlines()
@@ -106,11 +101,19 @@ if args[:2] == ["ecs", "describe-services"]:
     if restored_write and os.path.exists(after):
         print(open(after).read())
     else:
-        queue = json.load(open(os.path.join(d, "describe.json")))
+        queue = load("describe.json")
         print(json.dumps(queue[min(n, len(queue) - 1)]))
 elif args[:2] == ["ecs", "describe-task-definition"]:
-    print(open(os.path.join(d, "task.json")).read())
+    arn = args[args.index("--task-definition") + 1]
+    tds = load("tds.json")
+    if arn not in tds:
+        sys.exit(1)
+    print(json.dumps(tds[arn]))
+elif args[:2] == ["ecs", "list-task-definitions"]:
+    print(json.dumps({"taskDefinitionArns": load("list.json")}))
 elif args[:2] == ["ecs", "register-task-definition"]:
+    src = [a for a in args if a.startswith("file://")][0][len("file://"):]
+    open(os.path.join(d, "registered.json"), "w").write(open(src).read())
     print(os.environ["FAKE_CANDIDATE"])
 elif args[:2] == ["ecs", "update-service"]:
     n = bump("update.count") + 1
@@ -119,109 +122,415 @@ else:
     sys.exit(1)
 """
 
+GH_STUB = r"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if os.environ.get("FAKE_GH_FAIL") == "1":
+    sys.exit(1)
+if args[:1] == ["api"] and any("/git/ref/heads/" in a for a in args):
+    p = os.path.join(os.environ["FAKE_DIR"], "gh.count")
+    n = int(open(p).read()) if os.path.exists(p) else 0
+    open(p, "w").write(str(n + 1))
+    late = os.environ.get("FAKE_TIP_LATE", "")
+    print(late if (late and n >= 1) else os.environ["FAKE_TIP"])
+    sys.exit(0)
+sys.exit(1)
+"""
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
+def step_text() -> str:
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == "- name: Register and deploy image")
+    run = next(i for i in range(start, len(lines)) if lines[i] == "        run: |")
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:] if line.strip() else "")
+    return "\n".join(body) + "\n"
+
+
+def make_repo(base_files, test_files):
+    """Two commits in a real git repo: base (base_files) then test (base_files + test_files)."""
+    repo = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def commit(files, msg):
+        for rel, body in files.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg],
+                       check=True, env={**os.environ, **GIT_ENV})
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    base = commit(base_files, "base")
+    test = commit({**base_files, **test_files}, "test")
+    return repo, base, test
+
+
+def make_history(*commits):
+    """Real git history: each dict adds/overwrites files on top of the previous commit. Returns (repo, [sha, ...])."""
+    repo = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    shas, files = [], {}
+    for n, step in enumerate(commits):
+        files.update(step)
+        for rel, body in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(body, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "-m", f"c{n}"],
+                       check=True, env={**os.environ, **GIT_ENV})
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                   capture_output=True, text=True).stdout.strip())
+    return repo, shas
+
+
+Result = dict
+
 
 @unittest.skipIf(shutil.which("jq") is None, "jq is required")
 class ReleaseStepTest(unittest.TestCase):
     # ---- contract --------------------------------------------------------------------------------------------------
 
-    def test_step_is_develop_except_reason_messages_and_zero_gate(self):
-        new = step_text()
-        self.assertEqual(new.count(ZERO_GATE), 1)
-        self.assertEqual(normalize(FIXTURE.read_text(encoding="utf-8")),
-                         normalize(new.replace(ZERO_GATE, "")))
+    def test_step_never_sets_desired_count(self):
+        # Dormant path must not wake the service; the only desiredCount write in the workflow is the live update path.
+        self.assertNotIn("--desired-count", step_text())
 
-    def test_zero_gate_runs_before_any_write(self):
-        text = step_text()
-        gate = text.index(ZERO_GATE)
-        self.assertGreater(gate, text.index("initial=$(describe_service)"))  # the gate needs the initial read
-        for write in ("aws ecs register-task-definition", "aws ecs update-service"):
-            self.assertLess(gate, text.index(write), write)
+    def test_concurrency_is_serialized_per_service_deploy_group(self):
+        wf = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("      group: dev-${{ inputs.service }}-deploy\n      cancel-in-progress: false\n", wf)
 
-    def test_no_zero_path_or_timeout_wrapper_remains(self):
-        text = step_text()
-        for forbidden in ("ZERO_", "zero_", "timeout \"", "EXIT", "30 )) || left=30"):
-            self.assertNotIn(forbidden, text, forbidden)
-
-    def test_job_timeout_is_develop_and_no_step_timeout(self):
+    def test_job_timeout_is_40_and_no_step_timeout(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"- name: Register and deploy image\n\s+timeout-minutes:", wf))
         job_timeout = re.search(r"deploy:\n(?:.*\n)*?    timeout-minutes: (\d+)\n", wf).group(1)
         self.assertEqual(job_timeout, "40")
 
+    def test_new_inputs_are_optional_with_safe_defaults(self):
+        wf = WORKFLOW.read_text(encoding="utf-8")
+        for name in ("deploy_ref", "db_applied_sha", "migration_path_regex"):
+            self.assertRegex(wf, rf"      {name}:\n(?:        .*\n)*?        default: ''\n", name)
+        self.assertNotRegex(wf, r"(?m)^      (deploy_ref|base_sha|migration_path_regex):\n        required: true")
+
     # ---- behavior --------------------------------------------------------------------------------------------------
 
-    def run_step(self, queue, *, after_restore=None, fail_updates_unused=None):
+    def run_step(self, queue, *, tds=None, listing=(), test_sha=TEST_SHA, deploy_ref="", tip=TEST_SHA,
+                 gh_fail=False, db_applied_sha="", regex="", repo=None, workload="core", after_restore=None,
+                 require_dev_tip=False, tip_late=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         fake = tmp / "fake"
         fake.mkdir()
-        (bin_dir / "aws").write_text(AWS_STUB, encoding="utf-8")
-        (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        for name in ("aws", "sleep"):
+        for name, body in (("aws", AWS_STUB), ("gh", GH_STUB), ("sleep", "#!/bin/sh\nexit 0\n")):
+            (bin_dir / name).write_text(body, encoding="utf-8")
             (bin_dir / name).chmod(0o755)
         (fake / "describe.json").write_text(json.dumps(queue), encoding="utf-8")
+        (fake / "list.json").write_text(json.dumps(list(listing)), encoding="utf-8")
+        default_tds = {PREVIOUS: td_doc(env=[FLYWAY_OFF, {"name": "STALE_RELEASE_ONLY", "value": "1"}],
+                                        tags=[TAG_RELEASE])}
+        (fake / "tds.json").write_text(json.dumps({**default_tds, **(tds or {})}), encoding="utf-8")
         if after_restore is not None:
             (fake / "after_restore.json").write_text(json.dumps(after_restore), encoding="utf-8")
-        (fake / "task.json").write_text(json.dumps({"taskDefinition": {
-            "family": FAMILY,
-            "containerDefinitions": [{
-                "name": CONTAINER,
-                "image": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{REPOSITORY}:old",
-                "environment": [{"name": "SPRING_FLYWAY_ENABLED", "value": "false"}],
-            }],
-        }}), encoding="utf-8")
         script = tmp / "step.sh"
         script.write_text(step_text(), encoding="utf-8")
+        output = fake / "output.txt"
         env = {
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "FAKE_DIR": str(fake), "FAKE_CANDIDATE": CANDIDATE, "FAKE_PREVIOUS": PREVIOUS,
-            "RUNNER_TEMP": str(tmp),
-            "ACCOUNT": ACCOUNT, "REGION": REGION, "REPOSITORY": REPOSITORY, "WORKLOAD": "core",
+            "FAKE_TIP": tip, "FAKE_GH_FAIL": "1" if gh_fail else "0",
+            "RUNNER_TEMP": str(tmp), "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "ranikun-labs/platform-infra", "GH_TOKEN": "test-token-not-secret",
+            "ACCOUNT": ACCOUNT, "REGION": REGION, "REPOSITORY": REPOSITORY, "WORKLOAD": workload,
             "CLUSTER": CLUSTER, "SERVICE": SERVICE, "CONTAINER": CONTAINER, "FAMILY": FAMILY, "IMAGE": IMAGE,
+            "TEST_SHA": test_sha, "DEPLOY_REF": deploy_ref, "DB_APPLIED_SHA": db_applied_sha, "MIGRATION_PATH_REGEX": regex,
+            "FAKE_TIP_LATE": tip_late or "",
+            "REQUIRE_CURRENT_DEV_TIP": "true" if require_dev_tip else "false",
         }
-        proc = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
+                              text=True, timeout=120)
         calls = (fake / "calls.log").read_text(encoding="utf-8") if (fake / "calls.log").exists() else ""
-        return proc.returncode, proc.stdout, proc.stderr, calls
+        mode = None
+        if output.exists():
+            mode = dict(l.split("=", 1) for l in output.read_text(encoding="utf-8").splitlines() if "=" in l).get("deploy_mode")
+        registered = json.loads((fake / "registered.json").read_text(encoding="utf-8")) \
+            if (fake / "registered.json").exists() else None
+        return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr, "calls": calls,
+                "mode": mode, "registered": registered}
 
     @staticmethod
     def updates(calls):
         return [line for line in calls.splitlines() if line.startswith("ecs update-service")]
 
-    def test_zero_desired_is_blocked_with_no_write(self):
-        rc, out, err, calls = self.run_step([IDLE_ZERO])
-        self.assertNotEqual(rc, 0)
-        self.assertIn(f"Deploy blocked: service {SERVICE} is scaled to 0 (DEV idle). Zero-desired deploy is not supported", err)
-        self.assertEqual(self.updates(calls), [], calls)
-        self.assertFalse([l for l in calls.splitlines() if l.startswith("ecs register-task-definition")], calls)
+    @staticmethod
+    def writes(calls):
+        return [l for l in calls.splitlines() if l.startswith(("ecs update-service", "ecs register-task-definition"))]
 
-    def test_running_not_equal_desired_is_blocked_with_reason(self):
-        rc, _, err, calls = self.run_step([svc(2, PREVIOUS, 1, 0, [dep("dep-0", PREVIOUS)])])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("Deploy blocked: service must be ACTIVE with desiredCount > 0", err)
-        self.assertEqual(self.updates(calls), [], calls)
+    # dormant (desiredCount 0)
 
-    def test_success_updates_once_to_candidate_without_desired_count(self):
-        rc, out, err, calls = self.run_step([IDLE, IDLE, READY])
-        self.assertEqual(rc, 0, err)
-        self.assertIn(f"Deployment completed: {CANDIDATE}", out)
-        ups = self.updates(calls)
-        self.assertEqual(ups, [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {CANDIDATE}"], calls)
+    def test_dormant_registers_and_points_service_without_desired_count(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[BASE, PREVIOUS],
+                          tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("Dormant deploy", r["out"])
+        self.assertIn("starts on the next wake", r["out"])
+        self.assertEqual(r["mode"], "dormant")
+        self.assertEqual(self.updates(r["calls"]),
+                         [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {CANDIDATE}"])
+        self.assertNotIn("--desired-count", r["calls"])
+
+    def test_dormant_candidate_is_built_from_terraform_baseline_with_release_tags(self):
+        base_env = [FLYWAY_OFF, {"name": "BASE_MARK", "value": "terraform"}]
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[PREVIOUS, BASE],
+                          tds={BASE: td_doc(env=base_env, tags=[TAG_BASELINE, {"key": "ranikun:env", "value": "dev"}])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        names = {e["name"] for e in r["registered"]["containerDefinitions"][0]["environment"]}
+        self.assertEqual(names, {"SPRING_FLYWAY_ENABLED", "BASE_MARK"})  # previous release-only env is not copied
+        self.assertEqual(r["registered"]["containerDefinitions"][0]["image"], IMAGE)
+        tags = {t["key"]: t["value"] for t in r["registered"]["tags"]}
+        self.assertEqual(tags, {"ranikun:td-source": "release", "ranikun:base-revision": BASE, "ranikun:env": "dev"})
+
+    def test_dormant_zero_desired_with_quick_tunnel_in_base_is_blocked_before_write(self):
+        r = self.run_step([IDLE_ZERO], workload="gateway", listing=[BASE],
+                          tds={BASE: td_doc(containers=[QUICK_TUNNEL], tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("Gateway release blocked: base task definition", r["err"])
+        self.assertEqual(self.writes(r["calls"]), [], r["calls"])
+
+    def test_dormant_wake_during_release_succeeds_without_waiting(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, WOKEN], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "woken")
+        self.assertIn("woken during the release; not waiting", r["err"])
+        self.assertEqual(len(self.updates(r["calls"])), 1)
+
+    def test_dormant_candidate_not_visible_after_reads_is_blocked(self):
+        r = self.run_step([IDLE_ZERO], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("is not the service revision at desiredCount 0 after update", r["err"])
+        self.assertEqual(len(self.updates(r["calls"])), 1)
+
+    # base revision selection
+
+    def test_base_is_newest_terraform_tagged_revision_not_release_or_other_family(self):
+        other_family = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{FAMILY}-2:9"
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[PREVIOUS, BASE, other_family],
+                          tds={BASE: td_doc(env=[FLYWAY_OFF, {"name": "BASE_MARK", "value": "terraform"}],
+                                            tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn(f"Base revision: {BASE}", r["out"])
+        self.assertNotIn("WARNING", r["err"])
+        self.assertNotIn("::warning", r["out"])
+
+    def test_no_tagged_baseline_falls_back_to_current_revision_with_warning(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[PREVIOUS])
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("::warning title=No tagged baseline::", r["out"])
+        names = {e["name"] for e in r["registered"]["containerDefinitions"][0]["environment"]}
+        self.assertIn("STALE_RELEASE_ONLY", names)  # fallback copies the current revision
+        tags = {t["key"]: t["value"] for t in r["registered"]["tags"]}
+        self.assertEqual(tags["ranikun:base-revision"], PREVIOUS)
+
+    def test_base_describe_failure_fails_closed_without_write(self):
+        # ECS read error (e.g. missing IAM) must not fall back silently.
+        r = self.run_step([IDLE_ZERO], listing=[BASE], tds={})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertEqual(self.writes(r["calls"]), [], r["calls"])
+
+    # live (desiredCount > 0)
+
+    def test_live_success_updates_once_to_candidate_without_desired_count(self):
+        r = self.run_step([IDLE, IDLE, READY], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn(f"Deployment completed: {CANDIDATE}", r["out"])
+        self.assertEqual(r["mode"], "live")
+        self.assertEqual(self.updates(r["calls"]),
+                         [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {CANDIDATE}"])
 
     def test_external_scale_to_zero_during_release_skips_restore(self):
-        rc, _, err, calls = self.run_step([IDLE, IDLE, EXTERNAL_ZERO])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("service changed externally, so rollback was skipped", err)
-        self.assertEqual(len(self.updates(calls)), 1, calls)
+        r = self.run_step([IDLE, IDLE, EXTERNAL_ZERO])
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("service changed externally, so rollback was skipped", r["err"])
+        self.assertEqual(len(self.updates(r["calls"])), 1, r["calls"])
 
-    def test_failed_candidate_restores_previous_without_desired_count_once(self):
-        rc, _, err, calls = self.run_step([IDLE, IDLE, CAND_FAILED], after_restore=RESTORED)
-        self.assertNotEqual(rc, 0)
-        self.assertIn("Deploy blocked: candidate", err)
-        self.assertIn("Rollback stabilized on " + PREVIOUS, err)
-        restores = [u for u in self.updates(calls) if f"--task-definition {PREVIOUS}" in u]
-        self.assertEqual(restores, [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {PREVIOUS}"], calls)
+    def test_failed_candidate_restores_previous_once(self):
+        r = self.run_step([IDLE, IDLE, CAND_FAILED], after_restore=RESTORED)
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("Deploy blocked: candidate", r["err"])
+        self.assertIn("Rollback stabilized on " + PREVIOUS, r["err"])
+        restores = [u for u in self.updates(r["calls"]) if f"--task-definition {PREVIOUS}" in u]
+        self.assertEqual(restores, [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {PREVIOUS}"], r["calls"])
+
+    def test_running_not_equal_desired_is_blocked_with_no_write(self):
+        r = self.run_step([svc(2, PREVIOUS, 1, 0, [dep("dep-0", PREVIOUS)])])
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("Deploy blocked: service must be ACTIVE with desiredCount > 0", r["err"])
+        self.assertEqual(self.writes(r["calls"]), [], r["calls"])
+
+    # stale-commit gate
+
+    def test_tip_mismatch_skips_with_notice_and_no_aws_call(self):
+        r = self.run_step([IDLE_ZERO], deploy_ref="main", tip=OTHER_SHA)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("superseded by newer commit", r["out"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["calls"], "")
+
+    def test_tip_match_proceeds(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], deploy_ref="main", tip=TEST_SHA,
+                          listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_tip_read_failure_fails_closed_with_no_aws_call(self):
+        r = self.run_step([IDLE_ZERO], deploy_ref="main", gh_fail=True)
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("unable to read the current tip of main", r["err"])
+        self.assertEqual(r["calls"], "")
+
+    def test_empty_deploy_ref_keeps_old_callers_working(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("Stale-commit check is off", r["out"])
+
+    def test_require_current_dev_tip_maps_to_dev_when_deploy_ref_empty(self):
+        r = self.run_step([IDLE_ZERO], require_dev_tip=True, tip=OTHER_SHA)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("superseded by newer commit (dev is at", r["out"])
+        self.assertEqual(r["calls"], "")
+
+    def test_explicit_deploy_ref_takes_precedence_over_require_flag(self):
+        r = self.run_step([IDLE_ZERO], deploy_ref="main", require_dev_tip=True, tip=OTHER_SHA)
+        self.assertIn("superseded by newer commit (main is at", r["out"])
+
+    def test_malformed_test_sha_is_blocked(self):
+        r = self.run_step([IDLE_ZERO], test_sha="main")
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("test_sha must be a full commit SHA", r["err"])
+
+    # DB migration gate (real git history)
+
+    def migration_repo(self, test_files):
+        return make_repo({"README.md": "x\n", "db/migration/V1__init.sql": "create table a(id int);\n"},
+                         test_files)
+
+    def test_migration_change_skips_deploy_with_notice(self):
+        repo, base, test = self.migration_repo({"db/migration/V2__add_b.sql": "create table b(id int);\n"})
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=base, regex="^db/migration/")
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["calls"], "")
+
+    def test_non_migration_change_proceeds(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, db_applied_sha=base,
+                          regex="^db/migration/", listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_unknown_applied_sha_with_gate_on_skips(self):
+        for applied in ("", ZERO_SHA, OTHER_SHA):
+            with self.subTest(applied=applied):
+                repo, _, test = self.migration_repo({"src/app.txt": "feature\n"})
+                r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=applied, regex="^db/migration/")
+                self.assertEqual(r["rc"], 0, r["err"])
+                self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
+                self.assertEqual(r["calls"], "")
+
+    def test_gate_off_ignores_base_sha(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], db_applied_sha="", regex="",
+                          listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_invalid_migration_regex_is_blocked_not_treated_as_no_match(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=base, regex="(")
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("migration_path_regex is not a valid extended regular expression", r["err"])
+        self.assertEqual(r["calls"], "")
+
+    # Codex review regressions (RPL-249 @d01ecb6)
+
+    MIGRATION_HISTORY = (
+        {"README.md": "x\n", "db/migration/V1__init.sql": "create table a(id int);\n"},
+        {"db/migration/V2__add_b.sql": "create table b(id int);\n"},
+        {"src/app.txt": "feature\n"},
+    )
+
+    def test_migration_push_then_code_only_push_both_skip(self):
+        # A skipped migration push must not let the next code-only push deploy unapplied DDL.
+        repo, (applied, migration, code) = make_history(*self.MIGRATION_HISTORY)
+        r1 = self.run_step([IDLE_ZERO], repo=repo, test_sha=migration, db_applied_sha=applied, regex="^db/migration/")
+        self.assertEqual(r1["mode"], "skipped", r1["err"])
+        self.assertEqual(r1["calls"], "")
+        r2 = self.run_step([IDLE_ZERO], repo=repo, test_sha=code, db_applied_sha=applied, regex="^db/migration/")
+        self.assertEqual(r2["mode"], "skipped", r2["err"])
+        self.assertIn("DB migration changed", r2["out"])
+        self.assertEqual(r2["calls"], "")
+
+    def test_code_only_push_deploys_once_operator_confirms_migration(self):
+        repo, (_, migration, code) = make_history(*self.MIGRATION_HISTORY)
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=code, db_applied_sha=migration,
+                          regex="^db/migration/", listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_existing_applied_sha_that_is_not_an_ancestor_skips(self):
+        # Codex re-review: an object that exists but is not in test_sha's history must not be used as the diff base.
+        repo, (base, code) = make_history(
+            {"README.md": "x\n", "db/migration/V1__init.sql": "create table a(id int);\n"},
+            {"src/app.txt": "feature\n"},
+        )
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "side", base], check=True)
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / "side.txt").write_text("side\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "side"],
+                       check=True, env={**os.environ, **GIT_ENV})
+        side = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], check=True)
+        self.assertNotEqual(side, code)
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=code, db_applied_sha=side, regex="^db/migration/")
+        self.assertEqual(r["mode"], "skipped", r["err"])
+        self.assertIn("not an ancestor of test_sha", r["out"])
+        self.assertEqual(r["calls"], "")
+
+    def test_tip_moved_during_registration_supersedes_before_dormant_update(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], deploy_ref="main", tip=TEST_SHA, tip_late=OTHER_SHA,
+                          listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("superseded by newer commit", r["out"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(self.updates(r["calls"]), [], r["calls"])
+
+    def test_tip_moved_before_live_update_supersedes(self):
+        r = self.run_step([IDLE, IDLE, READY], deploy_ref="main", tip=TEST_SHA, tip_late=OTHER_SHA)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(self.updates(r["calls"]), [], r["calls"])
+
+    def test_wake_onto_other_revision_fails_closed(self):
+        wrong_wake = svc(2, PREVIOUS, 2, 0, [dep("dep-0", PREVIOUS)])
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, wrong_wake], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("woken onto a revision other than candidate", r["err"])
+        self.assertIsNone(r["mode"])
+
+    def test_wake_with_candidate_taskdef_but_not_primary_fails_closed(self):
+        not_primary = svc(2, CANDIDATE, 0, 0, [dep("dep-0", PREVIOUS)])
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, not_primary], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIsNone(r["mode"])
 
 
 if __name__ == "__main__":
