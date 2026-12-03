@@ -173,11 +173,13 @@ jobs:
           if [[ -n "$MIGRATION_PATH_REGEX" ]]; then
             zero_sha=0000000000000000000000000000000000000000
             applied_known=false
-            if [[ "$DB_APPLIED_SHA" =~ ^[0-9a-f]{40}$ && "$DB_APPLIED_SHA" != "$zero_sha" ]] && git cat-file -e "${DB_APPLIED_SHA}^{commit}" 2>/dev/null; then
+            # Must exist AND be an ancestor of test_sha. Mere existence is not enough: after a history rewrite or from
+            # another branch, the object can exist while the diff base is not on this commit's history.
+            if [[ "$DB_APPLIED_SHA" =~ ^[0-9a-f]{40}$ && "$DB_APPLIED_SHA" != "$zero_sha" ]] && git cat-file -e "${DB_APPLIED_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$DB_APPLIED_SHA" "$TEST_SHA" 2>/dev/null; then
               applied_known=true
             fi
             if [[ "$applied_known" != true ]]; then
-              echo "DB migration gate: db_applied_sha is empty, all-zero or unreachable; cannot prove that no migration is unapplied."
+              echo "DB migration gate: db_applied_sha is empty, all-zero, unreachable or not an ancestor of test_sha; cannot prove that no migration is unapplied."
               echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
               emit_mode skipped
               exit 0

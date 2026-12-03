@@ -484,6 +484,27 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertEqual(r["mode"], "dormant")
 
+    def test_existing_applied_sha_that_is_not_an_ancestor_skips(self):
+        # Codex re-review: an object that exists but is not in test_sha's history must not be used as the diff base.
+        repo, (base, code) = make_history(
+            {"README.md": "x\n", "db/migration/V1__init.sql": "create table a(id int);\n"},
+            {"src/app.txt": "feature\n"},
+        )
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "side", base], check=True)
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / "side.txt").write_text("side\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "side"],
+                       check=True, env={**os.environ, **GIT_ENV})
+        side = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], check=True)
+        self.assertNotEqual(side, code)
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=code, db_applied_sha=side, regex="^db/migration/")
+        self.assertEqual(r["mode"], "skipped", r["err"])
+        self.assertIn("not an ancestor of test_sha", r["out"])
+        self.assertEqual(r["calls"], "")
+
     def test_tip_moved_during_registration_supersedes_before_dormant_update(self):
         r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], deploy_ref="main", tip=TEST_SHA, tip_late=OTHER_SHA,
                           listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
