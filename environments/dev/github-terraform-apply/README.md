@@ -11,8 +11,8 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 | Role (repo variable) | Used by | Trust `sub` (environment) | Permissions |
 | --- | --- | --- | --- |
 | apply (`DEV_TERRAFORM_APPLY_ROLE_ARN`) | `apply` job, after approval | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess (accepted risk, above) |
-| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`-lock=false`, no storage) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state `dev/*` read only; no `plans/` object read or listing; secret values denied |
-| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` only | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess; state files read only; write and delete only on the lock objects `dev/<root>/terraform.tfstate.tflock`; write to `plans/*`; secret values denied |
+| PR plan (`DEV_TERRAFORM_PR_PLAN_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`-lock=false`, no storage) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | ReadOnlyAccess; state read only for the `dev/shared` and `dev/platform` state files and their `.tflock` objects; listing only under those two prefixes; no `plans/` object read or listing; S3 objects outside them denied; secret values denied |
+| push plan (`DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN`) | `plan` job on pushes to `main` only | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess kept (fallback option, see Known limits); state files read only; write and delete only on the lock objects `dev/<root>/terraform.tfstate.tflock`; write to `plans/*`; S3 reads and writes outside state and `plans/*` denied in every bucket; secret values denied |
 
 - `aud` = `sts.amazonaws.com` for all three. Trust has no `ref` condition. The IAM condition key for the GitHub OIDC `ref` claim was not verified, so it is not used. Each role is bound to one environment instead, and the environment's branch policy is what limits it.
 - Every `sub` is an exact string. No wildcard.
@@ -29,13 +29,13 @@ This root creates three OIDC roles. It is applied **once, by an administrator, b
 
 - All DEV roots use S3 native locking (`use_lockfile = true`). The lock object is `<state key>.tflock`. No DynamoDB table is used.
 - Push plan role: state files are read-only (`dev/shared/terraform.tfstate`, `dev/platform/terraform.tfstate`). It writes and deletes only the two `.tflock` objects, and writes only `plans/*`. A `DenyStateFileWrites` statement enforces the state-file rule.
-- PR plan role: reads `dev/*` only. It cannot list `plans/` (a `ListBucket`/`ListBucketVersions` deny for `s3:prefix` `plans/*`, plus a deny for unprefixed listing) and cannot read `plans/` objects.
+- PR plan role: reads only the `dev/shared` and `dev/platform` state files and their `.tflock` objects. It lists only under `dev/shared/*` and `dev/platform/*`. A `ListBucket`/`ListBucketVersions` deny applies to any other `s3:prefix`, including unprefixed listing, so `plans/` keys cannot be enumerated. It cannot read `plans/` objects.
 - `workflow_dispatch` takes the PR path (read-only). It never gets the push role.
 
 ## Rendered policy contract (checked by CI)
 
 - `tests/rendered/*.json` holds the policies and trust documents as Terraform renders them. `.github/scripts/test_bootstrap_policies.py` checks them in CI: each statement has exactly one of `Action` or `NotAction`; the PR role cannot list or read `plans/`; the push role cannot write state files; each trust `sub` is exact.
-- Re-render after changing `main.tf`: copy `main.tf`, `variables.tf`, `outputs.tf` to a scratch directory with a backend-free provider block and output views of `aws_iam_policy_document` data. Run `terraform plan -out=<scratch>.tfplan` (no apply), then `terraform show -json <scratch>.tfplan` and write each output value to `tests/rendered/<name>.json`. The plan is read-only and needs no AWS call.
+- Re-render after changing `main.tf`: `python3 .github/scripts/render_bootstrap_policies.py` (set `TERRAFORM` to a binary other than `terraform` if needed). It copies `main.tf`, `variables.tf`, `outputs.tf` to a scratch directory, swaps the backend and provider for a skip-everything provider, runs `terraform plan -out` (no apply, no AWS call), and writes `tests/rendered/*.json`. CI runs it with `--check` and fails on any difference. Note: the trust fixtures were regenerated in Terraform's key order, so their diff is reordering only.
 
 ## Plan artifact (no public artifact)
 
@@ -44,6 +44,7 @@ The plan job stores the reviewed plan in the state bucket, not in a GitHub artif
 - Key: `plans/<root>/<run_id>-<run_attempt>.tfplan`. Each attempt writes a new key.
 - The plan job's job output carries the SHA-256 of the file. The apply job downloads the object with the apply role, checks the SHA-256 against that output, and applies only that file.
 - The GitHub job summary and logs show addresses, actions, and changed attribute **names** only. No values.
+- The apply job prints only the `Apply complete!` summary and `Error:` title lines. The Outputs block (values) is not printed. Trade-off: the body of an error is not in the log, because it can contain values. Check the error through an authorized route, not by widening the log.
 - The object is encrypted by the bucket's encryption setting. Access is limited by IAM to the push plan role (write), and to the apply role (read).
 
 External requirements (outside this repository; the bucket is not managed here):
@@ -76,6 +77,7 @@ External requirements (outside this repository; the bucket is not managed here):
 ## Known limits
 
 - The apply role can do anything in the DEV account. It is limited only by the `dev-infra-apply` approval, the `main` branch policy, and the destroy guard in the workflow (the guard is not in IAM).
-- ReadOnlyAccess covers many read APIs. The PR and push plan roles are denied only secret values and state-bucket objects outside the allowed prefixes. Other read APIs (for example SSM parameters) are still readable. Before PROD, narrow them.
+- ReadOnlyAccess covers many read APIs. The PR and push plan roles keep ReadOnlyAccess. Reasons: the explicit Describe/List/Get list for every service the DEV roots refresh is not yet inventoried, and an incomplete list fails plan refresh. Instead, the S3 denies cover object reads and listing (state and plans only), and secret values are denied. Other read APIs (for example SSM parameters) are still readable. Follow-up: inventory the refresh services and replace ReadOnlyAccess with an explicit list before PROD.
+- Apply role `GetSecretValue` is intentionally not denied (Owner decision, 2026-12-03). Terraform may need to read secret versions to plan or apply. The control is the `dev-infra-apply` approval gate, not a secret-read deny.
 - `dev-plan-pr` can be requested by a workflow on any branch, not only by pull requests (a branch policy cannot match PR merge refs). The PR role is read-only and cannot read secret values, but the job that uses `dev-plan-pr` can read its tfvars secret. Owner decision.
 - Before PROD: replace `AdministratorAccess` with a least-privilege policy and re-verify the DEV roots against it.

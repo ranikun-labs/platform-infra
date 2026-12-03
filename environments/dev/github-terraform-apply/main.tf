@@ -142,11 +142,13 @@ locals {
 
 data "aws_iam_policy_document" "pr_plan_s3_deny" {
   # Objects outside the dev/ state prefix (including plans/) are denied for every S3 action.
+  # ReadOnlyAccess reads every bucket and every dev/ state key. Only the two root state files and their lock objects
+  # stay reachable; the bucket ARN is excluded so that prefix-scoped listing (below) can still work.
   statement {
-    sid           = "DenyS3OutsideDevStateObjects"
+    sid           = "DenyS3OutsideRootStateObjects"
     effect        = "Deny"
     actions       = ["s3:*"]
-    not_resources = [local.state_arn, "${local.state_arn}/dev/*"]
+    not_resources = concat([local.state_arn], local.state_file_arns, local.state_lock_arns)
   }
   # Bucket-level administration (policy, ACL, versioning, delete) is denied. Only list and location stay allowed.
   statement {
@@ -155,28 +157,17 @@ data "aws_iam_policy_document" "pr_plan_s3_deny" {
     not_actions = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources   = [local.state_arn]
   }
-  # ReadOnlyAccess grants s3:List* on every bucket. Deny listing of plans/ keys, and any unprefixed listing (which
-  # would enumerate plans/ keys). Versions are listed through ListBucketVersions, so it is denied too.
+  # Listing is allowed only under the two root state prefixes. StringNotLike also matches an absent s3:prefix
+  # (unprefixed listing), so plans/ keys cannot be enumerated. Versions are listed through ListBucketVersions.
   statement {
-    sid       = "DenyListPlansPrefix"
+    sid       = "DenyListOutsideRootPrefixes"
     effect    = "Deny"
     actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
     resources = [local.state_arn]
     condition {
-      test     = "StringLike"
+      test     = "StringNotLike"
       variable = "s3:prefix"
-      values   = ["plans/*"]
-    }
-  }
-  statement {
-    sid       = "DenyUnprefixedListing"
-    effect    = "Deny"
-    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
-    resources = [local.state_arn]
-    condition {
-      test     = "Null"
-      variable = "s3:prefix"
-      values   = ["true"]
+      values   = [for k in values(local.state_keys) : "${dirname(k)}/*"]
     }
   }
 }
@@ -205,10 +196,11 @@ data "aws_iam_policy_document" "push_plan_s3_deny" {
 
 data "aws_iam_policy_document" "pr_plan_inline" {
   source_policy_documents = [data.aws_iam_policy_document.plan_secret_deny.json, data.aws_iam_policy_document.pr_plan_s3_deny.json]
+  # Read the two root state files and their lock objects only (lock is disabled for PR plans, so reads only).
   statement {
     sid       = "StateReadOnly"
     actions   = ["s3:GetObject"]
-    resources = ["${local.state_arn}/dev/*"]
+    resources = concat(local.state_file_arns, local.state_lock_arns)
   }
   statement {
     sid       = "StateListReadOnly"
@@ -217,7 +209,7 @@ data "aws_iam_policy_document" "pr_plan_inline" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["dev/*"]
+      values   = [for k in values(local.state_keys) : "${dirname(k)}/*"]
     }
   }
 }
@@ -262,6 +254,10 @@ resource "aws_iam_role_policy" "pr_plan" {
   policy = data.aws_iam_policy_document.pr_plan_inline.json
 }
 
+# Kept deliberately (fallback option): an explicit Describe/List/Get list for every service the dev roots refresh is
+# not yet inventoried, and an incomplete list fails plan refresh. S3 reads and writes outside the two root state
+# files and plans/ are denied by DenyS3OutsideStateAndPlanObjects (every bucket), so ReadOnlyAccess cannot read
+# other S3 objects. Non-S3 reads from ReadOnlyAccess remain (GetSecretValue is denied). See README.
 resource "aws_iam_role_policy_attachment" "push_plan_readonly" {
   role       = aws_iam_role.push_plan.name
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"

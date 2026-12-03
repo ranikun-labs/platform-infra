@@ -1,77 +1,77 @@
 {
+  "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "DenySecretValues",
+      "Effect": "Deny",
       "Action": [
         "secretsmanager:GetSecretValue",
         "secretsmanager:BatchGetSecretValue"
       ],
-      "Effect": "Deny",
-      "Resource": "*",
-      "Sid": "DenySecretValues"
+      "Resource": "*"
     },
     {
+      "Sid": "DenyS3OutsideRootStateObjects",
+      "Effect": "Deny",
       "Action": "s3:*",
-      "Effect": "Deny",
       "NotResource": [
-        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/*",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/shared/terraform.tfstate",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/platform/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/platform/terraform.tfstate",
         "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
-      ],
-      "Sid": "DenyS3OutsideDevStateObjects"
+      ]
     },
     {
+      "Sid": "DenyStateBucketAdministration",
       "Effect": "Deny",
       "NotAction": [
         "s3:ListBucket",
         "s3:GetBucketLocation"
       ],
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
-      "Sid": "DenyStateBucketAdministration"
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
     },
     {
+      "Sid": "DenyListOutsideRootPrefixes",
+      "Effect": "Deny",
       "Action": [
         "s3:ListBucketVersions",
         "s3:ListBucket"
       ],
-      "Condition": {
-        "StringLike": {
-          "s3:prefix": "plans/*"
-        }
-      },
-      "Effect": "Deny",
       "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
-      "Sid": "DenyListPlansPrefix"
+      "Condition": {
+        "StringNotLike": {
+          "s3:prefix": [
+            "dev/platform/*",
+            "dev/shared/*"
+          ]
+        }
+      }
     },
     {
-      "Action": [
-        "s3:ListBucketVersions",
-        "s3:ListBucket"
-      ],
-      "Condition": {
-        "Null": {
-          "s3:prefix": "true"
-        }
-      },
-      "Effect": "Deny",
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
-      "Sid": "DenyUnprefixedListing"
-    },
-    {
+      "Sid": "StateReadOnly",
+      "Effect": "Allow",
       "Action": "s3:GetObject",
-      "Effect": "Allow",
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/*",
-      "Sid": "StateReadOnly"
+      "Resource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/shared/terraform.tfstate",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/platform/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/platform/terraform.tfstate"
+      ]
     },
     {
+      "Sid": "StateListReadOnly",
+      "Effect": "Allow",
       "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
       "Condition": {
         "StringLike": {
-          "s3:prefix": "dev/*"
+          "s3:prefix": [
+            "dev/platform/*",
+            "dev/shared/*"
+          ]
         }
-      },
-      "Effect": "Allow",
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
-      "Sid": "StateListReadOnly"
+      }
     }
-  ],
-  "Version": "2012-10-17"
+  ]
 }

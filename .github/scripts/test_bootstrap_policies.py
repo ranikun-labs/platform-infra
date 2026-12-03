@@ -77,34 +77,28 @@ class PrPlanRoleTest(unittest.TestCase):
         for st, _ in allows(self.doc, ["s3:PutObject", "s3:DeleteObject"]):
             self.fail(f"PR plan role must not write or delete S3 objects: {st}")
 
-    def test_state_read_is_limited_to_dev_prefix(self):
-        for st, resources in allows(self.doc, ["s3:GetObject"]):
-            for r in resources:
-                self.assertTrue(r.startswith(f"{BUCKET}/dev/"), r)
+    def test_state_read_is_limited_to_the_two_root_state_files_and_their_locks(self):
+        reads = []
+        for _, resources in allows(self.doc, ["s3:GetObject"]):
+            reads.extend(resources)
+        self.assertEqual(sorted(reads), sorted(STATE_FILES + LOCK_FILES))
 
-    def test_plans_prefix_objects_and_their_listing_are_denied(self):
-        self.assertTrue(any(
-            st["Effect"] == "Deny" and "s3:ListBucket" in as_list(st.get("Action"))
-            and "plans/*" in json.dumps(st.get("Condition", {}))
-            for st in self.doc["Statement"]
-        ), "PR role needs a ListBucket deny with s3:prefix plans/*")
-        self.assertTrue(any(
-            st["Effect"] == "Deny" and "s3:ListBucketVersions" in as_list(st.get("Action"))
-            and "plans/*" in json.dumps(st.get("Condition", {}))
-            for st in self.doc["Statement"]
-        ), "PR role needs a ListBucketVersions deny with s3:prefix plans/*")
-        self.assertTrue(any(
-            st["Effect"] == "Deny" and "Null" in st.get("Condition", {})
-            for st in self.doc["Statement"]
-        ), "PR role needs a deny for unprefixed listing (which would enumerate plans/ keys)")
+    def test_listing_is_limited_to_the_two_root_prefixes(self):
+        # Every listing other than dev/shared/* or dev/platform/* is denied. An absent s3:prefix (unprefixed listing)
+        # also matches StringNotLike, so plans/ keys cannot be enumerated.
+        deny = [st for st in self.doc["Statement"] if st.get("Sid") == "DenyListOutsideRootPrefixes"]
+        self.assertEqual(len(deny), 1, "PR role needs one listing deny outside the two root prefixes")
+        self.assertEqual(deny[0]["Effect"], "Deny")
+        self.assertEqual(sorted(deny[0]["Action"]), ["s3:ListBucket", "s3:ListBucketVersions"])
+        self.assertEqual(sorted(deny[0]["Condition"]["StringNotLike"]["s3:prefix"]), ["dev/platform/*", "dev/shared/*"])
 
     def test_plans_objects_are_outside_every_allow_and_denied_by_scope(self):
         self.assertFalse(any(
             any("plans/" in r for r in resources) for _, resources in allows(self.doc, ["s3:GetObject", "s3:ListBucket"])
         ))
-        scope = [st for st in self.doc["Statement"] if st.get("Sid") == "DenyS3OutsideDevStateObjects"]
+        scope = [st for st in self.doc["Statement"] if st.get("Sid") == "DenyS3OutsideRootStateObjects"]
         self.assertEqual(len(scope), 1)
-        self.assertIn(f"{BUCKET}/dev/*", scope[0]["NotResource"])
+        self.assertEqual(sorted(scope[0]["NotResource"]), sorted([BUCKET] + STATE_FILES + LOCK_FILES))
 
 
 class PushPlanRoleTest(unittest.TestCase):
@@ -139,6 +133,16 @@ class PushPlanRoleTest(unittest.TestCase):
 
     def test_secret_values_are_denied(self):
         self.assertTrue(any(st.get("Resource") == "*" for st in denies(self.doc, "secretsmanager:GetSecretValue")))
+
+    def test_s3_objects_outside_state_and_plans_are_denied_in_every_bucket(self):
+        # ReadOnlyAccess (attached to the push role, see main.tf) reads all buckets. This deny is what closes that.
+        deny = [st for st in self.doc["Statement"] if st.get("Sid") == "DenyS3OutsideStateAndPlanObjects"]
+        self.assertEqual(len(deny), 1)
+        self.assertEqual(deny[0]["Effect"], "Deny")
+        self.assertEqual(deny[0]["Action"], "s3:*")
+        self.assertIn(f"{BUCKET}/dev/*", deny[0]["NotResource"])
+        self.assertIn(f"{BUCKET}/plans/*", deny[0]["NotResource"])
+        self.assertIn(BUCKET, deny[0]["NotResource"])
 
 
 class TrustTest(unittest.TestCase):

@@ -69,6 +69,10 @@ jobs:
         if: matrix.root == 'shared'
         working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v
+      - name: Fail if rendered bootstrap policy fixtures drift from main.tf
+        if: matrix.root == 'github-terraform-apply'
+        working-directory: .
+        run: python3 -B .github/scripts/render_bootstrap_policies.py --check
       - name: Test rendered bootstrap IAM policies and trust documents
         if: matrix.root == 'github-terraform-apply'
         working-directory: .

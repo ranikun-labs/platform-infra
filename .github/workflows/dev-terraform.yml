@@ -268,4 +268,12 @@ jobs:
             -backend-config='allowed_account_ids=["124495093425"]'
       - name: Apply the reviewed plan file (no re-plan)
         working-directory: environments/dev/${{ inputs.root }}
-        run: terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"
+        # Full apply output can contain output values (the Outputs block). Keep it in a private temp file and print only
+        # the summary and error titles. Trade-off: detailed error text is not shown in this log.
+        run: |
+          log="$(mktemp)"
+          status=0
+          terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan" > "$log" 2>&1 || status=$?
+          grep -E '^(Apply complete!|Error:)' "$log" || true
+          rm -f "$log"
+          exit "$status"
