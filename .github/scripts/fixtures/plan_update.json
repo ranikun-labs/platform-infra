@@ -6,7 +6,19 @@
       "change": {
         "actions": [
           "update"
-        ]
+        ],
+        "before": {
+          "cidr_block": "10.0.0.0/16",
+          "tags": {
+            "Name": "old-SECRETVAL-1"
+          }
+        },
+        "after": {
+          "cidr_block": "10.0.0.0/16",
+          "tags": {
+            "Name": "new-SECRETVAL-2"
+          }
+        }
       }
     }
   ],

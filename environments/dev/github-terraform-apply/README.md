@@ -1,5 +1,7 @@
 # DEV Terraform apply role (one-time administrator bootstrap)
 
+Rule for the DEV tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`): configuration values only. Never put passwords, tokens, or keys in them. Keep secrets in their own secret store and reference them by name or ARN.
+
 This root creates the GitHub OIDC role that the approved DEV apply job assumes. It is applied **once, by an administrator, by hand**. CI never plans or applies this root. Its state key (`dev/github-terraform-apply/terraform.tfstate`) is outside the apply role's S3 grant, so the role cannot change its own definition.
 
 Do not apply it from this branch without the Owner's approval of the exact role permissions.

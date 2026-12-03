@@ -38,6 +38,18 @@ class DestroyGateTest(unittest.TestCase):
         self.assertIn("update=1", result.stdout)
         self.assertIn("Destructive changes (delete or replace): 0", result.stdout)
 
+    def test_summary_lists_address_action_and_changed_attribute_names_only(self):
+        result = run_gate("plan_update.json", policy="report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("aws_vpc.main | update | changed attributes: tags", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stderr)
+
+    def test_delete_summary_never_prints_before_values(self):
+        result = run_gate("plan_delete.json", policy="report")
+        self.assertIn("aws_security_group.old | delete | changed attributes:", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stdout)
+
     def test_plain_delete_is_blocked(self):
         result = run_gate("plan_delete.json", policy="block")
         self.assertEqual(result.returncode, 1)

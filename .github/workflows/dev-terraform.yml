@@ -1,8 +1,13 @@
 name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 
-# Called by the per-root caller workflows. Pull requests: plan only, read-only role, summary only.
+# Called by the per-root caller workflows. Pull requests: plan only, read-only role, no state lock (-lock=false), summary
+# of addresses, actions and changed attribute NAMES only (no values, no plan text), and no artifact upload.
 # Push to main: plan with -out, upload the plan and its SHA-256, then the apply job runs only after an approval in the
-# dev-infra-apply environment. The apply job never re-plans; it applies the reviewed plan file after a digest check.
+# dev-infra-apply environment (main only). The apply job never re-plans; it applies the reviewed plan file after a
+# digest check.
+#
+# Rule for the tfvars secret (dev-plan environment, DEV_*_TFVARS_JSON): configuration values only. Never put passwords,
+# tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name, not as tfvars values.
 
 on:
   workflow_call:
@@ -108,7 +113,10 @@ jobs:
           if [[ "$NAT_FREE" == true ]]; then
             plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=300')
           fi
-          if ! terraform plan -input=false -lock-timeout=5m -var-file="$work/terraform.tfvars.json" \
+          # PR plans are read-only: no state lock. Push plans take the lock, since their output is applied.
+          lock_option='-lock-timeout=5m'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then lock_option='-lock=false'; fi
+          if ! terraform plan -input=false "$lock_option" -var-file="$work/terraform.tfvars.json" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
             exit 1

@@ -6,7 +6,12 @@
       "change": {
         "actions": [
           "delete"
-        ]
+        ],
+        "before": {
+          "name": "old-SECRETVAL-3",
+          "ingress": []
+        },
+        "after": null
       }
     }
   ],

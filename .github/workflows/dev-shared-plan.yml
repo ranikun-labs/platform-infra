@@ -1,4 +1,7 @@
 name: DEV shared Terraform plan and gated apply
+# tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
+# PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
+# Push to main: plan, then apply only after approval in dev-infra-apply (main only).
 
 on:
   push:
