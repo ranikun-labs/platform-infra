@@ -103,33 +103,31 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
           set -Eeuo pipefail
-          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] ||
-            { echo "Deploy blocked: release config (account, cluster, service, container, family, repository) is missing or malformed" >&2; exit 1; }
-          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] ||
-            { echo "Deploy blocked: image must be the immutable ECR digest reference of $REPOSITORY" >&2; exit 1; }
+          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
+          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
-          initial=$(describe_service) || { echo "Deploy blocked: aws ecs describe-services failed for $SERVICE" >&2; exit 1; }
-          if [[ "$(jq -r '.services[0].desiredCount' <<<"$initial")" != 0 ]]; then
+          initial=$(describe_service)
+          if [[ "$(jq -r '.services[0].desiredCount' <<<"$initial")" == 0 ]]; then
+            echo "Deploy blocked: service $SERVICE is scaled to 0 (DEV idle). Zero-desired deploy is not supported by this workflow; switch the task definition manually or wake the service first." >&2
+            exit 1
+          fi
           jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
             (.failures | length == 0) and (.services | length == 1) and
             (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
              (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
              (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
              (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
-          ' <<<"$initial" >/dev/null ||
-            { echo "Deploy blocked: service must be ACTIVE with one COMPLETED PRIMARY deployment in the expected account and region, with running == desired and no pending tasks" >&2; exit 1; }
-          fi
+          ' <<<"$initial" >/dev/null || { echo "Deploy blocked: service must be ACTIVE with desiredCount > 0, one COMPLETED PRIMARY deployment, running equal to desired, no pending tasks, in the expected ARN" >&2; exit 1; }
           previous=$(jq -r '.services[0].taskDefinition' <<<"$initial")
-          desired=$(jq -r '.services[0].desiredCount' <<<"$initial") || { echo "Deploy blocked: service description has no readable desiredCount" >&2; exit 1; }
-          task=$(aws ecs describe-task-definition --task-definition "$previous" --output json) || { echo "Deploy blocked: describe-task-definition failed for previous revision $previous" >&2; exit 1; }
+          desired=$(jq -r '.services[0].desiredCount' <<<"$initial")
+          task=$(aws ecs describe-task-definition --task-definition "$previous" --output json)
           jq -e --arg family "$FAMILY" --arg container "$CONTAINER" --arg repository "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}" '
             .taskDefinition.family == $family and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
-          ' <<<"$task" >/dev/null ||
-            { echo "Deploy blocked: previous revision $previous does not match the expected family, container, or ECR repository" >&2; exit 1; }
+          ' <<<"$task" >/dev/null || { echo "Deploy blocked: previous task definition must belong to family $FAMILY and reference the DEV repository through container $CONTAINER" >&2; exit 1; }
           # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
           # release (no new revision copies it) and any restore to it. Structural checks, not substring checks: the app
           # env SPRING_APPLICATION_JSON legitimately contains "-url" (CORS handler key). Accepts a describe-task-definition
@@ -192,253 +190,15 @@ jobs:
           if [[ "$WORKLOAD" == gateway ]]; then
             jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
           fi
-          candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text) ||
-            { echo "Deploy blocked: register-task-definition failed; no service update was sent" >&2; exit 1; }
-          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] ||
-            { echo "Deploy blocked: register-task-definition returned an unexpected ARN; no service update was sent" >&2; exit 1; }
-          if (( desired == 0 )); then
-            # desiredCount 0 path (DEV idle scale-to-zero). Separate from the >0 path. Rule: a write is sent only when the
-            # observed state proves it is ours (our captured PRIMARY deployment id on the candidate, read immediately before the
-            # write). Anything unproven ends in MANUAL ACTION REQUIRED with no write. One deadline for the whole path: forward
-            # progress stops at FORWARD_LIMIT, which leaves ZERO_RESERVE for the restore. Known limitation: a read-then-write
-            # window remains (ECS has no conditional update); a shared lock is deferred to pre-PROD.
-            ZERO_TOTAL=2100
-            ZERO_RESERVE=720
-            ZERO_DEADLINE=$((SECONDS + ZERO_TOTAL))
-            FORWARD_LIMIT=$((ZERO_DEADLINE - ZERO_RESERVE))
-            PHASE_DEADLINE=$FORWARD_LIMIT
-            main_pid=$$
-            zero_attempted=false
-            zero_uncertain=false
-            zero_done=false
-            zero_rolled_back=false
-            our_dep=""
-            CLS=""
-            CLS_DETAIL=""
-            manual() {
-              echo "MANUAL ACTION REQUIRED: $1; service=$SERVICE candidate=$candidate previous=$previous" >&2
-            }
-            # Every AWS call on this path is bounded by the current phase deadline, capped at 60 seconds.
-            zero_aws() {
-              local left=$((PHASE_DEADLINE - SECONDS))
-              (( left >= 1 )) || return 124
-              (( left <= 60 )) || left=60
-              timeout "$left" aws "$@"
-            }
-            zero_describe() {
-              zero_aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
-            }
-            zero_primary_id() {
-              jq -r '(.service // .services[0]) | [.deployments[]? | select(.status == "PRIMARY")][0].id // ""' 2>/dev/null
-            }
-            # CLS: unreadable | owned (candidate with our PRIMARY id) | restored (previous at 0/0, COMPLETED) |
-            # pending (previous, not yet moved) | foreign.
-            zero_classify() {
-              local s=$1 td pid
-              CLS=unreadable
-              jq -e '(.failures | length == 0) and (.services | length == 1)' <<<"$s" >/dev/null 2>&1 || return 0
-              td=$(jq -r '.services[0].taskDefinition' <<<"$s")
-              pid=$(zero_primary_id <<<"$s")
-              CLS_DETAIL="taskDefinition $td, PRIMARY deployment $pid"
-              if jq -e --arg previous "$previous" '
-                .services[0] | .status == "ACTIVE" and .taskDefinition == $previous and .desiredCount == 0 and
-                .runningCount == 0 and .pendingCount == 0 and (.deployments | length == 1) and
-                .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $previous and
-                .deployments[0].rolloutState == "COMPLETED"
-              ' <<<"$s" >/dev/null 2>&1; then
-                CLS=restored
-              elif [[ "$td" == "$candidate" && -n "$our_dep" && "$pid" == "$our_dep" ]]; then
-                CLS=owned
-              elif [[ "$td" == "$previous" && "$pid" == "$initial_dep" ]]; then
-                CLS=pending
-              else
-                CLS=foreign
-              fi
-            }
-            # Restore to previous at desiredCount 0. The restore is written only after a fresh read shows owned. After the
-            # write, a read failure or a foreign state is MANUAL, and "stabilized" needs a fresh restored read.
-            zero_rollback() {
-              local state resp wrote=false
-              PHASE_DEADLINE=$ZERO_DEADLINE
-              while (( SECONDS < PHASE_DEADLINE )); do
-                if ! state=$(zero_describe); then
-                  if [[ "$wrote" == true ]]; then
-                    manual "read failed after the restore write, so the restore is not confirmed"
-                    return 1
-                  fi
-                  sleep 5
-                  continue
-                fi
-                zero_classify "$state"
-                if [[ "$wrote" == false ]]; then
-                  if [[ "$CLS" == unreadable ]]; then
-                    sleep 5
-                    continue
-                  fi
-                  if [[ "$CLS" != owned ]]; then
-                    manual "service is not proven to be ours before the restore ($CLS_DETAIL)"
-                    return 1
-                  fi
-                  echo "Release failed; restoring previous task definition $previous at desiredCount 0" >&2
-                  if ! resp=$(zero_aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$previous" --desired-count 0 --output json); then
-                    zero_uncertain=true
-                    manual "restore update-service failed or its outcome is unknown"
-                    return 1
-                  fi
-                  wrote=true
-                elif [[ "$CLS" == restored ]]; then
-                  echo "Rollback stabilized on $previous at desiredCount 0" >&2
-                  return 0
-                elif [[ "$CLS" == unreadable ]]; then
-                  manual "read after the restore write was not parseable"
-                  return 1
-                elif [[ "$CLS" == foreign ]]; then
-                  manual "another release took over after the restore write ($CLS_DETAIL)"
-                  return 1
-                fi
-                sleep 10
-              done
-              manual "restore to $previous at desiredCount 0 not confirmed before the deadline"
-              return 1
-            }
-            zero_cleanup() {
-              local rc=$?
-              [[ "$BASHPID" == "$main_pid" ]] || return 0
-              if [[ "$zero_done" == true || "$zero_attempted" != true || "$zero_rolled_back" == true ]]; then
-                exit "$rc"
-              fi
-              zero_rolled_back=true
-              if [[ "$zero_uncertain" == true ]]; then
-                exit 1
-              fi
-              if [[ -n "$our_dep" ]]; then
-                zero_rollback || rc=1
-              fi
-              exit "$rc"
-            }
-            trap zero_cleanup EXIT
-            trap 'exit 143' TERM
-            trap 'exit 130' INT
-            if ! jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
-              (.failures | length == 0) and (.services | length == 1) and
-              (.services[0] | .status == "ACTIVE" and .desiredCount == 0 and
-               (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
-               (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
-               (.deployments[0].rolloutState == "COMPLETED") and .pendingCount == 0)
-            ' <<<"$initial" >/dev/null 2>&1; then
-              echo "Deploy blocked: desiredCount 0 path requires an ACTIVE service in the expected account and region with one COMPLETED PRIMARY deployment and no pending tasks" >&2
-              exit 1
-            fi
-            initial_dep=$(jq -r '[.services[0].deployments[] | select(.status == "PRIMARY")][0].id // ""' <<<"$initial")
-            if ! zero_s=$(zero_describe); then
-              echo "Deploy blocked: describe-services failed before update; no service update was sent" >&2
-              exit 1
-            fi
-            if ! jq -e --arg previous "$previous" --arg dep "$initial_dep" '
-              (.failures | length == 0) and (.services | length == 1) and
-              (.services[0] | .taskDefinition == $previous and .desiredCount == 0 and .status == "ACTIVE" and
-               (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED" and
-               ([.deployments[] | select(.status == "PRIMARY")][0].id == $dep))
-            ' <<<"$zero_s" >/dev/null 2>&1; then
-              echo "Deploy aborted: another release took over before update ($(zero_classify "$zero_s"; echo "$CLS_DETAIL")); service not touched" >&2
-              exit 1
-            fi
-            zero_attempted=true
-            if ! resp=$(zero_aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" --desired-count 1 --output json); then
-              zero_uncertain=true
-              manual "update-service result is unknown (call failed or response lost); nothing was restored"
-              exit 1
-            fi
-            our_dep=$(zero_primary_id <<<"$resp")
-            if [[ -z "$our_dep" ]]; then
-              zero_uncertain=true
-              manual "update-service response has no PRIMARY deployment id; nothing was restored"
-              exit 1
-            fi
-            echo "Candidate $candidate sent with PRIMARY deployment $our_dep; waiting for one healthy task"
-            up_ok=false
-            while (( SECONDS < FORWARD_LIMIT )); do
-              if ! s=$(zero_describe); then
-                sleep 10
-                continue
-              fi
-              zero_classify "$s"
-              if [[ "$CLS" == owned ]]; then
-                if jq -e 'any(.services[0].deployments[]; .rolloutState == "FAILED")' <<<"$s" >/dev/null; then
-                  echo "Zero-desired release failed: candidate rollout reported FAILED" >&2
-                  exit 1
-                fi
-                if ! jq -e '.services[0].desiredCount == 1' <<<"$s" >/dev/null; then
-                  echo "Zero-desired release failed: desiredCount changed externally during the candidate check" >&2
-                  exit 1
-                fi
-                if jq -e '.services[0] | (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED" and .runningCount == 1 and .pendingCount == 0' <<<"$s" >/dev/null; then
-                  up_ok=true
-                  break
-                fi
-              elif [[ "$CLS" == foreign ]]; then
-                echo "Zero-desired release failed: another release took over during the candidate check ($CLS_DETAIL)" >&2
-                exit 1
-              fi
-              sleep 10
-            done
-            if [[ "$up_ok" != true ]]; then
-              echo "Zero-desired release timed out waiting for the candidate task to become healthy" >&2
-              exit 1
-            fi
-            echo "Candidate $candidate is COMPLETED with one running task; scaling back to desiredCount 0"
-            if ! s=$(zero_describe); then
-              echo "Zero-desired release failed: describe-services failed before scale-down" >&2
-              exit 1
-            fi
-            zero_classify "$s"
-            if [[ "$CLS" != owned ]]; then
-              echo "Zero-desired release failed: service not proven to be ours before scale-down ($CLS_DETAIL); service not scaled down" >&2
-              exit 1
-            fi
-            if ! resp=$(zero_aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --desired-count 0 --output json); then
-              zero_uncertain=true
-              manual "scale-down update-service result is unknown"
-              exit 1
-            fi
-            while (( SECONDS < FORWARD_LIMIT )); do
-              if ! s=$(zero_describe); then
-                sleep 10
-                continue
-              fi
-              zero_classify "$s"
-              if [[ "$CLS" == owned ]]; then
-                if jq -e --arg candidate "$candidate" --arg dep "$our_dep" '
-                  .services[0] | .status == "ACTIVE" and .taskDefinition == $candidate and .desiredCount == 0 and
-                  .runningCount == 0 and .pendingCount == 0 and (.deployments | length == 1) and
-                  .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and
-                  .deployments[0].id == $dep and .deployments[0].rolloutState == "COMPLETED"
-                ' <<<"$s" >/dev/null; then
-                  zero_done=true
-                  echo "Zero-desired release completed: $candidate, desiredCount 0, no running tasks"
-                  exit 0
-                fi
-                if jq -e 'any(.services[0].deployments[]; .rolloutState == "FAILED")' <<<"$s" >/dev/null; then
-                  echo "Scale-down failed: candidate rollout reported FAILED" >&2
-                  exit 1
-                fi
-              elif [[ "$CLS" == foreign ]]; then
-                echo "Scale-down failed: another release took over during scale-down ($CLS_DETAIL)" >&2
-                exit 1
-              fi
-              sleep 10
-            done
-            echo "Scale-down to desiredCount 0 timed out" >&2
-            exit 1
-          fi
+          candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
+          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] || { echo "Deploy blocked: register-task-definition returned an unexpected ARN" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
-          current=$(describe_service) || { echo "Deploy blocked: describe-services failed during recheck; no service update was sent" >&2; exit 1; }
+          current=$(describe_service)
           jq -e --arg previous "$previous" --argjson desired "$desired" '
             (.failures | length == 0) and (.services | length == 1) and
             (.services[0] | .taskDefinition == $previous and .desiredCount == $desired and
              (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED")
-          ' <<<"$current" >/dev/null ||
-            { echo "Deploy blocked: service changed between the first check and the recheck (taskDefinition, desiredCount or deployment); no service update was sent" >&2; exit 1; }
+          ' <<<"$current" >/dev/null || { echo "Deploy blocked: another release took over before update; service state changed since the initial check" >&2; exit 1; }
           attempted=false
           rollback() {
             code=$?
@@ -497,8 +257,7 @@ jobs:
               (.failures | length == 0) and (.services | length == 1) and
               (.services[0] | .taskDefinition == $candidate and .desiredCount == $desired and
                any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate and .rolloutState != "FAILED"))
-            ' <<<"$state" >/dev/null ||
-            { echo "Deployment failed: candidate $candidate is not the PRIMARY revision at desiredCount $desired without a FAILED rollout" >&2; false; }
+            ' <<<"$state" >/dev/null || { echo "Deploy blocked: candidate $candidate is not the PRIMARY revision at desiredCount $desired without a FAILED rollout" >&2; false; }
             if jq -e --arg candidate "$candidate" --argjson desired "$desired" '
               .services[0] | (.deployments | length == 1) and
               .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and
