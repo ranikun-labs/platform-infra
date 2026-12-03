@@ -103,27 +103,50 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
           set -Eeuo pipefail
-          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]]
-          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] ||
+            { echo "Deploy blocked: release config (account, cluster, service, container, family, repository) is missing or malformed" >&2; exit 1; }
+          [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] ||
+            { echo "Deploy blocked: image must be the immutable ECR digest reference of $REPOSITORY" >&2; exit 1; }
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
-          initial=$(describe_service)
-          jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
-            (.failures | length == 0) and (.services | length == 1) and
-            (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
-             (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
-             (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
-             (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
-          ' <<<"$initial" >/dev/null
+          initial=$(describe_service) || { echo "Deploy blocked: aws ecs describe-services failed for $SERVICE" >&2; exit 1; }
+          desired=$(jq -r '.services[0].desiredCount' <<<"$initial") ||
+            { echo "Deploy blocked: service description has no readable desiredCount" >&2; exit 1; }
+          [[ "$desired" =~ ^[0-9]+$ ]] ||
+            { echo "Deploy blocked: desiredCount '$desired' is not a non-negative integer" >&2; exit 1; }
+          # mode=normal: desired > 0, update in place (unchanged behavior). mode=zero: DEV scaled to 0 while idle;
+          # run the candidate for one task to prove health, then scale back to 0.
+          mode=normal
+          if (( desired == 0 )); then mode=zero; fi
+          if [[ "$mode" == normal ]]; then
+            jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
+              (.failures | length == 0) and (.services | length == 1) and
+              (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
+               (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
+               (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
+               (.deployments[0].rolloutState == "COMPLETED") and .runningCount == .desiredCount and .pendingCount == 0)
+            ' <<<"$initial" >/dev/null ||
+              { echo "Deploy blocked: service must be ACTIVE with one COMPLETED PRIMARY deployment in the expected account and region, with running == desired and no pending tasks" >&2; exit 1; }
+          else
+            jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
+              (.failures | length == 0) and (.services | length == 1) and
+              (.services[0] | .status == "ACTIVE" and .desiredCount == 0 and
+               (.serviceArn | startswith("arn:aws:ecs:" + $region + ":" + $account + ":service/")) and
+               (.deployments | length == 1) and (.deployments[0].status == "PRIMARY") and
+               (.deployments[0].rolloutState == "COMPLETED") and .pendingCount == 0)
+            ' <<<"$initial" >/dev/null ||
+              { echo "Deploy blocked: desiredCount 0 path requires an ACTIVE service in the expected account and region with one COMPLETED PRIMARY deployment and no pending tasks" >&2; exit 1; }
+          fi
           previous=$(jq -r '.services[0].taskDefinition' <<<"$initial")
-          desired=$(jq -r '.services[0].desiredCount' <<<"$initial")
-          task=$(aws ecs describe-task-definition --task-definition "$previous" --output json)
+          task=$(aws ecs describe-task-definition --task-definition "$previous" --output json) ||
+            { echo "Deploy blocked: describe-task-definition failed for previous revision $previous" >&2; exit 1; }
           jq -e --arg family "$FAMILY" --arg container "$CONTAINER" --arg repository "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}" '
             .taskDefinition.family == $family and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container)] | length == 1) and
             ([.taskDefinition.containerDefinitions[] | select(.name == $container) | .image | split("@")[0] | split(":")[0]] == [$repository])
-          ' <<<"$task" >/dev/null
+          ' <<<"$task" >/dev/null ||
+            { echo "Deploy blocked: previous revision $previous does not match the expected family, container, or ECR repository" >&2; exit 1; }
           # Gateway only: the previous revision is also the rollback target, so a Quick Tunnel there blocks both the
           # release (no new revision copies it) and any restore to it. Structural checks, not substring checks: the app
           # env SPRING_APPLICATION_JSON legitimately contains "-url" (CORS handler key). Accepts a describe-task-definition
@@ -186,22 +209,52 @@ jobs:
           if [[ "$WORKLOAD" == gateway ]]; then
             jq -e --arg app "$CONTAINER" "$quick_tunnel_filter" "$RUNNER_TEMP/task-definition.json" >/dev/null || { echo "Gateway release blocked: candidate definition carries a Quick Tunnel" >&2; exit 1; }
           fi
-          candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
-          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]]
+          candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text) ||
+            { echo "Deploy blocked: register-task-definition failed; no service update was sent" >&2; exit 1; }
+          [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] ||
+            { echo "Deploy blocked: register-task-definition returned an unexpected ARN; no service update was sent" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
-          current=$(describe_service)
+          current=$(describe_service) || { echo "Deploy blocked: describe-services failed during recheck; no service update was sent" >&2; exit 1; }
           jq -e --arg previous "$previous" --argjson desired "$desired" '
             (.failures | length == 0) and (.services | length == 1) and
             (.services[0] | .taskDefinition == $previous and .desiredCount == $desired and
              (.deployments | length == 1) and .deployments[0].rolloutState == "COMPLETED")
-          ' <<<"$current" >/dev/null
+          ' <<<"$current" >/dev/null ||
+            { echo "Deploy blocked: service changed between the first check and the recheck (taskDefinition, desiredCount or deployment); no service update was sent" >&2; exit 1; }
           attempted=false
           rollback() {
             code=$?
             trap - ERR
             if [[ "$attempted" == true ]]; then
               state=$(describe_service || true)
-              if jq -e --arg candidate "$candidate" --argjson desired "$desired" '
+              if [[ "$mode" == zero ]]; then
+                # Zero path: restore previous at desiredCount 0 and wait for no tasks. Skipped if taskDefinition
+                # is no longer this candidate, so a release that landed meanwhile is not overwritten.
+                if jq -e --arg candidate "$candidate" '(.services | length == 1) and (.services[0].taskDefinition == $candidate)' <<<"$state" >/dev/null 2>&1; then
+                  echo "Release failed; restoring previous task definition $previous at desiredCount 0" >&2
+                  if aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$previous" --desired-count 0 >/dev/null; then
+                    restored=false
+                    for ((j=0; j<60; j++)); do
+                      state=$(describe_service || true)
+                      if jq -e --arg previous "$previous" '
+                        (.failures | length == 0) and (.services | length == 1) and
+                        (.services[0] | .taskDefinition == $previous and .desiredCount == 0 and
+                         .runningCount == 0 and .pendingCount == 0)
+                      ' <<<"$state" >/dev/null 2>&1; then
+                        restored=true
+                        echo "Rollback stabilized on $previous at desiredCount 0" >&2
+                        break
+                      fi
+                      sleep 10
+                    done
+                    [[ "$restored" == true ]] || echo "Rollback requested but did not reach desiredCount 0 with no tasks within 10 minutes" >&2
+                  else
+                    echo "Rollback request failed" >&2
+                  fi
+                else
+                  echo "Release failed; service state unreadable or changed externally, so rollback was skipped" >&2
+                fi
+              elif jq -e --arg candidate "$candidate" --argjson desired "$desired" '
                 (.services | length == 1) and (.services[0] | .taskDefinition == $candidate and
                  .desiredCount == $desired and any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
               ' <<<"$state" >/dev/null 2>&1; then
@@ -235,6 +288,62 @@ jobs:
           }
           trap rollback ERR
           attempted=true
+          if [[ "$mode" == zero ]]; then
+            # Idle scale-to-zero: the idle alarm may fire while this path runs. The only external desiredCount
+            # change tolerated is the final scale-down to 0 (no alarm API calls here). Any other external desired
+            # change, or a FAILED rollout, is a failure -> rollback to previous at desiredCount 0.
+            aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" --desired-count 1 >/dev/null
+            up_ok=false
+            for ((i=0; i<60; i++)); do
+              state=$(describe_service)
+              # ECS reads can briefly show the old revision after an accepted update (first minute only).
+              if (( i < 6 )) && jq -e --arg previous "$previous" '.services[0].taskDefinition == $previous' <<<"$state" >/dev/null; then
+                sleep 10
+                continue
+              fi
+              jq -e --arg candidate "$candidate" '
+                (.failures | length == 0) and (.services | length == 1) and
+                (.services[0] | .status == "ACTIVE" and .taskDefinition == $candidate and .desiredCount == 1)
+              ' <<<"$state" >/dev/null || { echo "Zero-desired release failed: service taskDefinition or desiredCount changed externally during the candidate check" >&2; false; }
+              if jq -e 'any(.services[0].deployments[]; .rolloutState == "FAILED")' <<<"$state" >/dev/null; then
+                echo "Zero-desired release failed: candidate rollout reported FAILED" >&2
+                false
+              fi
+              if jq -e --arg candidate "$candidate" '
+                .services[0] | (.deployments | length == 1) and .deployments[0].status == "PRIMARY" and
+                .deployments[0].taskDefinition == $candidate and .deployments[0].rolloutState == "COMPLETED" and
+                .runningCount == 1 and .pendingCount == 0
+              ' <<<"$state" >/dev/null; then
+                up_ok=true
+                break
+              fi
+              sleep 10
+            done
+            [[ "$up_ok" == true ]] || { echo "Zero-desired release timed out waiting for the candidate task to become healthy" >&2; false; }
+            echo "Candidate $candidate is COMPLETED with one running task; scaling back to desiredCount 0"
+            aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --desired-count 0 >/dev/null
+            for ((k=0; k<60; k++)); do
+              state=$(describe_service)
+              if (( k < 6 )) && jq -e --arg candidate "$candidate" '.services[0] | .taskDefinition == $candidate and .desiredCount == 1' <<<"$state" >/dev/null; then
+                sleep 10
+                continue
+              fi
+              if jq -e --arg candidate "$candidate" '
+                (.failures | length == 0) and (.services | length == 1) and
+                (.services[0] | .taskDefinition == $candidate and .desiredCount == 0 and .runningCount == 0 and .pendingCount == 0)
+              ' <<<"$state" >/dev/null; then
+                echo "Zero-desired release completed: $candidate, desiredCount 0, no running tasks"
+                exit 0
+              fi
+              # Only desiredCount 0 is acceptable here (our final scale-down, or an external 0); anything else is drift.
+              jq -e --arg candidate "$candidate" '(.failures | length == 0) and (.services | length == 1) and
+                (.services[0] | .taskDefinition == $candidate and .desiredCount == 0)' <<<"$state" >/dev/null ||
+                { echo "Scale-down failed: service taskDefinition or desiredCount changed externally during scale-down" >&2; false; }
+              sleep 10
+            done
+            echo "Scale-down to desiredCount 0 timed out" >&2
+            false
+          fi
           aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null
           for ((i=0; i<120; i++)); do
             state=$(describe_service)
