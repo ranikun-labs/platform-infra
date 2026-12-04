@@ -94,6 +94,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-plan-${{ inputs.root }}
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
@@ -220,6 +221,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-apply-${{ inputs.root }}
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'

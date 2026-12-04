@@ -131,6 +131,13 @@ class RoleSeparationTest(unittest.TestCase):
         self.assertEqual(self.plan_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
         self.assertEqual(self.apply_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
 
+    def test_every_ci_role_assumption_sets_a_run_scoped_session_name(self):
+        # CloudTrail correlates actions by this session name (run id, attempt, job tag) plus the OIDC sub.
+        prefix = "role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-"
+        self.assertEqual(self.plan_job.count(prefix + "plan-${{ inputs.root }}"), 1)
+        self.assertEqual(self.apply_job.count(prefix + "apply-${{ inputs.root }}"), 1)
+        self.assertEqual(self.text.count("role-session-name:"), self.text.count("role-to-assume:"))
+
     def test_old_per_purpose_role_variables_are_gone(self):
         for old in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", "DEV_TERRAFORM_APPLY_ROLE_ARN"):
             self.assertNotIn(old, self.text, old)

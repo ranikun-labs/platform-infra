@@ -28,7 +28,10 @@ DEV Terraform의 AWS 역할을 목적별 3개(PR plan, push plan, apply)에서 *
 2. **포크 PR은 차단된다.** 포크 PR은 기본적으로 OIDC 토큰을 받지 못한다. 또 `sub`가 이 저장소의 ID(owner 211108135, repo 1416285118)에 고정되어 다른 저장소의 토큰은 신뢰 정책에서 거부된다.
 3. **읽기 전용은 IAM이 아니라 워크플로가 보장한다.** PR plan은 `-lock=false`를 쓰고 apply 단계가 없다. 워크플로 파일이 바뀌면 이 보장도 바뀔 수 있다. 워크플로 변경은 리뷰를 거친다.
 4. **apply 승인 게이트가 유일한 통제다.** `dev-infra-apply`의 branch 정책(main만), required reviewer(Owner), 그리고 워크플로의 destroy guard(`plan_destroy_gate.sh`)가 통제 수단이다. IAM에는 destroy 제한이 없다.
-5. **감사 추적이 약해진다.** 세 역할을 쓰면 CloudTrail에서 호출 목적을 역할 이름으로 구분할 수 있었다. 지금은 역할 이름이 같으므로 GitHub 실행 ID와 `sub` 클레임으로 구분한다.
+5. **감사 추적이 약해진다.** 세 역할을 쓰면 CloudTrail에서 호출 목적을 역할 이름으로 구분할 수 있었다. 지금은 역할 이름이 같으므로 세션 이름으로 구분한다.
+   - 모든 `configure-aws-credentials` 단계는 `role-session-name`을 `gha-<run_id>-<run_attempt>-<job 태그>`로 설정한다. job 태그는 `plan-shared`, `plan-platform`, `apply-shared`, `apply-platform` 중 하나다(루트별로 나뉜다).
+   - CloudTrail에서 한 실행의 호출은 이 세션 이름(실행 ID와 attempt)으로 묶인다. 어떤 environment에서 나온 호출인지는 같은 실행의 GitHub Actions 로그와 OIDC `sub` 클레임(`dev-plan-pr`, `dev-plan`, `dev-infra-apply`)으로 대조한다.
+   - 미확인: `sub` 클레임이 CloudTrail 이벤트에 그대로 기록되는지는 이 결정 문서 작성 시점에 실제 이벤트로 확인하지 않았다. 확인 전까지 environment 구분은 GitHub 쪽 기록에 의존한다.
 
 ## 재검토 조건
 
