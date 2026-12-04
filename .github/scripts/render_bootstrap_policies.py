@@ -28,11 +28,7 @@ RENDERED = ROOT / "tests" / "rendered"
 
 # Fixture name -> data source name in main.tf.
 DOCUMENTS = {
-    "apply_trust": "apply_trust",
-    "pr_plan_trust": "pr_plan_trust",
-    "push_plan_trust": "push_plan_trust",
-    "pr_plan_inline": "pr_plan_inline",
-    "push_plan_inline": "push_plan_inline",
+    "ci_trust": "ci_trust",
 }
 
 # Values are config only (no secrets). They match the defaults and the account already in committed files.

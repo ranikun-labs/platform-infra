@@ -1,6 +1,6 @@
 name: DEV platform Terraform plan and gated apply
 # tfvars secret rule: DEV_PLATFORM_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Roles: PRs use DEV_TERRAFORM_PR_PLAN_ROLE_ARN; main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN. Apply uses DEV_TERRAFORM_APPLY_ROLE_ARN.
+# Role: every job uses DEV_TERRAFORM_CI_ROLE_ARN. PRs run in dev-plan-pr; main pushes run in dev-plan; apply runs in dev-infra-apply.
 # PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
 # Push to main: plan, then apply only after approval in dev-infra-apply (main only).
 

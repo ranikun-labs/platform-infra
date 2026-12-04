@@ -101,6 +101,7 @@ Git은 `main` 하나를 정본으로 두고 작업별 짧은 브랜치/PR을 사
 ## 7. 더 자세한 문서
 
 - **[인프라 소유권·독립 운영 계약](docs/ownership-and-isolation.md)** — 구현 시 지켜야 하는 책임과 검증 항목
+- **[ADR 0001 — DEV Terraform CI 역할 1개(관리자 권한)](docs/decisions/0001-dev-ci-single-admin-role.md)** — DEV CI 역할 통합 결정, 트레이드오프, 재검토 조건, 부트스트랩 절차 (`environments/dev/github-terraform-apply/README.md`)
 - [ADR-0022 — AWS V1 인프라 목표](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0022-aws-v1-mvp-primary-runtime.md)
 - [ADR-0020 — PostgreSQL 스키마 소유권](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0020-shared-platform-postgresql-schema-ownership.md)
 - [AWS V1 배포 설계](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/architecture/backend-service-foundation/aws-v1-mvp-deployment-plan.md)
