@@ -107,7 +107,9 @@ class DestroyGateTest(unittest.TestCase):
 
 
 class RoleSeparationTest(unittest.TestCase):
-    """Each job uses only its own role variable, and each plan step is guarded by its event."""
+    """One CI role variable for every job. The GitHub environment per job is the only separator."""
+
+    ROLE_VAR = "DEV_TERRAFORM_CI_ROLE_ARN"
 
     @classmethod
     def setUpClass(cls):
@@ -115,49 +117,30 @@ class RoleSeparationTest(unittest.TestCase):
         cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
         cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
 
-    @staticmethod
-    def steps(job_text):
-        # Each step starts with "      - "; return the step blocks as strings.
-        return ["      - " + block for block in job_text.split("\n      - ")[1:]]
-
-    def role_steps(self):
-        found = {}
-        for block in self.steps(self.plan_job):
-            for role in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"):
-                if f"role-to-assume: ${{{{ vars.{role} }}}}" in block:
-                    found[role] = block
-        return found
-
     def test_plan_job_environment_is_push_only_for_the_push_plan_environment(self):
-        # Only a main push may use dev-plan (push role). PR and workflow_dispatch use dev-plan-pr.
+        # Only a main push may use dev-plan. PR and workflow_dispatch use dev-plan-pr.
         self.assertIn("environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}", self.plan_job)
         self.assertNotIn("plan_environment", self.text)
 
-    def test_workflow_dispatch_is_read_only_and_never_gets_the_push_role(self):
+    def test_plan_job_is_read_only_outside_main_pushes(self):
         self.assertIn("READ_ONLY: ${{ github.event_name != 'push' }}", self.plan_job)
         self.assertIn('if [[ "$READ_ONLY" == true ]]; then lock_option=\'-lock=false\'; fi', self.plan_job)
         self.assertNotIn("workflow_dispatch", self.text.split("on:", 1)[1].split("permissions:", 1)[0].replace("workflow_call", ""))
-        block = self.role_steps()["DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"]
-        self.assertIn("if: ${{ github.event_name == 'push' }}", block)
-        self.assertNotIn("!= 'push'", block)
 
-    def test_pr_plan_step_uses_only_the_pr_plan_role_and_runs_on_pull_requests(self):
-        block = self.role_steps()["DEV_TERRAFORM_PR_PLAN_ROLE_ARN"]
-        self.assertIn("if: ${{ github.event_name != 'push' }}", block)
-        self.assertNotIn("DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", block)
+    def test_every_job_uses_the_single_ci_role_variable(self):
+        self.assertEqual(self.plan_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
+        self.assertEqual(self.apply_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
 
-    def test_push_plan_step_uses_only_the_push_plan_role_and_skips_pull_requests(self):
-        block = self.role_steps()["DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN"]
-        self.assertIn("if: ${{ github.event_name == 'push' }}", block)
-        self.assertNotIn("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", block)
+    def test_old_per_purpose_role_variables_are_gone(self):
+        for old in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", "DEV_TERRAFORM_APPLY_ROLE_ARN"):
+            self.assertNotIn(old, self.text, old)
 
-    def test_plan_job_never_uses_the_apply_role(self):
-        self.assertNotIn("DEV_TERRAFORM_APPLY_ROLE_ARN", self.plan_job)
+    def test_plan_job_fails_clearly_when_the_role_variable_is_missing(self):
+        self.assertIn("Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN", self.plan_job)
+        self.assertIn("Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN", self.apply_job)
 
-    def test_apply_job_uses_only_the_apply_role_variable(self):
-        self.assertIn("role-to-assume: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}", self.apply_job)
-        self.assertNotIn("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", self.apply_job)
-        self.assertNotIn("DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", self.apply_job)
+    def test_identity_checks_compare_with_the_ci_role(self):
+        self.assertEqual(self.text.count(f"EXPECTED_ROLE_ARN: ${{{{ vars.{self.ROLE_VAR} }}}}"), 2)
 
     def test_apply_runs_only_on_main_push_in_the_dev_infra_apply_environment(self):
         self.assertIn("environment: dev-infra-apply", self.apply_job)

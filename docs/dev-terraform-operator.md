@@ -19,4 +19,6 @@ rm -rf -- "$inspect_dir"
 scripts/dev-terraform apply carelog /private/path/carelog.tfplan REVIEWED_64_CHARACTER_SHA256
 ```
 
+The CI role that GitHub Actions uses (`DEV_TERRAFORM_CI_ROLE_ARN`) is a separate, Owner-approved bootstrap; its decision record is [docs/decisions/0001-dev-ci-single-admin-role.md](decisions/0001-dev-ci-single-admin-role.md). This local operator path does not use it.
+
 Plan and `.dev-context` files are sensitive: keep them in a private location outside the repository, do not upload or commit them, and delete both after use. The context file binds the intended root, role, account and backend to the digest for accidental mismatch detection; it is not a signature or proof of approval. The apply command checks the supplied reviewed digest against a private copy and applies those exact bytes. Treat the printed digest as a confirmation of the reviewed file, not as approval. Terraform may reject stale plans; generate and review a new plan rather than bypassing that check. Verify the identity, backend and plan contents independently before approval. Do not expose plan output or variable values in shared logs.

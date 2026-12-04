@@ -46,30 +46,13 @@ variable "github_repository_id" {
   }
 }
 
-variable "apply_role_name" {
-  type    = string
-  default = "ranikun-dev-terraform-apply"
+variable "ci_role_name" {
+  description = "The single DEV Terraform CI role (PR plan, main-push plan, approved apply). Value for DEV_TERRAFORM_CI_ROLE_ARN."
+  type        = string
+  default     = "ranikun-dev-terraform-ci"
   validation {
-    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.apply_role_name))
-    error_message = "apply_role_name must start with ranikun-dev-."
-  }
-}
-
-variable "pr_plan_role_name" {
-  type    = string
-  default = "ranikun-dev-terraform-pr-plan"
-  validation {
-    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.pr_plan_role_name))
-    error_message = "pr_plan_role_name must start with ranikun-dev-."
-  }
-}
-
-variable "push_plan_role_name" {
-  type    = string
-  default = "ranikun-dev-terraform-push-plan"
-  validation {
-    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.push_plan_role_name))
-    error_message = "push_plan_role_name must start with ranikun-dev-."
+    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.ci_role_name))
+    error_message = "ci_role_name must start with ranikun-dev-."
   }
 }
 

@@ -1,8 +1,7 @@
 name: DEV shared Terraform plan and gated apply
 # tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Roles: PRs and workflow_dispatch use DEV_TERRAFORM_PR_PLAN_ROLE_ARN (read-only, dev-plan-pr, -lock=false, no storage).
-# Only main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN (dev-plan, main only).
-# Apply only after approval in dev-infra-apply (main only), using DEV_TERRAFORM_APPLY_ROLE_ARN.
+# Role: every job uses DEV_TERRAFORM_CI_ROLE_ARN. PRs and workflow_dispatch run in dev-plan-pr (-lock=false, no apply).
+# Main pushes run in dev-plan. Apply only after approval in dev-infra-apply (main only).
 
 on:
   push:
