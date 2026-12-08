@@ -87,6 +87,10 @@ jobs:
         if: matrix.root == 'github-terraform-apply'
         working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_apply_log_filter.py' -v
+      - name: Test DEV GitHub settings environment check (fail-closed edge inputs)
+        if: matrix.root == 'github-terraform-apply'
+        working-directory: .
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_check_dev_github_settings_environment.py' -v
       - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
         if: matrix.root == 'platform'
         working-directory: .

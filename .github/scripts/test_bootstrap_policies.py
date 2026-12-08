@@ -63,8 +63,6 @@ class CiRoleTrustTest(unittest.TestCase):
         self.assertEqual(sorted(self.st["Condition"].keys()), ["StringEquals"])
 
 
-
-
 SETTINGS_KEY = "dev/github-repo-settings/terraform.tfstate"
 SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
 SETTINGS_SUB = PREFIX + "dev-github-settings"
