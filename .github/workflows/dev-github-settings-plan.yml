@@ -1,9 +1,9 @@
 name: DEV GitHub repo settings plan
 
 # GitHub 저장소 설정(environments/dev/github-repo-settings)을 검사한다.
-# - pull_request: 형식·정적 검사만 한다. App 비밀값을 PR 코드에 주지 않는다.
-#   같은 저장소 PR은 workflow가 secrets를 읽을 수 있으므로, PR 코드가 App 개인키를 빼 가는 경로를 막는다.
-# - push to main: 실제 plan을 실행해 결과를 Job Summary에 남긴다. 적용은 하지 않는다(적용은 apply 워크플로, Owner 승인).
+# - pull_request: 형식·정적 검사만 한다. 비밀값과 승인 environment를 쓰지 않는다.
+#   PR 코드가 App 비밀값을 읽으면 안 되므로 PR 단계는 비밀값에 접근하지 않는다.
+# - push to main: 승인 environment dev-github-settings(Owner 승인)를 거쳐 plan만 실행하고 결과를 Job Summary에 남긴다. 적용은 하지 않는다.
 
 on:
   pull_request:
@@ -24,7 +24,7 @@ permissions: {}
 
 jobs:
   validate:
-    name: Format and validate (no credentials)
+    name: Format and validate (no secrets, no environment)
     if: ${{ github.event_name == 'pull_request' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -55,6 +55,8 @@ jobs:
     if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 승인 environment. App 비밀값은 이 environment 안에서만 읽힌다. Owner가 required reviewer다.
+    environment: dev-github-settings
     permissions:
       contents: read
     concurrency:
@@ -63,10 +65,6 @@ jobs:
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
-      # App 인증 값. 개인키는 secret, installation ID는 non-secret variable이다. 코드에는 값이 없다.
-      TF_VAR_github_app_id: ${{ secrets.GH_SETTINGS_APP_ID }}
-      TF_VAR_github_app_installation_id: ${{ vars.GH_SETTINGS_APP_INSTALLATION_ID }}
-      TF_VAR_github_app_pem_file: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
     defaults:
       run:
         shell: bash
@@ -78,12 +76,21 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Require App credentials
-        run: |
-          set -euo pipefail
-          [[ -n "$TF_VAR_github_app_id" ]] || { echo 'Missing secret GH_SETTINGS_APP_ID' >&2; exit 1; }
-          [[ -n "$TF_VAR_github_app_installation_id" ]] || { echo 'Missing variable GH_SETTINGS_APP_INSTALLATION_ID' >&2; exit 1; }
-          [[ -n "$TF_VAR_github_app_pem_file" ]] || { echo 'Missing secret GH_SETTINGS_APP_PRIVATE_KEY' >&2; exit 1; }
+      - name: Mint short-lived GitHub App token
+        id: app-token
+        # TODO(pin): 이 줄의 SHA와 태그를 확인하지 못했다(actions/create-github-app-token 조회 403). 추정 SHA를 넣지 않는다.
+        # 확인 전에는 이 줄이 실패해서 아무 것도 실행되지 않는다(fail-closed).
+        uses: actions/create-github-app-token@TODO-VERIFY-SHA # TODO: vX.Y.Z
+        with:
+          app-id: ${{ secrets.GH_SETTINGS_APP_ID }}
+          private-key: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
+          owner: ranikun-labs
+          repositories: |
+            finance-harness-be
+            platform-services
+            carelog-be
+            carelog-fe
+            finance-harness-fe
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings
         run: |
@@ -94,10 +101,16 @@ jobs:
             -backend-config='allowed_account_ids=["124495093425"]'
       - name: Plan (no apply)
         working-directory: environments/dev/github-repo-settings
+        env:
+          TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          terraform plan -input=false -lock=true -no-color -detailed-exitcode > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
-          status=${status:-0}
-          # 0: 변경 없음, 2: 변경 있음(보고만), 그 밖: 실패
-          if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
-          { echo '## GitHub repo settings plan (report only)'; echo '```'; grep -E '^(  #|Plan:|No changes)' "${RUNNER_TEMP}/plan.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          terraform plan -input=false -lock=true -no-color -out="${RUNNER_TEMP}/plan.tfplan" > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
+          {
+            echo '## GitHub repo settings plan (report only, 민감값은 Terraform이 가린다)'
+            echo '```'
+            terraform show -no-color "${RUNNER_TEMP}/plan.tfplan"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -53,43 +53,12 @@ resource "github_repository_environment" "this" {
   repository  = each.value.repo
   environment = each.value.env
 
-  dynamic "reviewers" {
-    for_each = length(var.environment_reviewer_user_ids) > 0 ? [1] : []
-    content {
-      users = var.environment_reviewer_user_ids
-    }
-  }
-
-  dynamic "deployment_branch_policy" {
-    for_each = var.environment_deployment_branches == null ? [] : [1]
-    content {
-      protected_branches     = false
-      custom_branch_policies = true
-    }
-  }
-
-  # 환경 삭제는 그 환경의 secrets·variables·보호 규칙까지 지운다. 목록에서 빼도 삭제되지 않게 막는다.
+  # reviewers와 배포 브랜치 정책은 1단계에서 관리하지 않는다. 현재 값을 읽을 수 없어(403) 덮어쓰지 않는다.
+  # 나중에 관리하려면 현재 값을 확인한 뒤 이 줄을 지우고 값을 코드에 넣는 PR을 연다.
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = [reviewers, deployment_branch_policy]
   }
-}
-
-# environment 허용 브랜치 목록: 브랜치마다 리소스 1개(custom 정책 항목).
-locals {
-  environment_branch_policies = var.environment_deployment_branches == null ? {} : {
-    for item in flatten([
-      for env_key, env in local.environments : [
-        for branch in var.environment_deployment_branches : { key = "${env_key}/${branch}", env_key = env_key, branch = branch }
-      ]
-    ]) : item.key => item
-  }
-}
-
-resource "github_repository_environment_deployment_policy" "this" {
-  for_each       = local.environment_branch_policies
-  repository     = github_repository_environment.this[each.value.env_key].repository
-  environment    = github_repository_environment.this[each.value.env_key].environment
-  branch_pattern = each.value.branch
 }
 
 # ---- dev 보호 ruleset: 삭제 금지, force push 금지, PR 필수 ---------------------------------------

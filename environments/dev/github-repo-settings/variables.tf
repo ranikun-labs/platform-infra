@@ -1,23 +1,11 @@
-# GitHub App 인증 값. 전부 CI가 TF_VAR_*로 주입한다. 코드에 기본값을 두지 않는다.
-variable "github_app_id" {
-  description = "GitHub App ID. CI: secret GH_SETTINGS_APP_ID."
+# GitHub API 토큰. CI가 승인 environment 안에서 actions/create-github-app-token으로 얻은 단기 토큰을 TF_VAR_github_token으로 넣는다.
+# 장기 App 개인키는 Terraform에 들어가지 않는다. 코드에는 값이 없다.
+variable "github_token" {
+  description = "단기 GitHub App 설치 토큰. CI: steps.app-token.outputs.token."
   type        = string
   sensitive   = true
 }
 
-variable "github_app_installation_id" {
-  description = "5개 저장소에 설치된 App의 installation ID. CI: repository variable GH_SETTINGS_APP_INSTALLATION_ID."
-  type        = string
-  sensitive   = true
-}
-
-variable "github_app_pem_file" {
-  description = "GitHub App 개인키(PEM 내용). CI: secret GH_SETTINGS_APP_PRIVATE_KEY."
-  type        = string
-  sensitive   = true
-}
-
-# 1단계 목표: 현재 상태를 그대로 표현한다. 관찰값 출처는 docs/runbooks/github-repo-settings.md.
 variable "repositories" {
   description = "관리 대상 저장소 5개의 현재 상태."
   type = map(object({
@@ -51,11 +39,12 @@ variable "repositories" {
       required_status_checks = []
       environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy"]
     }
-    # 기본 브랜치가 dev다(관찰값). dev 존재.
+    # 기본 브랜치가 dev다(관찰값). dev 존재. ruleset은 1단계에서 끈다.
+    # 2단계 전 확인: 기존 ruleset·branch protection, 필수 체크 이름(test 후보), bypass 대상.
     "carelog-be" = {
       default_branch         = "dev"
       dev_branch_exists      = true
-      dev_ruleset_enabled    = true
+      dev_ruleset_enabled    = false
       required_status_checks = ["test"]
       environments           = ["dev-carelog-publish", "dev-carelog-deploy"]
     }
@@ -76,18 +65,6 @@ variable "repositories" {
       environments           = []
     }
   }
-}
-
-variable "environment_reviewer_user_ids" {
-  description = "environment required reviewer 사용자 ID. TODO: Owner의 숫자 user ID. 현재 값을 읽을 수 없다(403)."
-  type        = list(number)
-  default     = []
-}
-
-variable "environment_deployment_branches" {
-  description = "environment 배포 허용 브랜치. null은 정책 미관리. TODO: 첫 plan으로 현재 값과 맞춘 뒤 정한다."
-  type        = list(string)
-  default     = null
 }
 
 variable "dev_required_approvals" {

@@ -336,6 +336,31 @@ class RepositoryWideContractTest(unittest.TestCase):
             self.assertNotIn("pull_request", trigger, name)
         self.assertNotIn("pull_request", read(ACTION))
 
+    def test_github_app_secrets_are_read_only_inside_the_approval_environment(self):
+        """GH_SETTINGS_ secrets and variables (GitHub App key) may only be read by a job bound to environment dev-github-settings.
+
+        A repository secret is readable by any workflow a same-repository PR adds, so the App key must stay in the environment.
+        Every workflow that mentions the prefix must read it only inside such a job, and no other file may mention it.
+        """
+        env_line = re.compile(r"^    environment: dev-github-settings\s*$", re.M)
+        ref = re.compile(r"(?:secrets|vars)\.GH_SETTINGS_")
+        mentioning = {name for name, text in all_workflow_files().items() if ref.search(text) or "GH_SETTINGS_" in text}
+        self.assertEqual(
+            mentioning,
+            {".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"},
+        )
+        for name in mentioning:
+            for job_id, block in jobs(read(REPO / name)).items():
+                if "GH_SETTINGS_" in block:
+                    self.assertRegex(block, env_line, f"{name}:{job_id} reads GH_SETTINGS_ outside dev-github-settings")
+
+    def test_the_app_environment_is_not_named_by_any_other_workflow(self):
+        users = {name for name, text in all_workflow_files().items() if "environment: dev-github-settings" in text}
+        self.assertEqual(
+            users,
+            {".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"},
+        )
+
     def test_old_per_purpose_role_variables_and_the_old_reusable_workflow_are_gone(self):
         for name, text in all_workflow_files().items():
             for old in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", "DEV_TERRAFORM_APPLY_ROLE_ARN", "dev-terraform.yml"):

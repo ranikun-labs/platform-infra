@@ -16,14 +16,8 @@ terraform {
   }
 }
 
-# GitHub App 인증. 값은 변수로 받고, CI는 GitHub Secrets/Variables에서 TF_VAR_*로 주입한다.
-# 코드에는 실제 값이 없다.
+# 인증은 단기 토큰(token)으로 한다. 장기 App 개인키(PEM)는 이 루트에 들어가지 않는다.
 provider "github" {
   owner = "ranikun-labs"
-
-  app_auth {
-    id              = var.github_app_id
-    installation_id = var.github_app_installation_id
-    pem_file        = var.github_app_pem_file
-  }
+  token = var.github_token
 }

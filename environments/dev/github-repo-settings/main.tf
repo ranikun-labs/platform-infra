@@ -3,8 +3,6 @@
 module "repo_settings" {
   source = "../../../modules/github-repo-settings"
 
-  repositories                    = var.repositories
-  environment_reviewer_user_ids   = var.environment_reviewer_user_ids
-  environment_deployment_branches = var.environment_deployment_branches
-  dev_required_approvals          = var.dev_required_approvals
+  repositories           = var.repositories
+  dev_required_approvals = var.dev_required_approvals
 }

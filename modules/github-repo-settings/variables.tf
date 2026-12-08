@@ -30,22 +30,6 @@ variable "repositories" {
   }
 }
 
-variable "environment_reviewer_user_ids" {
-  description = "모든 environment의 required reviewer 사용자 ID. TODO: Owner의 숫자 user ID를 첫 plan 전에 채운다. 현재 값은 읽을 수 없어(403) 빈 목록이다."
-  type        = list(number)
-  default     = []
-}
-
-variable "environment_deployment_branches" {
-  description = <<-EOT
-    environment 배포 허용 브랜치. null이면 deployment_branch_policy 블록을 만들지 않는다(정책 미관리).
-    TODO: 현재 environment 설정은 읽을 수 없다(403). 첫 plan 변경이 0이 되도록 맞춘 뒤 값을 정한다.
-    정책을 넣으면 그 브랜치 밖의 배포가 막힌다. 되돌리기 어렵지 않지만 배포가 멈출 수 있다.
-  EOT
-  type        = list(string)
-  default     = null
-}
-
 variable "dev_required_approvals" {
   description = "dev ruleset의 PR 승인 수. 1인 운영이면 0. TODO: Owner 결정값을 확인한다."
   type        = number

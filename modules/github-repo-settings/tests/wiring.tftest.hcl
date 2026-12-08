@@ -1,5 +1,6 @@
-# 배선 검증(mock provider, GitHub 호출 없음). 루트의 관찰된 1단계 상태와 같은 입력을 넣고 리소스 수를 확인한다.
-# import 블록은 루트에만 있으므로 여기서는 검사하지 않는다(루트 validate로 확인).
+# 배선 검증(mock provider, GitHub를 호출하지 않는다). 루트의 관찰된 1단계 상태와 같은 입력을 넣고 리소스 수만 본다.
+# import 블록은 루트에만 쓸 수 있어 여기서 검사하지 않는다(루트 validate가 확인한다).
+# 1단계 기본값은 carelog-be ruleset이 꺼져 있다. 이 테스트는 켠 입력으로 ruleset 배선만 따로 검사한다.
 mock_provider "github" {}
 
 variables {
@@ -52,12 +53,7 @@ run "observed_state_counts" {
   }
 
   assert {
-    condition     = length(github_repository_environment_deployment_policy.this) == 0
-    error_message = "배포 브랜치 정책은 기본값(null)에서 0개여야 한다(미관리)."
-  }
-
-  assert {
     condition     = length(github_repository_ruleset.dev) == 1
-    error_message = "dev ruleset은 명시적으로 켠 carelog-be 하나여야 한다."
+    error_message = "입력으로 켠 carelog-be ruleset 하나만 만들어져야 한다."
   }
 }

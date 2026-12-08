@@ -5,19 +5,33 @@
 GitHub 저장소 관리자 설정(기본 브랜치, dev 브랜치, environment, dev 보호 ruleset)을 Terraform 코드로 관리한다.
 AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래서 코드를 PR로 고치고, Owner는 plan 결과를 보고 적용만 승인한다.
 
-- 1단계(이 PR): 현재 상태를 그대로 코드로 표현한다. 기본 브랜치는 바꾸지 않는다.
-- 2단계(별도 PR): finance-harness-be, platform-services에 dev 브랜치를 만들고 기본 브랜치를 전환한다.
+- 1단계(이 PR): 현재 상태를 코드로 옮긴다. 기존 설정은 import만 하고, 값은 바꾸지 않는다(기대 결과: 변경 0).
+- 2단계(별도 PR): finance-harness-be, platform-services에 dev 브랜치를 만들고 기본 브랜치를 전환한다. carelog-be dev ruleset도 이때 켠다.
 
 ## 코드 위치
 
 - 루트: `environments/dev/github-repo-settings/` (state key `dev/github-repo-settings/terraform.tfstate`)
 - 모듈: `modules/github-repo-settings/` (리소스 정의, 배선 테스트 `tests/wiring.tftest.hcl`)
-- 워크플로: `.github/workflows/dev-github-settings-plan.yml` (PR 검증, main 푸시 plan 보고)
-- 워크플로: `.github/workflows/dev-github-settings-apply.yml` (수동 실행, plan 후 승인된 plan만 적용)
+- 워크플로: `.github/workflows/dev-github-settings-plan.yml`
+  - PR: 형식·validate만 한다. 비밀값과 승인 environment를 쓰지 않는다.
+  - main 푸시: 승인 environment를 거쳐 plan만 하고 전체 결과를 Job Summary에 남긴다.
+- 워크플로: `.github/workflows/dev-github-settings-apply.yml`
+  - 수동 실행(main). plan job → 승인 → apply job. 승인된 plan 파일만 적용한다(재계획 없음).
+
+## 비밀값과 승인 environment
+
+- 전용 environment `dev-github-settings`에만 App 비밀값을 둔다. 다른 workflow는 이 값을 읽을 수 없다.
+  - 저장소 secret으로 두면 같은 저장소 PR이 새 workflow를 추가하는 것만으로 App 개인키를 읽을 수 있다. 그래서 쓰지 않는다.
+- environment 설정:
+  - Environment secrets: `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`(App 개인키 PEM 전체)
+  - Required reviewers: Owner
+  - Deployment branches: `main` 하나만
+- 장기 개인키는 plan 파일에 들어가지 않는다. 각 job이 `actions/create-github-app-token`으로 단기 설치 토큰을 새로 만들고, provider에 `token`으로 넘긴다.
+- 토큰 발급 action은 `repositories`로 5개 저장소에만 범위를 좁힌다.
 
 ## Owner가 한 번 해야 할 일
 
-1. GitHub App 생성 (ranikun-labs 소유)
+1. GitHub App 생성(ranikun-labs 소유)
    - 권한: Repository permissions
      - Administration: Read and write
      - Environments: Read and write
@@ -25,58 +39,70 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
      - Contents: Read and write
      - Metadata: Read-only
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
-2. 저장소 secrets·variables 등록 (platform-infra)
-   - secret `GH_SETTINGS_APP_ID`: App ID
-   - secret `GH_SETTINGS_APP_PRIVATE_KEY`: App 개인키(PEM 전체)
-   - variable `GH_SETTINGS_APP_INSTALLATION_ID`: 설치 ID (비밀 아님)
-3. 승인 environment 확인
-   - apply는 기존 `dev-infra-apply`를 재사용한다. Required reviewer가 Owner인지 확인한다.
-4. 값 확정 (TODO 목록, 아래 참고)
+2. platform-infra에 environment `dev-github-settings` 생성
+   - Required reviewer: Owner
+   - Deployment branches: `main` only
+   - Environment secrets: `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY` (저장소 secret으로 두지 않는다)
+3. 승인 흐름 확인
+   - 한 번의 apply 실행에 승인이 두 번 필요하다(plan job, apply job). main 푸시 plan도 승인을 기다린다.
+   - 승인은 plan job의 Job Summary에서 전체 변경을 본 뒤에 한다.
+4. `actions/create-github-app-token` SHA 고정(아래 TODO 참고)
 
-## 첫 plan을 0 변경으로 맞추는 절차
+## TODO: 토큰 발급 action SHA 고정 (미완)
 
-1. `dev-github-settings-apply` 워크플로를 main에서 수동 실행한다(workflow_dispatch). plan job 로그가 나온다.
-2. 변경 목록(`#` 줄)을 본다. 다음 중 하나면 import나 값을 고친 뒤 다시 plan한다.
-   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import 누락이다. 적용하지 않는다.
-   - environment의 reviewer·배포 브랜치 변경은 현재 값을 맞춘 뒤에만 승인한다(아래 TODO).
-3. 변경이 기대한 것뿐이면 apply job을 승인한다. 기대한 변경은 다음 둘뿐이다.
-   - `github_repository_ruleset.dev["carelog-be"]` 생성(새 보호 규칙, 의도된 변경).
-   - 그 밖의 변경이 있으면 승인하지 않는다.
-4. 적용 뒤 같은 워크플로를 다시 plan하여 `No changes`를 확인한다.
+- 현재 workflow 두 개의 `uses: actions/create-github-app-token@TODO-VERIFY-SHA`는 실제 SHA가 아니다.
+- 이 세션은 action 저장소에 접근할 수 없어(403) 태그와 SHA를 확인하지 못했다. 추정 SHA를 넣지 않았다.
+- 확인 명령: `gh api repos/actions/create-github-app-token/git/ref/tags/<tag>`(태그 객체면 `git/tags/<sha>`까지 따라간다)
+- 확인 전에는 이 step이 실패해서 아무 것도 실행되지 않는다(fail-closed).
+
+## 첫 apply 전 확인 절차
+
+1. `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
+2. 변경 목록을 본다. 기대한 결과는 "변경 0"이다(import된 기존 리소스만 있음).
+   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import가 빠진 것이다. 승인하지 않는다.
+   - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(기본값 off). 승인하지 않는다.
+   - 그 밖의 변경(reviewer, 배포 브랜치, 기본 브랜치 등)은 1단계가 관리하지 않는다. 승인하지 않는다.
+3. 변경이 0이면 apply를 승인한다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
+
+## carelog-be dev ruleset (1단계 제외, 2단계에서 켬)
+
+- 1단계는 ruleset 생성을 끈다(`dev_ruleset_enabled = false`). 기존 보호 규칙과 충돌하지 않게 하기 위해서다.
+- 2단계에서 켜기 전에 확인할 것:
+  - 기존 ruleset과 branch protection을 조회한다. 조회 명령: `gh api repos/ranikun-labs/carelog-be/rulesets`, `gh api repos/ranikun-labs/carelog-be/branches/dev/protection`
+  - 필수 상태 체크 이름을 확인한다(후보: PR CI job `test`).
+  - bypass 대상을 확인한다(현재 코드는 bypass를 두지 않는다).
+  - 확인이 끝나면 `dev_ruleset_enabled = true`로 바꾸는 PR을 연다.
 
 ## 운영 규칙
 
 - 이 5개 저장소의 기본 브랜치, dev 브랜치, environment, dev ruleset을 GitHub 화면에서 직접 바꾸지 않는다.
-  바꿔야 하면 이 코드를 PR로 고친 뒤 apply한다. 화면에서 바꾸면 다음 plan에서 드리프트로 보이고, 적용 시 되돌려진다.
+  바꿔야 하면 이 코드를 PR로 고친 뒤 apply한다. 화면에서 바꾸면 다음 plan에서 드리프트로 보인다.
 - environment의 `environments` 목록에서 항목을 빼지 않는다. 환경 삭제는 그 환경의 secrets·variables까지 지운다.
-  `prevent_destroy`로 막혀 plan이 실패한다. 빼야 하면 Owner 승인 후 별도 절차로 한다.
-- apply는 `main` 브랜치에서만 실행한다. PR 코드는 App 비밀값을 읽지 못한다(PR에서는 검증만 한다).
+  `prevent_destroy`로 막혀 plan이 실패한다.
+- apply는 main에서만 실행한다. PR 코드는 App 비밀값을 읽을 수 없다.
 
-## 값의 출처와 TODO (추정하지 않고 변수로 둔 값)
+## 값의 출처와 미관리 항목
 
 | 항목 | 현재 값 | 출처 | 상태 |
 |---|---|---|---|
-| 기본 브랜치 | finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master` | 저장소 API 읽기 | 관찰값 |
+| 기본 브랜치 | finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master` | 저장소 API 읽기 | 관찰값(import) |
 | dev 브랜치 존재 | carelog-be, carelog-fe, finance-harness-fe | 저장소 API 읽기 | 관찰값(import) |
 | dev 브랜치 생성 | finance-harness-be, platform-services | `create_dev_branch = false` | 2단계에서 true |
 | environment 이름 | carelog-be 2개, finance-harness-be 3개, platform-services 4개 | 호출하는 `dev-ecs-release.yml`의 `dev-<service>-publish/deploy`, `dev-finance-auto-release` | 워크플로에서 확인 |
-| environment reviewer | 빈 목록 | 현재 값 읽기 불가(403) | TODO: Owner user ID 입력 |
-| environment 배포 브랜치 | null(정책 미관리) | 현재 값 읽기 불가(403) | TODO: 첫 plan으로 맞춘 뒤 결정 |
-| dev ruleset 승인 수 | 0 | 1인 운영 가정 | TODO: Owner 결정 |
-| dev ruleset 대상 | carelog-be만 켬 | carelog-fe, finance-harness-fe는 403(Pro 또는 공개 저장소 필요), finance-harness-be·platform-services는 dev 없음 | 확인됨 |
-| 필수 상태 체크 | carelog-be·finance-harness-be `test` | PR CI 워크플로의 job id `test` | 체크 이름 첫 PR에서 확인 |
-| 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO |
+| environment reviewer, 배포 브랜치 | 관리하지 않음(`ignore_changes`) | 현재 값 읽기 불가(403) | 2단계 이후 현재 값 확인 뒤 결정 |
+| dev ruleset | 모든 저장소 off | carelog-fe, finance-harness-fe는 403(Pro 또는 공개 저장소 필요), 나머지는 기존 규칙·체크 이름 확인 전 | 2단계 |
+| 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
+| 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
 
 ## 알려진 한계
 
-- Owner의 GitHub App 생성과 secrets 등록 전에는 plan과 apply가 실패한다. 실패 메시지는 누락된 이름을 알려준다.
-- PR에서는 plan을 실행하지 않는다. 같은 저장소 PR은 secrets를 읽을 수 있어, PR 코드가 App 개인키를 빼 갈 수 있기 때문이다.
-  PR 단계는 형식·validate만 검사한다. 실제 plan은 main 반영 후 보고된다.
-- GitHub App 인증은 provider의 `app_auth`로 한다. 토큰 발급 action은 쓰지 않는다(action SHA를 이 세션에서 확인할 수 없었다).
-- 현재 environment 설정, 기존 ruleset 전체 목록은 이 세션에서 읽을 수 없다(403). 첫 plan이 실제 차이를 보여 준다.
+- `prevent_destroy`와 `ignore_changes`는 1단계 리소스 범위를 제한한다. 기본값(`wait_timer`, `prevent_self_review` 등)이 실제 설정과 다르면 첫 plan에 나온다. 승인하지 않는다.
+- PR 단계에서는 plan을 실행하지 않는다. 실제 변경 내용은 main 푸시 또는 수동 실행의 Job Summary에서 본다.
+- apply 승인이 두 번 필요하다(plan job, apply job). 운영 부담이 되면 Owner가 승인 구조를 조정하는 별도 결정을 한다.
+- plan 파일은 artifact(보존 1일)로 넘긴다. 저장소 쓰기 권한이 있는 사용자는 이 artifact를 내려받을 수 있다. 파일에는 App 개인키나 토큰이 들어가지 않는다(Terraform 설정에 장기 키가 없다). 필요하면 S3 state 버킷 방식으로 바꾼다. 그 경우 이 environment에 AWS OIDC 권한을 추가해야 하므로 Owner 결정이 필요하다.
 
 ## 롤백
 
-- 설정 롤백: 이전 커밋을 되돌리는 PR을 병합하고 apply를 다시 실행한다.
+- 설정 롤백: 이전 커밋을 되돌리는 PR을 병합하고 apply를 실행한다.
 - `dev-protection` ruleset을 제거하면 dev 보호가 풀린다. 롤백 전에 Owner 확인을 받는다.
-- 기본 브랜치나 dev 브랜치 리소스는 `prevent_destroy`로 막혀 있다. 삭제가 필요하면 그 가드를 Owner 승인 PR로 먼저 제거한다.
+- 기본 브랜치, dev 브랜치, environment 리소스는 `prevent_destroy`로 막혀 있다. 삭제가 필요하면 가드를 Owner 승인 PR로 먼저 제거한다.

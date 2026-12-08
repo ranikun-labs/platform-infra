@@ -1,8 +1,10 @@
 name: DEV GitHub repo settings apply (manual, Owner approval)
 
-# 수동 실행만 한다(workflow_dispatch, main 전용). 순서: plan(보고) → apply(environment dev-infra-apply 승인 후).
-# apply는 plan job이 저장한 plan 파일을 그대로 적용한다(재계획 없음). plan 파일 SHA-256을 확인한 뒤 적용한다.
-# 승인자는 plan job 로그의 변경 목록을 보고 승인해야 한다. 변경이 0이 아니면 승인하지 않는다.
+# 수동 실행만 한다(workflow_dispatch, main 전용).
+# 순서: plan job(승인 environment dev-github-settings) → 전체 plan을 Job Summary에 출력 → apply job(같은 environment 승인).
+# 승인자는 plan job의 Job Summary에서 전체 변경 목록을 본 뒤에만 apply를 승인한다. 기대하지 않은 변경이 있으면 승인하지 않는다.
+# plan 파일은 artifact로 넘기고, apply job에서 SHA-256을 확인한 뒤 그 파일만 적용한다(재계획 없음).
+# 장기 App 개인키는 plan 파일이나 artifact에 들어가지 않는다. 각 job이 승인 environment 안에서 단기 토큰을 새로 만든다.
 
 on:
   workflow_dispatch:
@@ -15,6 +17,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: dev-github-settings
     permissions:
       contents: read
     concurrency:
@@ -25,9 +28,6 @@ jobs:
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
-      TF_VAR_github_app_id: ${{ secrets.GH_SETTINGS_APP_ID }}
-      TF_VAR_github_app_installation_id: ${{ vars.GH_SETTINGS_APP_INSTALLATION_ID }}
-      TF_VAR_github_app_pem_file: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
     defaults:
       run:
         shell: bash
@@ -39,12 +39,21 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Require App credentials
-        run: |
-          set -euo pipefail
-          [[ -n "$TF_VAR_github_app_id" ]] || { echo 'Missing secret GH_SETTINGS_APP_ID' >&2; exit 1; }
-          [[ -n "$TF_VAR_github_app_installation_id" ]] || { echo 'Missing variable GH_SETTINGS_APP_INSTALLATION_ID' >&2; exit 1; }
-          [[ -n "$TF_VAR_github_app_pem_file" ]] || { echo 'Missing secret GH_SETTINGS_APP_PRIVATE_KEY' >&2; exit 1; }
+      - name: Mint short-lived GitHub App token
+        id: app-token
+        # TODO(pin): 이 줄의 SHA와 태그를 확인하지 못했다(actions/create-github-app-token 조회 403). 추정 SHA를 넣지 않는다.
+        # 확인 전에는 이 줄이 실패해서 아무 것도 실행되지 않는다(fail-closed).
+        uses: actions/create-github-app-token@TODO-VERIFY-SHA # TODO: vX.Y.Z
+        with:
+          app-id: ${{ secrets.GH_SETTINGS_APP_ID }}
+          private-key: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
+          owner: ranikun-labs
+          repositories: |
+            finance-harness-be
+            platform-services
+            carelog-be
+            carelog-fe
+            finance-harness-fe
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings
         run: |
@@ -53,20 +62,29 @@ jobs:
             -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
             -backend-config='region=ap-northeast-2' \
             -backend-config='allowed_account_ids=["124495093425"]'
-      - name: Save plan file and print changes
+      - name: Save plan file and print the full plan to the Job Summary
         id: plan
         working-directory: environments/dev/github-repo-settings
+        env:
+          TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          plan_file="${RUNNER_TEMP}/reviewed.tfplan.keep"
-          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "${RUNNER_TEMP}/plan.txt" 2>&1
-          grep -E '^(  #|Plan:|No changes)' "${RUNNER_TEMP}/plan.txt" || true
+          plan_file="${RUNNER_TEMP}/reviewed.tfplan"
+          status=0
+          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
+          {
+            echo '## Reviewed plan (승인 전 전체 확인. 민감값은 가려진다)'
+            echo '```'
+            terraform show -no-color "$plan_file"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "sha256=$(sha256sum -- "$plan_file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Upload reviewed plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dev-github-settings-plan
-          path: ${{ runner.temp }}/reviewed.tfplan.keep
+          path: ${{ runner.temp }}/reviewed.tfplan
           retention-days: 1
           if-no-files-found: error
 
@@ -76,8 +94,8 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # 기존 승인 environment를 재사용한다. Owner가 required reviewer다.
-    environment: dev-infra-apply
+    # 승인 environment. Owner가 required reviewer다. 승인은 plan job의 Job Summary를 본 뒤에 한다.
+    environment: dev-github-settings
     permissions:
       contents: read
     concurrency:
@@ -87,9 +105,6 @@ jobs:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
       EXPECTED_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
-      TF_VAR_github_app_id: ${{ secrets.GH_SETTINGS_APP_ID }}
-      TF_VAR_github_app_installation_id: ${{ vars.GH_SETTINGS_APP_INSTALLATION_ID }}
-      TF_VAR_github_app_pem_file: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
     defaults:
       run:
         shell: bash
@@ -101,6 +116,20 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
+      - name: Mint short-lived GitHub App token
+        id: app-token
+        # TODO(pin): 위 plan job의 TODO와 같다. SHA를 확인하기 전에는 실패한다(fail-closed).
+        uses: actions/create-github-app-token@TODO-VERIFY-SHA # TODO: vX.Y.Z
+        with:
+          app-id: ${{ secrets.GH_SETTINGS_APP_ID }}
+          private-key: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
+          owner: ranikun-labs
+          repositories: |
+            finance-harness-be
+            platform-services
+            carelog-be
+            carelog-fe
+            finance-harness-fe
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dev-github-settings-plan
@@ -109,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest' >&2; exit 1; }
-          actual=$(sha256sum -- "${RUNNER_TEMP}/reviewed/reviewed.tfplan.keep" | cut -d' ' -f1)
+          actual=$(sha256sum -- "${RUNNER_TEMP}/reviewed/reviewed.tfplan" | cut -d' ' -f1)
           [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match' >&2; exit 1; }
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings
@@ -121,4 +150,6 @@ jobs:
             -backend-config='allowed_account_ids=["124495093425"]'
       - name: Apply the reviewed plan file (no re-plan)
         working-directory: environments/dev/github-repo-settings
-        run: terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan.keep"
+        env:
+          TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
+        run: terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"
