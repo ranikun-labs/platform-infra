@@ -1,0 +1,103 @@
+name: DEV GitHub repo settings plan
+
+# GitHub 저장소 설정(environments/dev/github-repo-settings)을 검사한다.
+# - pull_request: 형식·정적 검사만 한다. App 비밀값을 PR 코드에 주지 않는다.
+#   같은 저장소 PR은 workflow가 secrets를 읽을 수 있으므로, PR 코드가 App 개인키를 빼 가는 경로를 막는다.
+# - push to main: 실제 plan을 실행해 결과를 Job Summary에 남긴다. 적용은 하지 않는다(적용은 apply 워크플로, Owner 승인).
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/dev-github-settings-plan.yml'
+      - '.github/workflows/dev-github-settings-apply.yml'
+      - 'environments/dev/github-repo-settings/**'
+      - 'modules/github-repo-settings/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dev-github-settings-plan.yml'
+      - '.github/workflows/dev-github-settings-apply.yml'
+      - 'environments/dev/github-repo-settings/**'
+      - 'modules/github-repo-settings/**'
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Format and validate (no credentials)
+    if: ${{ github.event_name == 'pull_request' && github.repository == 'ranikun-labs/platform-infra' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: Format check
+        run: terraform fmt -check -recursive environments/dev/github-repo-settings modules/github-repo-settings
+      - name: Init without backend and validate
+        working-directory: environments/dev/github-repo-settings
+        run: |
+          set -euo pipefail
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate -no-color
+
+  plan:
+    name: Plan GitHub repo settings (main push, report only)
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency:
+      group: dev-github-settings
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+      # App 인증 값. 개인키는 secret, installation ID는 non-secret variable이다. 코드에는 값이 없다.
+      TF_VAR_github_app_id: ${{ secrets.GH_SETTINGS_APP_ID }}
+      TF_VAR_github_app_installation_id: ${{ vars.GH_SETTINGS_APP_INSTALLATION_ID }}
+      TF_VAR_github_app_pem_file: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: Require App credentials
+        run: |
+          set -euo pipefail
+          [[ -n "$TF_VAR_github_app_id" ]] || { echo 'Missing secret GH_SETTINGS_APP_ID' >&2; exit 1; }
+          [[ -n "$TF_VAR_github_app_installation_id" ]] || { echo 'Missing variable GH_SETTINGS_APP_INSTALLATION_ID' >&2; exit 1; }
+          [[ -n "$TF_VAR_github_app_pem_file" ]] || { echo 'Missing secret GH_SETTINGS_APP_PRIVATE_KEY' >&2; exit 1; }
+      - name: Init (backend only)
+        working-directory: environments/dev/github-repo-settings
+        run: |
+          set -euo pipefail
+          terraform init -input=false -lockfile=readonly \
+            -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
+            -backend-config='region=ap-northeast-2' \
+            -backend-config='allowed_account_ids=["124495093425"]'
+      - name: Plan (no apply)
+        working-directory: environments/dev/github-repo-settings
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -lock=true -no-color -detailed-exitcode > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
+          status=${status:-0}
+          # 0: 변경 없음, 2: 변경 있음(보고만), 그 밖: 실패
+          if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
+          { echo '## GitHub repo settings plan (report only)'; echo '```'; grep -E '^(  #|Plan:|No changes)' "${RUNNER_TEMP}/plan.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
