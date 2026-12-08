@@ -8,9 +8,10 @@
       "Resource": "*"
     },
     {
-      "Sid": "DenyDevBoundaryPolicyEdits",
+      "Sid": "DenyBoundaryPolicyEdits",
       "Effect": "Deny",
       "Action": [
+        "iam:UntagPolicy",
         "iam:TagPolicy",
         "iam:SetDefaultPolicyVersion",
         "iam:DeletePolicyVersion",
@@ -18,7 +19,10 @@
         "iam:CreatePolicyVersion",
         "iam:CreatePolicy"
       ],
-      "Resource": "arn:aws:iam::124495093425:policy/dev-boundary/*"
+      "Resource": [
+        "arn:aws:iam::124495093425:policy/dev-boundary/*",
+        "arn:aws:iam::124495093425:policy/ci-boundary/*"
+      ]
     },
     {
       "Sid": "DenySelfRoleBoundaryAndPolicyEdits",

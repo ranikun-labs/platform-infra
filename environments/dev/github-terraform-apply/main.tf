@@ -71,14 +71,16 @@ resource "aws_iam_role_policy_attachment" "ci_administrator" {
 
 # ---- IAM write cap for the CI role (RPL-404) --------------------------------------------------------------------------
 # Permissions boundary = upper limit on the role. Effective rights = AdministratorAccess ∩ this boundary.
+# This is a MISTAKE guard, not a defence against a malicious or compromised merge. It does not stop the escapes listed
+# in README "IAM write cap" (new unbounded role + admin + assume, other roles' boundaries, IAM users, trust edits, etc.).
 #   * Allow * on *: every action the admin policy grants stays allowed, so the plans of shared/platform are unchanged.
-#   * Deny: edits of any policy under /dev-boundary/ (the release and migrate boundaries and this boundary itself).
+#   * Deny: policy writes (Create, CreateVersion, Delete, DeleteVersion, SetDefault, Tag, Untag) under /dev-boundary/
+#     (release and migrate boundaries) and under /ci-boundary/ (this boundary itself).
 #   * Deny: changes to the CI role's own boundary, trust and inline or attached policies.
-# The boundary sits on the path /dev-boundary/, so the first Deny also covers this policy's own versions and deletion.
-# Limit: a boundary only caps the role that carries it. It does NOT stop this role from creating a new role without a
-# boundary and assuming it (see README "Known limits"). SCP is the place for that and needs organization rights.
+# The boundary sits on /ci-boundary/, so the Deny above covers its own versions and deletion.
 locals {
   ci_boundary_name = "ranikun-dev-terraform-ci-boundary"
+  ci_boundary_path = "/ci-boundary/"
   ci_role_arn      = "arn:aws:iam::${local.acct}:role/${var.ci_role_name}"
 }
 
@@ -90,7 +92,7 @@ data "aws_iam_policy_document" "ci_boundary" {
     resources = ["*"]
   }
   statement {
-    sid    = "DenyDevBoundaryPolicyEdits"
+    sid    = "DenyBoundaryPolicyEdits"
     effect = "Deny"
     actions = [
       "iam:CreatePolicy",
@@ -99,8 +101,12 @@ data "aws_iam_policy_document" "ci_boundary" {
       "iam:DeletePolicyVersion",
       "iam:SetDefaultPolicyVersion",
       "iam:TagPolicy",
+      "iam:UntagPolicy",
     ]
-    resources = ["arn:aws:iam::${local.acct}:policy/dev-boundary/*"]
+    resources = [
+      "arn:aws:iam::${local.acct}:policy/dev-boundary/*",
+      "arn:aws:iam::${local.acct}:policy${local.ci_boundary_path}*",
+    ]
   }
   statement {
     sid    = "DenySelfRoleBoundaryAndPolicyEdits"
@@ -120,7 +126,7 @@ data "aws_iam_policy_document" "ci_boundary" {
 
 resource "aws_iam_policy" "ci_boundary" {
   name        = local.ci_boundary_name
-  path        = "/dev-boundary/"
+  path        = local.ci_boundary_path
   description = "Permissions boundary for the DEV Terraform CI role (RPL-404). Caps IAM writes; see main.tf."
   policy      = data.aws_iam_policy_document.ci_boundary.json
   tags        = { Owner = "shared", ManagedBy = "terraform-bootstrap" }
@@ -153,7 +159,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
 #   * Trust: the same OIDC provider, aud sts.amazonaws.com, and ONE subject: the environment dev-github-settings of this
 #     repository. Immutable IDs, same form as the CI role above. No branch, no ref, no wildcard.
 #   * Permissions: the state object and its lock object only (key below). Nothing else in the bucket.
-#   * Permissions boundary: none. The CI role above has none either. Its reach is limited by the policy, not a boundary.
+#   * Permissions boundary: none. This role has no boundary (the CI role above does, aws_iam_policy.ci_boundary). Its reach
+#     is limited by its inline policy only.
 #   * KMS: UNKNOWN. The bucket's encryption key is not readable from this session. No kms:* statement is granted.
 #     If the bucket uses a CMK, a follow-up grants Encrypt and Decrypt on that one key only.
 # The apply of this root (which creates this role) is a separate Owner approval, like every change to this bootstrap root.
