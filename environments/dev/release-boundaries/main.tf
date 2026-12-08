@@ -12,6 +12,9 @@
 #     service and ARNs. The three added statements are ecs:ListTaskDefinitions, ecs:ListTagsForResource and
 #     ecs:TagResource (release provenance tag only, ecs:CreateAction=RegisterTaskDefinition and
 #     aws:RequestTag/ranikun:td-source=release).
+#   * RPL-387 (carelog migrate): the carelog deploy document also carries the six statements of the migrate scope
+#     (deploy_migrate). They mirror environments/dev/release/carelog/migrate.tf deployer_migrate 1:1. Input:
+#     db_cluster_identifier (reviewed DEV value). Apply is an administrator step after the Owner approves.
 #   * prevent_destroy on every policy: removing a boundary while a role still references it breaks the release role.
 #
 # Not in this root: the roles themselves (dev/release/<owner>), the GitHub OIDC provider, the CI role
@@ -42,6 +45,19 @@ locals {
   }
 }
 
+# ---- carelog migrate scope (RPL-387). Same resources as environments/dev/release/carelog/migrate.tf deployer_migrate.
+# Added to the carelog deploy boundary only, through source_policy_documents. Statements mirror the inline policy 1:1.
+
+locals {
+  migrate = {
+    task_def_arn    = "arn:aws:ecs:${local.region}:${local.acct}:task-definition/dev-carelog-migrate:*"
+    task_arn_prefix = "arn:aws:ecs:${local.region}:${local.acct}:task/${var.cluster_name}/*"
+    exec_role_arn   = "arn:aws:iam::${local.acct}:role/dev-carelog-migrate-execution"
+    db_cluster_arn  = "arn:aws:rds:${local.region}:${local.acct}:cluster:${var.db_cluster_identifier}"
+    db_snapshot_arn = "arn:aws:rds:${local.region}:${local.acct}:cluster-snapshot:*"
+  }
+}
+
 # ---- publish boundary: ECR push for exactly one repository. ----------------------------------------------------------
 
 data "aws_iam_policy_document" "publish" {
@@ -61,6 +77,8 @@ data "aws_iam_policy_document" "publish" {
 
 data "aws_iam_policy_document" "deploy" {
   for_each = local.services
+
+  source_policy_documents = each.key == "carelog" ? [data.aws_iam_policy_document.deploy_migrate.json] : []
 
   statement {
     actions   = ["ecs:DescribeServices"]
@@ -128,6 +146,49 @@ data "aws_iam_policy_document" "deploy" {
       variable = "aws:RequestTag/ranikun:td-source"
       values   = ["release"]
     }
+  }
+}
+
+# Carelog migrate statements (RPL-387). Merged into the carelog deploy document only.
+data "aws_iam_policy_document" "deploy_migrate" {
+  statement {
+    actions   = ["ecs:RunTask"]
+    resources = [local.migrate.task_def_arn, local.cluster_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [local.cluster_arn]
+    }
+  }
+  statement {
+    actions   = ["ecs:RegisterTaskDefinition"]
+    resources = [local.migrate.task_def_arn]
+  }
+  statement {
+    actions   = ["ecs:DescribeTasks"]
+    resources = [local.migrate.task_arn_prefix]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [local.cluster_arn]
+    }
+  }
+  statement {
+    actions   = ["iam:PassRole"]
+    resources = [local.migrate.exec_role_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+  statement {
+    actions   = ["rds:CreateDBClusterSnapshot"]
+    resources = [local.migrate.db_cluster_arn, local.migrate.db_snapshot_arn]
+  }
+  statement {
+    actions   = ["rds:DescribeDBClusterSnapshots"]
+    resources = [local.migrate.db_snapshot_arn]
   }
 }
 
