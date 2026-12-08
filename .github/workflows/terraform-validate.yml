@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, github-repo-settings, release/platform, release/carelog, release/finance]
+        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, github-repo-settings, release/platform, release/carelog, release/finance, release-boundaries]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'

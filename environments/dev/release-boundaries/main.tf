@@ -1,0 +1,194 @@
+# Permissions boundaries for the DEV release roles (publish and deploy, per release service).
+# Administrator local apply only. This root is NOT a CI target: no dev-*-plan or dev-*-apply workflow reads it.
+#
+# Why this root exists: the 8 boundaries under /dev-boundary/ were created by hand and were outside IaC. The release
+# roots (environments/dev/release/*) reference them by ARN only. This root brings them under Terraform management with
+# import blocks, so their documents are reviewable in git and drift is visible in plan.
+#
+# Contract:
+#   * Each document below is a semantic reproduction of the live default version read on 2026-12-08 (read-only).
+#     Publish (4) and deploy for finance, core, gateway must plan as no-op.
+#   * carelog deploy is the one intended change: v1 -> v2, the same action set as finance deploy v2 with the carelog
+#     service and ARNs. The three added statements are ecs:ListTaskDefinitions, ecs:ListTagsForResource and
+#     ecs:TagResource (release provenance tag only, ecs:CreateAction=RegisterTaskDefinition and
+#     aws:RequestTag/ranikun:td-source=release).
+#   * prevent_destroy on every policy: removing a boundary while a role still references it breaks the release role.
+#
+# Not in this root: the roles themselves (dev/release/<owner>), the GitHub OIDC provider, the CI role
+# (environments/dev/github-terraform-apply).
+
+locals {
+  acct        = var.aws_account_id
+  region      = var.aws_region
+  cluster_arn = "arn:aws:ecs:${local.region}:${local.acct}:cluster/${var.cluster_name}"
+
+  # Keys are workloads. service = ECS service and family name, which is also the boundary name prefix. ecr = ECR repo.
+  services = {
+    carelog = { service = "ranikun-carelog-dev-api", ecr = "ranikun/carelog/api" }
+    finance = { service = "ranikun-finance-dev-api", ecr = "ranikun/finance/api" }
+    core    = { service = "ranikun-platform-dev-core", ecr = "ranikun/platform/core" }
+    gateway = { service = "ranikun-platform-dev-gateway", ecr = "ranikun/platform/gateway" }
+  }
+
+  # Per-service ARNs derived from the service name, never typed by hand.
+  arns = {
+    for k, s in local.services : k => {
+      service_arn   = "arn:aws:ecs:${local.region}:${local.acct}:service/${var.cluster_name}/${s.service}"
+      task_def_arn  = "arn:aws:ecs:${local.region}:${local.acct}:task-definition/${s.service}:*"
+      ecr_repo_arn  = "arn:aws:ecr:${local.region}:${local.acct}:repository/${s.ecr}"
+      exec_role_arn = "arn:aws:iam::${local.acct}:role/${s.service}-execution"
+      task_role_arn = "arn:aws:iam::${local.acct}:role/${s.service}-task"
+    }
+  }
+}
+
+# ---- publish boundary: ECR push for exactly one repository. ----------------------------------------------------------
+
+data "aws_iam_policy_document" "publish" {
+  for_each = local.services
+
+  statement {
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+  statement {
+    actions   = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:DescribeImages", "ecr:DescribeImageScanFindings", "ecr:BatchGetImage"]
+    resources = [local.arns[each.key].ecr_repo_arn]
+  }
+}
+
+# ---- deploy boundary: the finance v2 shape, one service per document. ------------------------------------------------
+
+data "aws_iam_policy_document" "deploy" {
+  for_each = local.services
+
+  statement {
+    actions   = ["ecs:DescribeServices"]
+    resources = [local.arns[each.key].service_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [local.cluster_arn]
+    }
+  }
+  statement {
+    actions   = ["ecs:UpdateService"]
+    resources = [local.arns[each.key].service_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [local.cluster_arn]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "ecs:task-definition"
+      values   = [local.arns[each.key].task_def_arn]
+    }
+  }
+  # DescribeTaskDefinition does not support resource-level permissions.
+  statement {
+    actions   = ["ecs:DescribeTaskDefinition"]
+    resources = ["*"]
+  }
+  statement {
+    actions   = ["ecs:RegisterTaskDefinition"]
+    resources = [local.arns[each.key].task_def_arn]
+  }
+  statement {
+    actions   = ["iam:PassRole"]
+    resources = [local.arns[each.key].exec_role_arn, local.arns[each.key].task_role_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+  # ListTaskDefinitions does not support resource-level permissions; the release workflow filters results to its family.
+  statement {
+    actions   = ["ecs:ListTaskDefinitions"]
+    resources = ["*"]
+  }
+  # Reads the tags of family revisions (describe-task-definition --include TAGS) to find the Terraform baseline.
+  statement {
+    actions   = ["ecs:ListTagsForResource"]
+    resources = [local.arns[each.key].task_def_arn]
+  }
+  # Release provenance only: the request must carry td-source=release at RegisterTaskDefinition. This role cannot stamp
+  # the Terraform baseline tag.
+  statement {
+    actions   = ["ecs:TagResource"]
+    resources = [local.arns[each.key].task_def_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "ecs:CreateAction"
+      values   = ["RegisterTaskDefinition"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/ranikun:td-source"
+      values   = ["release"]
+    }
+  }
+}
+
+# ---- Managed policies. Path and name are the live values. No description or tags: live has none. -----------------------
+
+resource "aws_iam_policy" "publish" {
+  for_each = local.services
+
+  name   = "${each.value.service}-github-publish"
+  path   = "/dev-boundary/"
+  policy = data.aws_iam_policy_document.publish[each.key].json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_policy" "deploy" {
+  for_each = local.services
+
+  name   = "${each.value.service}-github-deploy"
+  path   = "/dev-boundary/"
+  policy = data.aws_iam_policy_document.deploy[each.key].json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
+# Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
+
+import {
+  to = aws_iam_policy.publish["carelog"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+}
+import {
+  to = aws_iam_policy.deploy["carelog"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+}
+import {
+  to = aws_iam_policy.publish["finance"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+}
+import {
+  to = aws_iam_policy.deploy["finance"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+}
+import {
+  to = aws_iam_policy.publish["core"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+}
+import {
+  to = aws_iam_policy.deploy["core"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+}
+import {
+  to = aws_iam_policy.publish["gateway"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+}
+import {
+  to = aws_iam_policy.deploy["gateway"]
+  id = "arn:aws:iam::${local.acct}:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+}
