@@ -57,7 +57,7 @@ variable "migrate" {
   sensitive   = true
   type = object({
     db_cluster_identifier              = string
-    db_admin_secret_arn                = string
+    db_secret_arn                      = string
     jdbc_url                           = string
     schema                             = string
     execution_permissions_boundary_arn = string
@@ -69,8 +69,8 @@ variable "migrate" {
     error_message = "db_cluster_identifier must be a lowercase RDS cluster identifier."
   }
   validation {
-    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:ranikun/dev/shared-db-admin-[A-Za-z0-9]{6}$", var.migrate.db_admin_secret_arn))
-    error_message = "db_admin_secret_arn must be the exact ranikun/dev/shared-db-admin secret ARN (no JSON-key suffix)."
+    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:ranikun/dev/carelog/migrate-db-[A-Za-z0-9]{6}$", var.migrate.db_secret_arn))
+    error_message = "db_secret_arn must be the exact ranikun/dev/carelog/migrate-db secret ARN (dedicated migrate account; no JSON-key suffix)."
   }
   validation {
     condition     = can(regex("^jdbc:postgresql://[^@/?]+(:[0-9]+)?/[A-Za-z0-9_-]+(\\?[^@]*)?$", var.migrate.jdbc_url)) && !can(regex("(?i)password=", var.migrate.jdbc_url))

@@ -17,7 +17,7 @@ variables {
   cluster_name             = "dev-shared"
   migrate = {
     db_cluster_identifier              = "dev-shared-aurora"
-    db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+    db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
     jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
     schema                             = "carelog"
     execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
@@ -50,7 +50,7 @@ run "reject_bad_db_cluster_id" {
   variables {
     migrate = {
       db_cluster_identifier              = "Bad_ID"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
       schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
@@ -65,7 +65,7 @@ run "reject_wrong_secret_name" {
   variables {
     migrate = {
       db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/other-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/other-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
       schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
@@ -80,7 +80,7 @@ run "reject_jdbc_with_password" {
   variables {
     migrate = {
       db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://u:p@host:5432/carelog"
       schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
@@ -97,7 +97,7 @@ run "reject_bad_boundary_arn" {
   variables {
     migrate = {
       db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
       schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:role/x"
@@ -112,7 +112,7 @@ run "reject_flyway_tag_only" {
   variables {
     migrate = {
       db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
       schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
@@ -127,7 +127,7 @@ run "reject_wrong_schema" {
   variables {
     migrate = {
       db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      db_secret_arn                      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/carelog/migrate-db-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
       schema                             = "public"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"

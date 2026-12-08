@@ -35,7 +35,7 @@ resource "aws_iam_role" "migrate_execution" {
   tags                 = var.tags
 }
 
-# Execution role only: image pull, its own log stream, and the one DB admin secret. No task role (Flyway calls no AWS API).
+# Execution role only: image pull, its own log stream, and the one dedicated migrate DB secret (no shared admin credential). No task role (Flyway calls no AWS API).
 data "aws_iam_policy_document" "migrate_execution" {
   statement {
     actions   = ["ecr:GetAuthorizationToken"]
@@ -51,7 +51,7 @@ data "aws_iam_policy_document" "migrate_execution" {
   }
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.migrate.db_admin_secret_arn]
+    resources = [var.migrate.db_secret_arn]
   }
 }
 
@@ -76,14 +76,15 @@ resource "aws_ecs_task_definition" "migrate" {
       { name = "FLYWAY_URL", value = var.migrate.jdbc_url },
       { name = "FLYWAY_SCHEMAS", value = var.migrate.schema },
       { name = "FLYWAY_CREATE_SCHEMAS", value = "false" },
+      { name = "FLYWAY_BASELINE_ON_MIGRATE", value = "false" },
       { name = "FLYWAY_LOCATIONS", value = "filesystem:/flyway/sql" },
       { name = "FLYWAY_CLEAN_DISABLED", value = "true" },
       { name = "FLYWAY_OUT_OF_ORDER", value = "false" },
       { name = "FLYWAY_VALIDATE_ON_MIGRATE", value = "true" },
     ]
     secrets = [
-      { name = "FLYWAY_USER", valueFrom = "${var.migrate.db_admin_secret_arn}:username::" },
-      { name = "FLYWAY_PASSWORD", valueFrom = "${var.migrate.db_admin_secret_arn}:password::" },
+      { name = "FLYWAY_USER", valueFrom = "${var.migrate.db_secret_arn}:username::" },
+      { name = "FLYWAY_PASSWORD", valueFrom = "${var.migrate.db_secret_arn}:password::" },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -124,7 +125,7 @@ data "aws_iam_policy_document" "deployer_migrate" {
     }
   }
   # Owner decision C2 (PR body): PassRole lets the deployer attach this execution role to a task definition; the
-  # execution role may read only the db-admin secret.
+  # execution role may read only the dedicated migrate DB secret.
   statement {
     actions   = ["iam:PassRole"]
     resources = [aws_iam_role.migrate_execution.arn]
