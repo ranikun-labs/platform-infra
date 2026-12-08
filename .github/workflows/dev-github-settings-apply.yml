@@ -20,6 +20,7 @@ jobs:
     environment: dev-github-settings
     permissions:
       contents: read
+      id-token: write
     concurrency:
       group: dev-github-settings-plan
       cancel-in-progress: false
@@ -58,6 +59,22 @@ jobs:
           permission-administration: read
           permission-environments: read
           permission-contents: read
+      - name: Verify approval environment protection (fail-closed, first check)
+        # 이 단계는 environment 설정을 확인하는 대신 보호가 없으면 막을 뿐이다. 승인자가 누구인지는 확인하지 못한다.
+        # GITHUB_TOKEN에는 environments·administration 권한이 없어서 App 토큰으로 확인한다(그래서 토큰 발급 바로 뒤에 둔다).
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/check_dev_github_settings_environment.sh
+      - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
+        # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.GH_SETTINGS_AWS_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-github-settings
+          aws-region: ap-northeast-2
+          audience: sts.amazonaws.com
+          allowed-account-ids: '124495093425'
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings
         run: |
@@ -84,6 +101,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "sha256=$(sha256sum -- "$plan_file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Destroy gate on the saved plan (block)
+        # 삭제·교체가 있으면 실패해서 artifact를 올리지 않는다. plan.json은 RUNNER_TEMP에만 두고 artifact로 올리지 않는다.
+        working-directory: environments/dev/github-repo-settings
+        env:
+          DESTROY_POLICY: block
+          NAT_FREE: 'false'
+        run: |
+          set -euo pipefail
+          terraform show -json "${RUNNER_TEMP}/reviewed.tfplan" > "${RUNNER_TEMP}/plan.json"
+          bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json"
       - name: Upload reviewed plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -102,6 +129,7 @@ jobs:
     environment: dev-github-settings
     permissions:
       contents: read
+      id-token: write
     concurrency:
       group: dev-github-settings-apply
       cancel-in-progress: false
@@ -135,9 +163,26 @@ jobs:
             carelog-fe
             finance-harness-fe
           # apply는 쓰기가 필요하다(기본 브랜치, dev 브랜치, environment). 권한 이름은 action README 기준. TODO(verify).
+          # 1단계는 브랜치를 만들지 않으므로 contents는 read다. 2단계(dev 브랜치 생성)에서 write로 올린다.
           permission-administration: write
           permission-environments: write
-          permission-contents: write
+          permission-contents: read
+      - name: Verify approval environment protection (fail-closed, first check)
+        # 이 단계는 environment 설정을 확인하는 대신 보호가 없으면 막을 뿐이다. 승인자가 누구인지는 확인하지 못한다.
+        # GITHUB_TOKEN에는 environments·administration 권한이 없어서 App 토큰으로 확인한다(그래서 토큰 발급 바로 뒤에 둔다).
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/check_dev_github_settings_environment.sh
+      - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
+        # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.GH_SETTINGS_AWS_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-github-settings
+          aws-region: ap-northeast-2
+          audience: sts.amazonaws.com
+          allowed-account-ids: '124495093425'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dev-github-settings-plan

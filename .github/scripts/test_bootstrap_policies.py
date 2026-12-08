@@ -65,3 +65,76 @@ class CiRoleTrustTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SETTINGS_KEY = "dev/github-repo-settings/terraform.tfstate"
+SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
+SETTINGS_SUB = PREFIX + "dev-github-settings"
+
+
+def load_fixture(name):
+    return json.loads((RENDERED / f"{name}.json").read_text())
+
+
+class GitHubSettingsRoleTrustTest(unittest.TestCase):
+    """RPL-393 F2: the role used by the GitHub repo settings workflows. Trust is the one environment, nothing else."""
+
+    def setUp(self):
+        self.doc = load_fixture("github_settings_trust")
+        self.assertEqual(len(self.doc["Statement"]), 1)
+        self.st = self.doc["Statement"][0]
+
+    def test_subject_is_exactly_the_dev_github_settings_environment(self):
+        subs = self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]
+        # Terraform renders a one-element list as a plain string.
+        self.assertEqual([subs] if isinstance(subs, str) else subs, [SETTINGS_SUB])
+
+    def test_subject_has_no_wildcard_and_no_branch_or_ref_condition(self):
+        text = json.dumps(self.doc)
+        self.assertNotIn("*", SETTINGS_SUB)
+        self.assertNotIn("token.actions.githubusercontent.com:ref", text)
+        self.assertNotIn("token.actions.githubusercontent.com:sub\": \"repo:ranikun-labs/", text)
+
+    def test_web_identity_from_the_existing_provider_with_sts_audience(self):
+        self.assertEqual(self.st["Action"], "sts:AssumeRoleWithWebIdentity")
+        self.assertEqual(self.st["Principal"], {"Federated": PROVIDER})
+        self.assertEqual(
+            self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:aud"], "sts.amazonaws.com"
+        )
+
+
+class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
+    """The state role may touch only the state object and its lock. Nothing else in the bucket, no other service."""
+
+    def setUp(self):
+        self.doc = load_fixture("github_settings_state")
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+
+    def test_object_statement_is_exactly_the_state_key_and_its_lock(self):
+        st = self.statements["StateObjectAndLock"]
+        self.assertEqual(
+            sorted(st["Resource"]),
+            sorted([f"{SETTINGS_BUCKET_ARN}/{SETTINGS_KEY}", f"{SETTINGS_BUCKET_ARN}/{SETTINGS_KEY}.tflock"]),
+        )
+        self.assertEqual(sorted(st["Action"]), ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"])
+
+    def test_list_is_limited_to_the_prefix_by_condition(self):
+        st = self.statements["ListOwnPrefixOnly"]
+        self.assertEqual(st["Action"], "s3:ListBucket")
+        self.assertEqual(st["Resource"], SETTINGS_BUCKET_ARN)
+        prefixes = st["Condition"]["StringLike"]["s3:prefix"]
+        self.assertTrue(prefixes)
+        for prefix in prefixes:
+            self.assertTrue(prefix.startswith("dev/github-repo-settings"), prefix)
+
+    def test_no_resource_is_a_wildcard_or_leaves_the_bucket(self):
+        for st in self.doc["Statement"]:
+            resources = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
+            for resource in resources:
+                self.assertTrue(resource.startswith(SETTINGS_BUCKET_ARN), resource)
+                self.assertNotIn("*", resource.replace(f"{SETTINGS_BUCKET_ARN}/dev/github-repo-settings/*", ""), resource)
+
+    def test_no_kms_or_iam_or_other_service_is_granted(self):
+        text = json.dumps(self.doc)
+        for forbidden in ("kms:", "iam:", "sts:", "ec2:", "ecs:", "rds:", "s3:*", "s3:Delete*", "s3:Put*"):
+            self.assertNotIn(forbidden, text)

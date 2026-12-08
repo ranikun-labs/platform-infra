@@ -53,11 +53,12 @@ resource "github_repository_environment" "this" {
   repository  = each.value.repo
   environment = each.value.env
 
-  # reviewers와 배포 브랜치 정책은 1단계에서 관리하지 않는다. 현재 값을 읽을 수 없어(403) 덮어쓰지 않는다.
+  # reviewers, 배포 브랜치 정책, 우회 허용, 자가 검토 금지, 대기 시간은 1단계에서 관리하지 않는다(현재 값을 읽을 수 없어 403).
+  # 덮어쓰면 기존 보호가 약해진다. 그래서 무시한다.
   # 나중에 관리하려면 현재 값을 확인한 뒤 이 줄을 지우고 값을 코드에 넣는 PR을 연다.
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [reviewers, deployment_branch_policy]
+    ignore_changes  = [reviewers, deployment_branch_policy, can_admins_bypass, prevent_self_review, wait_timer]
   }
 }
 
