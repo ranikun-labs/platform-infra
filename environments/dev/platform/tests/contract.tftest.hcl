@@ -1023,6 +1023,10 @@ run "idle_scale_to_zero_enabled_wiring" {
     error_message = "Alarm name must follow name_prefix."
   }
   assert {
+    condition     = module.idle_scale_to_zero.alarm_evaluation_periods == 10
+    error_message = "DEV idle scale-to-zero must wait 10 idle minutes before scaling to zero."
+  }
+  assert {
     condition = alltrue([for id in [
       "service/test-dev/test-dev-gateway", "service/test-dev/test-dev-core",
       "service/test-dev/ranikun-carelog-dev-api", "service/test-dev/ranikun-finance-dev-api",
