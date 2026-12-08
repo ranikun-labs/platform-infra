@@ -154,4 +154,12 @@ run "migrate_task_contract" {
     ])
     error_message = "Migrate task must retry the first Aurora connection (Flyway connect retries 10 x 5s)."
   }
+  assert {
+    condition = alltrue([
+      contains(jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].environment, { name = "FLYWAY_VALIDATE_ON_MIGRATE", value = "true" }),
+      contains(jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].environment, { name = "FLYWAY_CLEAN_DISABLED", value = "true" }),
+      contains(jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].environment, { name = "FLYWAY_OUT_OF_ORDER", value = "false" }),
+    ])
+    error_message = "Migrate task must keep Flyway validate-on-migrate=true, clean-disabled=true and out-of-order=false."
+  }
 }
