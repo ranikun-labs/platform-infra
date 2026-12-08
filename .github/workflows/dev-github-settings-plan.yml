@@ -59,8 +59,9 @@ jobs:
     environment: dev-github-settings
     permissions:
       contents: read
+    # push plan은 apply와 group을 나눈다. 승인 대기 중인 plan이 apply를 막지 않게 한다.
     concurrency:
-      group: dev-github-settings
+      group: dev-github-settings-plan
       cancel-in-progress: false
     env:
       TF_IN_AUTOMATION: 'true'
@@ -91,6 +92,10 @@ jobs:
             carelog-be
             carelog-fe
             finance-harness-fe
+          # plan은 읽기만 한다. 권한 이름은 action README 기준이다. TODO(verify): README에서 이름을 확인한다.
+          permission-administration: read
+          permission-environments: read
+          permission-contents: read
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings
         run: |

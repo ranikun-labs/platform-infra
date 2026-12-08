@@ -1,9 +1,11 @@
 # GitHub API 토큰. CI가 승인 environment 안에서 actions/create-github-app-token으로 얻은 단기 토큰을 TF_VAR_github_token으로 넣는다.
 # 장기 App 개인키는 Terraform에 들어가지 않는다. 코드에는 값이 없다.
 variable "github_token" {
-  description = "단기 GitHub App 설치 토큰. CI: steps.app-token.outputs.token."
+  description = "단기 GitHub App 설치 토큰. CI: steps.app-token.outputs.token. ephemeral이라 plan 파일과 state에 저장되지 않는다."
   type        = string
   sensitive   = true
+  # ephemeral: 값이 plan 파일에 저장되지 않는다. 저장된 plan을 apply할 때 새 토큰을 넣을 수 있다(1.10+).
+  ephemeral = true
 }
 
 variable "repositories" {

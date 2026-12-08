@@ -54,6 +54,6 @@ run "observed_state_counts" {
 
   assert {
     condition     = length(github_repository_ruleset.dev) == 1
-    error_message = "입력으로 켠 carelog-be ruleset 하나만 만들어져야 한다."
+    error_message = "ruleset 리소스는 입력에서 켠 저장소 1개(carelog-be)에만 만들어져야 한다."
   }
 }

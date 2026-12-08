@@ -58,8 +58,15 @@ def dev_files():
 
 
 def all_workflow_files():
-    paths = list((REPO / ".github" / "workflows").glob("*.yml")) + [ACTION]
-    return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
+    """Every workflow (.yml and .yaml) and every composite action (action.yml or action.yaml, any depth)."""
+    gh = REPO / ".github"
+    paths = set()
+    for pattern in ("*.yml", "*.yaml"):
+        paths.update((gh / "workflows").glob(pattern))
+    for name in ("action.yml", "action.yaml"):
+        paths.update((gh / "actions").rglob(name))
+    paths.add(ACTION)
+    return {p.relative_to(REPO).as_posix(): read(p) for p in sorted(paths)}
 
 
 class DestroyGateTest(unittest.TestCase):
