@@ -258,3 +258,79 @@ run "carelog_migrate_scope_contract" {
     error_message = "rds:CreateDBClusterSnapshot must include the DEV cluster ARN."
   }
 }
+
+# RPL-387: carelog migrate execution boundary. The action set and the resource set are fixed. Only
+# ecr:GetAuthorizationToken may use "*" (no resource-level support). Policy is a new resource, so no import override.
+run "migrate_execution_boundary_contract" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+  assert {
+    condition     = aws_iam_policy.migrate_execution.name == "dev-carelog-migrate-execution" && aws_iam_policy.migrate_execution.path == "/dev-boundary/"
+    error_message = "Migrate execution boundary must be /dev-boundary/dev-carelog-migrate-execution."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.migrate_execution.statement : s.actions])) == toset(["ecr:GetAuthorizationToken", "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "logs:CreateLogStream", "logs:PutLogEvents", "secretsmanager:GetSecretValue"])
+    error_message = "Migrate execution boundary must allow exactly the seven actions of migrate.tf migrate_execution."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.migrate_execution.statement : s.resources])) == toset(["*", "arn:aws:ecr:ap-northeast-2:124495093425:repository/ranikun/carelog/api", "arn:aws:logs:ap-northeast-2:124495093425:log-group:/ecs/dev-carelog-migrate:*", "arn:aws:secretsmanager:ap-northeast-2:124495093425:secret:ranikun/dev/carelog/migrate-db-??????"])
+    error_message = "Migrate execution boundary resources are fixed: ECR repo, migrate log group, migrate DB secret pattern, and \"*\" for GetAuthorizationToken only."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.migrate_execution.statement) == 4 && alltrue([for s in data.aws_iam_policy_document.migrate_execution.statement : !contains(s.resources, "*") || (length(s.actions) == 1 && contains(s.actions, "ecr:GetAuthorizationToken"))])
+    error_message = "Only ecr:GetAuthorizationToken may be paired with resource \"*\" in the migrate execution boundary."
+  }
+}
