@@ -2,6 +2,23 @@
 
 대상은 AWS DEV의 기존 SCG, Platform Core, Carelog BE, Finance BE이다. 현재 소스는 실행 검토용 후보이며, 대상 계정의 AWS 인벤토리·비용·변경 승인을 확인한 뒤 기존 자원과 대조해야 한다.
 
+## DEV environment 승인 정책
+
+- 2026-12-08 Owner 결정: DEV 배포·publish용 GitHub environment 6개의 Required reviewers(수동 승인)를 해제한다. (RPL-328)
+- 적용 여부는 Owner 확인 필요. 설정 변경은 Owner가 GitHub Settings에서 직접 하며, 이 문서는 적용 완료로 보지 않는다.
+- 대상 (Required reviewers 해제):
+  - `ranikun-labs/finance-harness-be`: `dev-finance-deploy`, `dev-finance-publish`
+  - `ranikun-labs/platform-services`: `dev-gateway-deploy`, `dev-gateway-publish`, `dev-core-deploy`, `dev-core-publish`
+- 유지:
+  - 위 6개 환경의 Deployment branches는 `main`만 허용한다. 안전장치로 둔다.
+  - Required reviewers는 `dev-finance-infra-apply`, `dev-finance-auto-release`, 운영 환경에서 계속 켠다.
+  - `DEV 최초 기동 순서`와 `Apply 전 체크리스트`의 `dev-finance-infra-apply` required reviewers 안내는 그대로 유지한다.
+- 이유:
+  - 최초 OIDC·마이그레이션 검증 전 안전장치였으나 검증이 끝났다(게이트웨이 배포 성공, IAM 수정 적용).
+  - dev 배포는 Owner 사전 승인 범위이고, 병합 전 독립 검수와 CI가 이미 있다.
+  - 배포마다 수동 승인을 더하면 중복 승인이 병목이 되므로 해제한다.
+- 근거: Jira RPL-328 (dev 개방).
+
 ## 루트와 입력
 
 | 루트 | 소유 대상 | 넘길 값 |
