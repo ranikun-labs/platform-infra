@@ -49,3 +49,47 @@ variable "permissions_boundaries" {
     error_message = "Supply reviewed per-workload publisher and deployer boundaries."
   }
 }
+# DEV migrate task inputs. Values come from the reviewed DEV tfvars (not committed here): reuse the carelog service
+# security group and the shared private subnets; the DB cluster and admin secret are the shared stack's outputs.
+variable "migrate" {
+  description = "One-off Flyway task inputs for the DEV Aurora cluster (RPL-387). jdbc_url must not carry credentials."
+  sensitive   = true
+  type = object({
+    db_cluster_identifier              = string
+    db_admin_secret_arn                = string
+    jdbc_url                           = string
+    subnet_ids                         = list(string)
+    security_group_id                  = string
+    execution_permissions_boundary_arn = string
+    image_baseline                     = string
+    log_retention_days                 = optional(number, 30)
+  })
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,62}$", var.migrate.db_cluster_identifier))
+    error_message = "db_cluster_identifier must be a lowercase RDS cluster identifier."
+  }
+  validation {
+    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:ranikun/dev/shared-db-admin-[A-Za-z0-9]{6}$", var.migrate.db_admin_secret_arn))
+    error_message = "db_admin_secret_arn must be the exact ranikun/dev/shared-db-admin secret ARN (no JSON-key suffix)."
+  }
+  validation {
+    condition     = can(regex("^jdbc:postgresql://[^@/?]+(:[0-9]+)?/[A-Za-z0-9_-]+(\\?[^@]*)?$", var.migrate.jdbc_url)) && !can(regex("(?i)password=", var.migrate.jdbc_url))
+    error_message = "jdbc_url must be jdbc:postgresql://host[:port]/db with no user or password. Credentials come from the secret."
+  }
+  validation {
+    condition     = length(var.migrate.subnet_ids) >= 2 && alltrue([for s in var.migrate.subnet_ids : can(regex("^subnet-[0-9a-f]+$", s))])
+    error_message = "subnet_ids must list at least two subnet IDs."
+  }
+  validation {
+    condition     = can(regex("^sg-[0-9a-f]+$", var.migrate.security_group_id))
+    error_message = "security_group_id must be a security group ID (sg-...)."
+  }
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/.+$", var.migrate.execution_permissions_boundary_arn))
+    error_message = "execution_permissions_boundary_arn must be an IAM policy ARN."
+  }
+  validation {
+    condition     = can(regex("^flyway/flyway(:10\\.20\\.1|@sha256:[0-9a-f]{64})$", var.migrate.image_baseline))
+    error_message = "image_baseline must be flyway/flyway:10.20.1 or a digest pin of it (the app's flyway-core version)."
+  }
+}
