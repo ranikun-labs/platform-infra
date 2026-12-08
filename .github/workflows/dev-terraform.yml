@@ -74,13 +74,19 @@ jobs:
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
       PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
-      TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     steps:
-      - name: Reject unknown roots
+      - name: Reject unknown roots and mismatched tfvars secret name
+        env:
+          SECRET_NAME: ${{ inputs.tfvars_secret_name }}
         run: |
           set -euo pipefail
-          case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
+          case "$ROOT" in
+            shared) expected=DEV_SHARED_TFVARS_JSON ;;
+            platform) expected=DEV_PLATFORM_TFVARS_JSON ;;
+            *) echo "Unsupported root: $ROOT" >&2; exit 1 ;;
+          esac
+          [[ "$SECRET_NAME" == "$expected" ]] || { echo "tfvars_secret_name must be $expected for root $ROOT" >&2; exit 1; }
       - name: Reject missing CI role variable
         env:
           CI_ROLE_ARN: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
@@ -123,6 +129,10 @@ jobs:
         working-directory: environments/dev/${{ inputs.root }}
         env:
           NAT_FREE: ${{ inputs.nat_free && 'true' || 'false' }}
+          # Static per-root mapping, read in a step of the dev-plan job, replacing a dynamic lookup by input name
+          # in job-level env. Each root can only reach its own secret.
+          # The trailing '' keeps an unset or empty secret of one root from falling through to the other root.
+          TFVARS_JSON: ${{ inputs.root == 'shared' && secrets.DEV_SHARED_TFVARS_JSON || inputs.root == 'platform' && secrets.DEV_PLATFORM_TFVARS_JSON || '' }}
         run: |
           set -euo pipefail
           [[ -n "$TFVARS_JSON" ]] || { echo "Missing reviewed tfvars secret: ${{ inputs.tfvars_secret_name }}" >&2; exit 1; }

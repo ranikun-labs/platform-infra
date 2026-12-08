@@ -208,5 +208,63 @@ class RoleSeparationTest(unittest.TestCase):
             self.assertNotIn("plan_role_arn", text, caller)
 
 
+class TfvarsSecretWiringTest(unittest.TestCase):
+    """The tfvars secret is read by a static reference inside the dev-plan job (environment secret).
+
+    Regression for the main plan failing with "Missing reviewed tfvars secret" (run 47974532310). The reusable job
+    reads environment secrets only through its own environment. Callers pass no secrets (no `secrets: inherit`), so no
+    repository-level secret is forwarded into the AWS workflow.
+    """
+
+    PLAN_SECRET_ENV = (
+        "          TFVARS_JSON: ${{ inputs.root == 'shared' && secrets.DEV_SHARED_TFVARS_JSON "
+        "|| inputs.root == 'platform' && secrets.DEV_PLATFORM_TFVARS_JSON || '' }}"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
+        cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
+        cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
+        cls.plan_step = "      - name: Plan (saved" + cls.plan_job.split("      - name: Plan (saved", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+
+    def test_tfvars_is_read_by_a_static_reference_inside_the_plan_step(self):
+        self.assertEqual(self.text.count(self.PLAN_SECRET_ENV + "\n"), 1)
+        self.assertIn(self.PLAN_SECRET_ENV + "\n", self.plan_step)
+
+    def test_no_dynamic_secret_lookup_remains(self):
+        self.assertNotIn("secrets[", self.text)
+        self.assertNotIn("tfvars_secret_name]", self.text)
+
+    def test_job_level_env_does_not_read_the_secret(self):
+        job_env = self.plan_job.split("\n    env:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertNotIn("secrets.", job_env)
+        self.assertNotIn("TFVARS_JSON", job_env)
+
+    def test_secret_is_read_only_in_the_plan_job(self):
+        self.assertNotIn("secrets.DEV_", self.apply_job)
+        self.assertEqual(self.plan_job.count("secrets.DEV_"), 2)
+
+    def test_root_to_secret_name_mapping_is_enforced(self):
+        self.assertIn("shared) expected=DEV_SHARED_TFVARS_JSON ;;", self.plan_job)
+        self.assertIn("platform) expected=DEV_PLATFORM_TFVARS_JSON ;;", self.plan_job)
+        self.assertIn('[[ "$SECRET_NAME" == "$expected" ]]', self.plan_job)
+
+    def test_reusable_workflow_does_not_declare_or_accept_forwarded_secrets(self):
+        self.assertNotIn("workflow_call:\n    secrets:", self.text)
+
+    def test_callers_do_not_forward_secrets(self):
+        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
+            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
+            self.assertNotIn("secrets:", text, caller)
+            self.assertNotIn("secrets: inherit", text, caller)
+
+    def test_pull_request_path_still_has_no_aws_or_secret_step(self):
+        self.assertIn("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", self.plan_job)
+        self.assertNotIn("pull_request", self.text)
+
+
 if __name__ == "__main__":
     unittest.main()
