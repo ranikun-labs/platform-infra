@@ -1,14 +1,16 @@
 name: DEV shared Terraform plan and gated apply
 # tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Role: AWS jobs use DEV_TERRAFORM_CI_ROLE_ARN. Main pushes run the plan in dev-plan. Apply only after approval in
-# dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS credentials (2026-12-08 C안).
+# Role: AWS jobs use DEV_TERRAFORM_CI_ROLE_ARN. The plan job runs in dev-plan and reads the tfvars secret in that job only.
+# Apply runs only after approval in dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS
+# credentials (2026-12-08 C안).
 
 on:
   push:
     branches: [main]
     paths:
       - '.github/workflows/dev-shared-plan.yml'
-      - '.github/workflows/dev-terraform.yml'
+      - '.github/workflows/dev-terraform-apply.yml'
+      - '.github/actions/dev-terraform-plan/action.yml'
       - '.github/scripts/plan_destroy_gate.sh'
       - 'environments/dev/shared/**'
   workflow_dispatch:
@@ -42,17 +44,47 @@ jobs:
       - name: Print filtered GitHub OIDC metadata
         run: python3 .github/scripts/oidc_claim_diagnostics.py
 
-  terraform:
+  plan:
     needs: diagnostics
     # Main push only. workflow_dispatch never reaches AWS (2026-12-08 C안).
     if: ${{ always() && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped') && github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: dev-plan
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/dev-terraform.yml
+    concurrency:
+      group: dev-terraform-shared
+      cancel-in-progress: false
+    outputs:
+      plan_sha256: ${{ steps.plan.outputs.sha256 }}
+      plan_key: ${{ steps.plan.outputs.key }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Plan DEV shared (reads DEV_SHARED_TFVARS_JSON in this environment)
+        uses: ./.github/actions/dev-terraform-plan
+        with:
+          root: shared
+          role_arn: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          # Static read in this job, which runs in environment dev-plan. The action gets it as an input (masked in logs).
+          tfvars_json: ${{ secrets.DEV_SHARED_TFVARS_JSON }}
+          # Live DEV is NAT-free. The push plan always uses the live shape.
+          nat_free: 'true'
+          pinned_vars: 'false'
+          allow_destroy: 'false'
+
+  apply:
+    needs: plan
+    # Main push only. The reusable apply job also sits in environment dev-infra-apply (approval gate).
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/dev-terraform-apply.yml
     with:
       root: shared
-      tfvars_secret_name: DEV_SHARED_TFVARS_JSON
-      # Live DEV is NAT-free. The push plan always uses the live shape.
-      nat_free: true
-      allow_destroy: false
+      plan_key: ${{ needs.plan.outputs.plan_key }}
+      plan_sha256: ${{ needs.plan.outputs.plan_sha256 }}
