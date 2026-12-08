@@ -81,6 +81,10 @@ resource "aws_ecs_task_definition" "migrate" {
       { name = "FLYWAY_CLEAN_DISABLED", value = "true" },
       { name = "FLYWAY_OUT_OF_ORDER", value = "false" },
       { name = "FLYWAY_VALIDATE_ON_MIGRATE", value = "true" },
+      # Aurora Serverless v2 resumes from 0 ACU in about 15s. Flyway CLI retries the first connection for about 50s
+      # (10 retries x 5s). Retry settings only; baseline, validation and clean rules are unchanged (see the test).
+      { name = "FLYWAY_CONNECT_RETRIES", value = "10" },
+      { name = "FLYWAY_CONNECT_RETRIES_INTERVAL", value = "5" },
     ]
     secrets = [
       { name = "FLYWAY_USER", valueFrom = "${var.migrate.db_secret_arn}:username::" },

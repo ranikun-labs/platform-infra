@@ -15,6 +15,14 @@ locals {
     CARELOG_INTERNAL_IDENTITY_CLAIMS_ENABLED      = "true"
     CARELOG_INTERNAL_CLAIMS_LOOPBACK_ONLY_ENABLED = tostring(var.preserve.core_claims_security_group_id == null)
   }, local.tls_enabled ? { CARELOG_INTERNAL_LOOPBACK_ONLY_ENABLED = "true" } : {}) : {}
+  # Aurora Serverless v2 wakes from 0 ACU in about 15s, so the first pool connection can fail. Hikari keeps retrying
+  # pool initialization for up to 60s (default 1ms = fail on the first attempt). Applied only with carelog_core_auth
+  # (the DEV opt-in), and only when runtime.environment does not already set the key: an operator value always wins.
+  # Connection timeout is not set here: the prod profile default DB_CONNECTION_TIMEOUT_MS=30000 already meets 15s+.
+  db_startup_env = var.carelog_core_auth.enabled ? {
+    for k, v in { SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT = "60000" } : k => v
+    if !contains(keys(var.runtime.environment), k)
+  } : {}
   # /run/secrets is required by the prod configtree import (spring.config.import, non-optional).
   runtime_config_volume = "runtime-config"
   # Live config volume. preserve.config_volume_name keeps the live one (mounted at /run/secrets) with the opt-in off;
@@ -85,7 +93,7 @@ module "service" {
   cpu                                   = var.runtime.cpu
   memory                                = var.runtime.memory
   desired_count                         = var.runtime.initial_desired_count
-  environment                           = merge(var.runtime.environment, local.core_auth_environment)
+  environment                           = merge(var.runtime.environment, local.db_startup_env, local.core_auth_environment)
   secrets                               = var.runtime.secrets
   execution_secret_arns                 = local.tls_enabled ? setunion(var.runtime.execution_secret_arns, toset([var.carelog_core_auth.https_enrollment.server_bundle_secret_arn])) : var.runtime.execution_secret_arns
   execution_kms_key_arns                = local.tls_enabled ? setunion(var.runtime.execution_kms_key_arns, var.carelog_core_auth.https_enrollment.kms_key_arns) : var.runtime.execution_kms_key_arns
