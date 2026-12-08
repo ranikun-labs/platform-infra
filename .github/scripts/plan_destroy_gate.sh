@@ -4,7 +4,7 @@
 # Usage: plan_destroy_gate.sh PLAN_JSON
 # Env:
 #   DESTROY_POLICY  block  -> exit 1 when any resource is deleted or replaced (replace = delete + create)
-#                   report -> print the counts only, always exit 0 (used for pull request plans)
+#                   report -> print the counts only, always exit 0 (used when allow_destroy is true)
 #   NAT_FREE        true   -> also require the NAT-free DEV shape: no NAT gateway, NAT EIP, or private egress route
 #                             planned, and Aurora at 0 ACU with 300 seconds auto-pause
 #

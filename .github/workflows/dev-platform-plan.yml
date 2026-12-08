@@ -1,21 +1,12 @@
 name: DEV platform Terraform plan and gated apply
 # tfvars secret rule: DEV_PLATFORM_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Roles: PRs use DEV_TERRAFORM_PR_PLAN_ROLE_ARN; main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN. Apply uses DEV_TERRAFORM_APPLY_ROLE_ARN.
-# PRs: read-only plan role, no state lock, summary of addresses/actions/attribute names only; no artifact.
-# Push to main: plan, then apply only after approval in dev-infra-apply (main only).
+# Role: AWS jobs use DEV_TERRAFORM_CI_ROLE_ARN. Main pushes run the plan in dev-plan; apply runs only after approval in
+# dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS credentials (2026-12-08 C안).
+# PR validation (fmt, validate, tests) is terraform-validate.yml.
 
 on:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/dev-platform-plan.yml'
-      - '.github/workflows/dev-terraform.yml'
-      - '.github/scripts/plan_destroy_gate.sh'
-      - 'environments/dev/platform/**'
-      - 'modules/ecs-service/**'
-      - 'modules/idle-scale-to-zero/**'
-      - 'modules/gateway-quick-tunnel-rules/**'
-  pull_request:
     paths:
       - '.github/workflows/dev-platform-plan.yml'
       - '.github/workflows/dev-terraform.yml'
@@ -29,7 +20,8 @@ permissions: {}
 
 jobs:
   terraform:
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main') }}
+    # Main push only (2026-12-08 C안).
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       id-token: write

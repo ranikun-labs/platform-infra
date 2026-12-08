@@ -1,8 +1,7 @@
 name: DEV shared Terraform plan and gated apply
 # tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Roles: PRs and workflow_dispatch use DEV_TERRAFORM_PR_PLAN_ROLE_ARN (read-only, dev-plan-pr, -lock=false, no storage).
-# Only main pushes use DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN (dev-plan, main only).
-# Apply only after approval in dev-infra-apply (main only), using DEV_TERRAFORM_APPLY_ROLE_ARN.
+# Role: AWS jobs use DEV_TERRAFORM_CI_ROLE_ARN. Main pushes run the plan in dev-plan. Apply only after approval in
+# dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS credentials (2026-12-08 C안).
 
 on:
   push:
@@ -12,19 +11,8 @@ on:
       - '.github/workflows/dev-terraform.yml'
       - '.github/scripts/plan_destroy_gate.sh'
       - 'environments/dev/shared/**'
-  pull_request:
-    paths:
-      - '.github/workflows/dev-shared-plan.yml'
-      - '.github/workflows/dev-terraform.yml'
-      - '.github/scripts/plan_destroy_gate.sh'
-      - 'environments/dev/shared/**'
   workflow_dispatch:
     inputs:
-      nat_free:
-        description: Plan the DEV shared root without a NAT gateway (matches live DEV)
-        required: true
-        type: boolean
-        default: true
       diagnostics_only:
         description: Print filtered OIDC metadata only; do not call AWS or Terraform
         required: true
@@ -35,7 +23,7 @@ permissions: {}
 
 jobs:
   diagnostics:
-    if: ${{ github.repository == 'ranikun-labs/platform-infra' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'ranikun-labs/platform-infra' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     environment: dev-plan
     permissions:
@@ -56,7 +44,8 @@ jobs:
 
   terraform:
     needs: diagnostics
-    if: ${{ always() && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped') && (github.event_name != 'workflow_dispatch' || !inputs.diagnostics_only) && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main')) }}
+    # Main push only. workflow_dispatch never reaches AWS (2026-12-08 C안).
+    if: ${{ always() && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped') && github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       id-token: write
@@ -64,6 +53,6 @@ jobs:
     with:
       root: shared
       tfvars_secret_name: DEV_SHARED_TFVARS_JSON
-      # Live DEV is NAT-free. Push and pull request plans always use the live shape; dispatch keeps its input.
-      nat_free: ${{ github.event_name != 'workflow_dispatch' || inputs.nat_free }}
+      # Live DEV is NAT-free. The push plan always uses the live shape.
+      nat_free: true
       allow_destroy: false

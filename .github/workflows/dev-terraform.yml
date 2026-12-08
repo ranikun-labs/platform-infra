@@ -2,19 +2,23 @@ name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 
 # Called by the per-root caller workflows.
 #
-# Pull requests: plan only, with the read-only PR plan role (DEV_TERRAFORM_PR_PLAN_ROLE_ARN), -lock=false, and a summary
-# of addresses, actions and changed attribute NAMES only. Nothing is uploaded.
+# One AWS role for the AWS jobs: DEV_TERRAFORM_CI_ROLE_ARN (decision: docs/decisions/0001-dev-ci-single-admin-role.md).
+# The GitHub environment is the only separator between the jobs, and it is what the role trusts (dev-plan, dev-infra-apply).
 #
-# Push to main: plan with the push plan role (DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN, lock writes and plans/ writes only). The
-# reviewed plan file goes to the state bucket under plans/<root>/<run>-<attempt>.tfplan, not to a public GitHub artifact.
-# Its SHA-256 goes to the job output. The apply job runs only after approval in dev-infra-apply (main only), downloads that
-# object with the apply role (DEV_TERRAFORM_APPLY_ROLE_ARN), checks the SHA-256, and applies that file. No re-plan.
+# Pull requests get NO AWS credentials. Every job that configures AWS is gated to a push to main. A pull request run
+# never reaches the plan job or the apply job, and it never reads the tfvars secret. PR validation is done by
+# terraform-validate.yml (fmt, validate, tests; no AWS). Decision: 2026-12-08 C안.
 #
-# Rule for the tfvars secret (DEV_*_TFVARS_JSON, registered in BOTH dev-plan-pr and dev-plan): configuration values only.
+# Push to main: plan in environment dev-plan (takes the state lock, writes plans/ only). The reviewed plan file goes to
+# the state bucket under plans/<root>/<run>-<attempt>.tfplan, not to a public GitHub artifact. Its SHA-256 goes to the job
+# output. The apply job runs only after approval in dev-infra-apply (main only), downloads that object, checks the
+# SHA-256, and applies that file. No re-plan.
+#
+# Rule for the tfvars secret (DEV_*_TFVARS_JSON, registered in dev-plan): configuration values only.
 # Never put passwords, tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name.
 #
 # Pinned inputs: with pinned_vars, the committed dev-pinned.tfvars is passed after the secret tfvars, so it wins.
-# Destroy guard: any delete or replace fails the plan (PR and push) unless allow_destroy is true.
+# Destroy guard: any delete or replace fails the plan (push) unless allow_destroy is true.
 
 on:
   workflow_call:
@@ -33,7 +37,7 @@ on:
         type: boolean
         default: false
       allow_destroy:
-        description: Allow a plan that deletes or replaces resources (PR and push). Keep false; Owner decision only.
+        description: Allow a plan that deletes or replaces resources (push to main). Keep false; Owner decision only.
         required: false
         type: boolean
         default: false
@@ -48,10 +52,10 @@ permissions: {}
 jobs:
   plan:
     name: Plan DEV ${{ inputs.root }}
+    # Only a push to main runs this job. Pull requests and workflow_dispatch never get AWS credentials (2026-12-08 C안).
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    # Environment chosen by event. Only a main push gets the push plan role (dev-plan, main only). Every other event
-    # (pull_request, and workflow_dispatch) is read-only: dev-plan-pr and the PR plan role, -lock=false, no storage, no apply.
-    environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}
+    environment: dev-plan
     permissions:
       contents: read
       id-token: write
@@ -70,7 +74,6 @@ jobs:
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
       PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
-      READ_ONLY: ${{ github.event_name != 'push' }}
       TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     steps:
@@ -78,23 +81,20 @@ jobs:
         run: |
           set -euo pipefail
           case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
+      - name: Reject missing CI role variable
+        env:
+          CI_ROLE_ARN: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN' >&2; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      # Two roles, selected by event and never mixed: PR runs use only the PR plan role; main pushes use only the push role.
-      - name: Configure AWS (PR plan role, pull requests only)
-        if: ${{ github.event_name != 'push' }}
+      - name: Configure AWS (DEV CI role)
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
-          aws-region: ap-northeast-2
-          audience: sts.amazonaws.com
-          allowed-account-ids: '124495093425'
-      - name: Configure AWS (push plan role, main pushes only)
-        if: ${{ github.event_name == 'push' }}
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
+          role-to-assume: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-plan-${{ inputs.root }}
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
@@ -102,20 +102,9 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Verify identity is the PR plan role (pull requests)
-        if: ${{ github.event_name != 'push' }}
+      - name: Verify identity is the DEV CI role
         env:
-          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PR_PLAN_ROLE_ARN }}
-        run: |
-          set -euo pipefail
-          expected_role=${EXPECTED_ROLE_ARN##*/}
-          identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
-          read -r account arn <<< "$identity"
-          [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
-      - name: Verify identity is the push plan role (main pushes)
-        if: ${{ github.event_name == 'push' }}
-        env:
-          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN }}
+          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
         run: |
           set -euo pipefail
           expected_role=${EXPECTED_ROLE_ARN##*/}
@@ -152,10 +141,7 @@ jobs:
             [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
             var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
           fi
-          # Read-only plans (PR and workflow_dispatch) take no state lock. Main-push plans take the lock.
-          lock_option='-lock-timeout=5m'
-          if [[ "$READ_ONLY" == true ]]; then lock_option='-lock=false'; fi
-          if ! terraform plan -input=false "$lock_option" "${var_files[@]}" \
+          if ! terraform plan -input=false -lock-timeout=5m "${var_files[@]}" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
             exit 1
@@ -219,11 +205,11 @@ jobs:
     steps:
       - name: Reject unknown roots and missing inputs
         env:
-          APPLY_ROLE_ARN: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
+          CI_ROLE_ARN: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
         run: |
           set -euo pipefail
           case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
-          [[ -n "$APPLY_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_APPLY_ROLE_ARN' >&2; exit 1; }
+          [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN' >&2; exit 1; }
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest from the plan job' >&2; exit 1; }
           [[ "$PLAN_KEY" == "plans/${ROOT}/"*".tfplan" ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -231,7 +217,8 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
+          role-to-assume: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-apply-${{ inputs.root }}
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
@@ -239,9 +226,9 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
-      - name: Verify identity is the apply role
+      - name: Verify identity is the DEV CI role
         env:
-          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_APPLY_ROLE_ARN }}
+          EXPECTED_ROLE_ARN: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
         run: |
           set -euo pipefail
           expected_role=${EXPECTED_ROLE_ARN##*/}
