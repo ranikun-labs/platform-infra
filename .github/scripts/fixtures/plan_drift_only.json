@@ -1,0 +1,9 @@
+{
+  "resource_changes": [],
+  "resource_drift": [
+    {
+      "address": "aws_s3_bucket.drifted",
+      "change": {"actions": ["update"]}
+    }
+  ]
+}

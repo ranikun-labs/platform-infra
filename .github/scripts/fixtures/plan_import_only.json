@@ -1,0 +1,8 @@
+{
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.imported",
+      "change": {"actions": ["no-op"], "importing": {"id": "example-bucket"}}
+    }
+  ]
+}

@@ -379,6 +379,17 @@ class ChangeDecisionTest(unittest.TestCase):
     def test_empty_plan_has_no_changes(self):
         self.assertEqual(self.decide({}), "false")
 
+    def test_moved_only_plan_is_a_change_even_with_no_op_actions(self):
+        # A moved block changes state with actions ["no-op"]; it must still reach the gate.
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_moved_only.json"))), "true")
+
+    def test_import_only_plan_is_a_change_even_with_no_op_actions(self):
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_import_only.json"))), "true")
+
+    def test_drift_only_plan_is_intentionally_not_a_change(self):
+        # resource_drift is skipped on purpose: drift does not change the plan. See plan_has_changes.sh header.
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_drift_only.json"))), "false")
+
     def test_invalid_json_fails_closed(self):
         result = run_has_changes("{not json")
         self.assertNotEqual(result.returncode, 0)
