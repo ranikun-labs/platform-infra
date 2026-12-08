@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, release/platform, release/carelog, release/finance]
+        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, github-repo-settings, release/platform, release/carelog, release/finance]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -37,6 +37,12 @@ jobs:
         run: terraform validate -no-color
       - name: Run mocked contract tests
         run: terraform test -no-color
+      - name: Test GitHub repo settings module wiring (mock provider)
+        if: matrix.root == 'github-repo-settings'
+        working-directory: modules/github-repo-settings
+        run: |
+          terraform init -backend=false -input=false -no-color
+          terraform test -no-color
       - name: Test release IAM policy boundaries
         if: matrix.root == 'release/platform'
         working-directory: modules/dev-release

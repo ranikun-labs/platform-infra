@@ -58,8 +58,15 @@ def dev_files():
 
 
 def all_workflow_files():
-    paths = list((REPO / ".github" / "workflows").glob("*.yml")) + [ACTION]
-    return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
+    """Every workflow (.yml and .yaml) and every composite action (action.yml or action.yaml, any depth)."""
+    gh = REPO / ".github"
+    paths = set()
+    for pattern in ("*.yml", "*.yaml"):
+        paths.update((gh / "workflows").glob(pattern))
+    for name in ("action.yml", "action.yaml"):
+        paths.update((gh / "actions").rglob(name))
+    paths.add(ACTION)
+    return {p.relative_to(REPO).as_posix(): read(p) for p in sorted(paths)}
 
 
 class DestroyGateTest(unittest.TestCase):
@@ -335,6 +342,31 @@ class RepositoryWideContractTest(unittest.TestCase):
             trigger = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0] if "\non:\n" in text else ""
             self.assertNotIn("pull_request", trigger, name)
         self.assertNotIn("pull_request", read(ACTION))
+
+    def test_github_app_secrets_are_read_only_inside_the_approval_environment(self):
+        """GH_SETTINGS_ secrets and variables (GitHub App key) may only be read by a job bound to environment dev-github-settings.
+
+        A repository secret is readable by any workflow a same-repository PR adds, so the App key must stay in the environment.
+        Every workflow that mentions the prefix must read it only inside such a job, and no other file may mention it.
+        """
+        env_line = re.compile(r"^    environment: dev-github-settings\s*$", re.M)
+        ref = re.compile(r"(?:secrets|vars)\.GH_SETTINGS_")
+        mentioning = {name for name, text in all_workflow_files().items() if ref.search(text) or "GH_SETTINGS_" in text}
+        self.assertEqual(
+            mentioning,
+            {".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"},
+        )
+        for name in mentioning:
+            for job_id, block in jobs(read(REPO / name)).items():
+                if "GH_SETTINGS_" in block:
+                    self.assertRegex(block, env_line, f"{name}:{job_id} reads GH_SETTINGS_ outside dev-github-settings")
+
+    def test_the_app_environment_is_not_named_by_any_other_workflow(self):
+        users = {name for name, text in all_workflow_files().items() if "environment: dev-github-settings" in text}
+        self.assertEqual(
+            users,
+            {".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"},
+        )
 
     def test_old_per_purpose_role_variables_and_the_old_reusable_workflow_are_gone(self):
         for name, text in all_workflow_files().items():
