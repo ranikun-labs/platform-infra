@@ -28,6 +28,6 @@ Operational notes for idle scale-to-zero:
 ## Committed pinned inputs (`dev-pinned.tfvars`)
 
 - `environments/dev/platform/dev-pinned.tfvars` sets `idle_scale_to_zero_enabled = true`. It is committed on purpose so the DEV plan never turns this safety input off by omission.
-- The reusable plan workflow passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
+- The plan action (`.github/actions/dev-terraform-plan`, called from the `plan` job in `dev-platform-plan.yml`) passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.

@@ -60,7 +60,8 @@ jobs:
           case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
           [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN' >&2; exit 1; }
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest from the plan job' >&2; exit 1; }
-          [[ "$PLAN_KEY" == "plans/${ROOT}/"*".tfplan" ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
+          # ROOT is already one of shared|platform above, so it cannot add regex metacharacters.
+          [[ "$PLAN_KEY" =~ ^plans/${ROOT}/[0-9]+-[0-9]+\.tfplan$ ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
