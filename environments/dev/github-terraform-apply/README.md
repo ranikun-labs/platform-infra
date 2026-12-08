@@ -24,6 +24,27 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
 3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
 
+## IAM write cap (RPL-404, draft)
+
+The CI role carries a permissions boundary, `policy/dev-boundary/ranikun-dev-terraform-ci-boundary` (`aws_iam_policy.ci_boundary`, in the `/dev-boundary/` path). Effective rights = AdministratorAccess ∩ boundary.
+
+- `Allow *` on `*`: nothing the shared and platform roots need is narrowed.
+- Denied on `policy/dev-boundary/*`: `iam:CreatePolicy`, `CreatePolicyVersion`, `DeletePolicy`, `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`. This also protects the release boundaries and the boundary itself.
+- Denied on the CI role itself (`role/ranikun-dev-terraform-ci`): `PutRolePermissionsBoundary`, `DeleteRolePermissionsBoundary`, `AttachRolePolicy`, `DetachRolePolicy`, `PutRolePolicy`, `DeleteRolePolicy`, `UpdateAssumeRolePolicy`.
+- Checked with `aws iam simulate-custom-policy` on the rendered document (`tests/rendered/ci_boundary.json`). Results: the policy-edit Deny and the self-role Deny are `explicitDeny`. `CreateRole`, `AttachRolePolicy` on another role, `ecs:UpdateService` and `s3:GetObject` are `allowed`.
+- The shared and platform roots create no policy under `/dev-boundary/`, and they touch the CI role only as a reader. No action they need hits a Deny.
+
+**Limit (must read):** this boundary caps only the CI role. The CI role can still create a new role with no boundary, attach `AdministratorAccess` to it, and assume it. That is an escape path around this cap. Closing it needs one of these:
+
+- Deny `iam:CreateRole` unless `iam:PermissionsBoundary` equals the boundary ARN. This also needs every role the platform root creates to carry that boundary. Check that first, because a null boundary would fail the platform apply.
+- An SCP at the organization level (outside this repository, needs organization rights).
+
+This PR does not add that condition. Owner decision needed.
+
+**Apply (Owner approval "적용해", administrator local apply, same steps as the one-time bootstrap):** the plan shows 3 add, 1 change, 0 destroy. The change is `aws_iam_role.ci` (`permissions_boundary`). The other adds are `aws_iam_policy.ci_boundary` and the GitHub repo settings state role (`aws_iam_role.github_settings_state` and its inline policy). The state role was pending before this PR. The apply creates it too, so review it in the same approval.
+
+**Rollback:** revert this PR and apply the reverted root with an administrator session. That removes `permissions_boundary` and deletes the boundary policy. Do not use `aws iam delete-role-permissions-boundary` as the normal rollback, because it leaves Terraform state out of sync.
+
 ## Plan artifact (no public artifact)
 
 The plan job stores the reviewed plan in the state bucket, not in a GitHub artifact:
@@ -65,7 +86,7 @@ External requirements (outside this repository; the bucket is not managed here):
 ## Tests and checks (CI)
 
 - `terraform fmt -check`, `terraform validate` and `terraform test` (`tests/trust.tftest.hcl`, mock provider, no AWS call) run in `terraform-validate.yml`.
-- `tests/rendered/ci_trust.json` holds the trust document as Terraform renders it. `.github/scripts/test_bootstrap_policies.py` checks it: one allow, the STS audience, exactly the two environment subjects (`dev-plan`, `dev-infra-apply`), no wildcard, no `ref` condition.
+- `tests/rendered/ci_trust.json` holds the trust document as Terraform renders it. `tests/rendered/ci_boundary.json` holds the CI boundary (`CiRoleBoundaryTest`). `.github/scripts/test_bootstrap_policies.py` checks it: one allow, the STS audience, exactly the two environment subjects (`dev-plan`, `dev-infra-apply`), no wildcard, no `ref` condition.
 - Re-render after changing `main.tf`: `python3 .github/scripts/render_bootstrap_policies.py` (set `TERRAFORM` to a binary other than `terraform` if needed). CI runs it with `--check` and fails on any difference.
 
 ## Known limits
@@ -75,4 +96,5 @@ External requirements (outside this repository; the bucket is not managed here):
   - Observed 2026-12-08 through the GitHub API: ruleset `protect-main` requires a pull request but **0 required approvals**. A writer can merge a workflow change to `main` and run it in `dev-plan` with no review. Recommended: 1 approval on `protect-main` or a required reviewer on `dev-plan` (Owner decision). The environment settings endpoint was not readable through the agent proxy, so `dev-plan` settings are UNKNOWN.
 - The apply role's destroy guard is in the workflow (`plan_destroy_gate.sh`), not in IAM.
 - Apply `GetSecretValue` is not denied (Owner decision, 2026-12-03). The control is the `dev-infra-apply` approval gate.
+- **Privilege escalation through a new role** (see "IAM write cap"): the boundary does not stop the CI role from creating and assuming an unbounded admin role. Open until the `iam:CreateRole` condition or an SCP is in place (Owner decision).
 - Before PROD: replace `AdministratorAccess` with a least-privilege policy per job, and split the role again (see the decision record's review conditions).

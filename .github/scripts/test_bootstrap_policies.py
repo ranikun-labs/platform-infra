@@ -63,8 +63,6 @@ class CiRoleTrustTest(unittest.TestCase):
         self.assertEqual(sorted(self.st["Condition"].keys()), ["StringEquals"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 SETTINGS_KEY = "dev/github-repo-settings/terraform.tfstate"
@@ -138,3 +136,82 @@ class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
         text = json.dumps(self.doc)
         for forbidden in ("kms:", "iam:", "sts:", "ec2:", "ecs:", "rds:", "s3:*", "s3:Delete*", "s3:Put*"):
             self.assertNotIn(forbidden, text)
+
+
+# ---- RPL-404: permissions boundary of the CI role --------------------------------------------------------------------
+# The boundary caps the CI role (AdministratorAccess ∩ boundary). Checked against the rendered document only.
+ACCOUNT = "124495093425"
+CI_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/ranikun-dev-terraform-ci"
+DEV_BOUNDARY_POLICIES = f"arn:aws:iam::{ACCOUNT}:policy/dev-boundary/*"
+POLICY_EDIT_ACTIONS = sorted([
+    "iam:CreatePolicy",
+    "iam:CreatePolicyVersion",
+    "iam:DeletePolicy",
+    "iam:DeletePolicyVersion",
+    "iam:SetDefaultPolicyVersion",
+    "iam:TagPolicy",
+])
+SELF_ROLE_ACTIONS = sorted([
+    "iam:AttachRolePolicy",
+    "iam:DeleteRolePermissionsBoundary",
+    "iam:DeleteRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:PutRolePermissionsBoundary",
+    "iam:PutRolePolicy",
+    "iam:UpdateAssumeRolePolicy",
+])
+
+
+def as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
+class CiRoleBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = load_fixture("ci_boundary")
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+
+    def test_upper_bound_allows_everything_so_admin_plans_are_not_narrowed(self):
+        st = self.statements["UpperBoundAllowAll"]
+        self.assertEqual(st["Effect"], "Allow")
+        self.assertEqual(st["Action"], "*")
+        self.assertEqual(st["Resource"], "*")
+
+    def test_only_allow_statement_is_the_upper_bound(self):
+        allows = [st for st in self.doc["Statement"] if st["Effect"] == "Allow"]
+        self.assertEqual([st["Sid"] for st in allows], ["UpperBoundAllowAll"])
+
+    def test_dev_boundary_policy_edits_are_denied_on_the_whole_path(self):
+        st = self.statements["DenyDevBoundaryPolicyEdits"]
+        self.assertEqual(st["Effect"], "Deny")
+        self.assertEqual(sorted(as_list(st["Action"])), POLICY_EDIT_ACTIONS)
+        self.assertEqual(as_list(st["Resource"]), [DEV_BOUNDARY_POLICIES])
+
+    def test_self_role_boundary_trust_and_policy_edits_are_denied_on_the_ci_role_only(self):
+        st = self.statements["DenySelfRoleBoundaryAndPolicyEdits"]
+        self.assertEqual(st["Effect"], "Deny")
+        self.assertEqual(sorted(as_list(st["Action"])), SELF_ROLE_ACTIONS)
+        self.assertEqual(as_list(st["Resource"]), [CI_ROLE_ARN])
+
+    def test_no_wildcard_resource_in_any_deny(self):
+        for st in self.doc["Statement"]:
+            if st["Effect"] != "Deny":
+                continue
+            for resource in as_list(st["Resource"]):
+                self.assertNotEqual(resource, "*")
+                self.assertTrue(resource.startswith(f"arn:aws:iam::{ACCOUNT}:"), resource)
+
+    def test_boundary_denies_nothing_on_the_ci_role_except_its_own_boundary_and_policies(self):
+        # Guard: the self-role Deny must not grow to cover actions the shared/platform roots need (e.g. CreateRole, TagRole).
+        self.assertEqual(sorted(as_list(self.statements["DenySelfRoleBoundaryAndPolicyEdits"]["Action"])), SELF_ROLE_ACTIONS)
+        for needed in ("iam:CreateRole", "iam:PassRole", "iam:TagRole", "iam:GetRole"):
+            self.assertNotIn(needed, SELF_ROLE_ACTIONS)
+            self.assertNotIn(needed, POLICY_EDIT_ACTIONS)
+
+    def test_no_condition_keys_so_the_deny_cannot_be_bypassed_by_request_context(self):
+        for st in self.doc["Statement"]:
+            self.assertNotIn("Condition", st, st["Sid"])
+
+
+if __name__ == "__main__":
+    unittest.main()

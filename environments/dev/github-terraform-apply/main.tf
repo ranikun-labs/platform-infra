@@ -4,7 +4,7 @@
 # One role for the DEV Terraform CI jobs that touch AWS: main-push plan and approved apply. Pull requests get no AWS
 # credentials at all. Decision record: docs/decisions/0001-dev-ci-single-admin-role.md (Owner decisions 2026-12-03 and
 # 2026-12-08 C안).
-#   * Permissions: AdministratorAccess.
+#   * Permissions: AdministratorAccess, capped by the permissions boundary aws_iam_policy.ci_boundary (RPL-404).
 #   * Trust: GitHub OIDC provider (existing, reused), aud sts.amazonaws.com, and sub exactly one of two environments
 #     of THIS repository. The environment is the only separator between the two jobs.
 #
@@ -56,6 +56,7 @@ resource "aws_iam_role" "ci" {
   name                 = var.ci_role_name
   assume_role_policy   = data.aws_iam_policy_document.ci_trust.json
   max_session_duration = 3600
+  permissions_boundary = aws_iam_policy.ci_boundary.arn
   tags                 = { Owner = "shared", ManagedBy = "terraform-bootstrap" }
 }
 
@@ -66,6 +67,63 @@ resource "aws_iam_role" "ci" {
 resource "aws_iam_role_policy_attachment" "ci_administrator" {
   role       = aws_iam_role.ci.name
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+}
+
+# ---- IAM write cap for the CI role (RPL-404) --------------------------------------------------------------------------
+# Permissions boundary = upper limit on the role. Effective rights = AdministratorAccess ∩ this boundary.
+#   * Allow * on *: every action the admin policy grants stays allowed, so the plans of shared/platform are unchanged.
+#   * Deny: edits of any policy under /dev-boundary/ (the release and migrate boundaries and this boundary itself).
+#   * Deny: changes to the CI role's own boundary, trust and inline or attached policies.
+# The boundary sits on the path /dev-boundary/, so the first Deny also covers this policy's own versions and deletion.
+# Limit: a boundary only caps the role that carries it. It does NOT stop this role from creating a new role without a
+# boundary and assuming it (see README "Known limits"). SCP is the place for that and needs organization rights.
+locals {
+  ci_boundary_name = "ranikun-dev-terraform-ci-boundary"
+  ci_role_arn      = "arn:aws:iam::${local.acct}:role/${var.ci_role_name}"
+}
+
+data "aws_iam_policy_document" "ci_boundary" {
+  statement {
+    sid       = "UpperBoundAllowAll"
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+  statement {
+    sid    = "DenyDevBoundaryPolicyEdits"
+    effect = "Deny"
+    actions = [
+      "iam:CreatePolicy",
+      "iam:CreatePolicyVersion",
+      "iam:DeletePolicy",
+      "iam:DeletePolicyVersion",
+      "iam:SetDefaultPolicyVersion",
+      "iam:TagPolicy",
+    ]
+    resources = ["arn:aws:iam::${local.acct}:policy/dev-boundary/*"]
+  }
+  statement {
+    sid    = "DenySelfRoleBoundaryAndPolicyEdits"
+    effect = "Deny"
+    actions = [
+      "iam:PutRolePermissionsBoundary",
+      "iam:DeleteRolePermissionsBoundary",
+      "iam:AttachRolePolicy",
+      "iam:DetachRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:DeleteRolePolicy",
+      "iam:UpdateAssumeRolePolicy",
+    ]
+    resources = [local.ci_role_arn]
+  }
+}
+
+resource "aws_iam_policy" "ci_boundary" {
+  name        = local.ci_boundary_name
+  path        = "/dev-boundary/"
+  description = "Permissions boundary for the DEV Terraform CI role (RPL-404). Caps IAM writes; see main.tf."
+  policy      = data.aws_iam_policy_document.ci_boundary.json
+  tags        = { Owner = "shared", ManagedBy = "terraform-bootstrap" }
 }
 
 # ---- plans/ prefix lifecycle (optional; see README before enabling) ----------------------------------
