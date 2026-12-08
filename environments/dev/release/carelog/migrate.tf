@@ -107,6 +107,8 @@ data "aws_iam_policy_document" "deployer_migrate" {
       values   = [local.cluster_arn]
     }
   }
+  # Per-commit revisions are registered by the workflow. The existing grant in modules/dev-release covers only the
+  # dev-carelog-api family, so this statement is needed for the migrate family (not redundant).
   statement {
     actions   = ["ecs:RegisterTaskDefinition"]
     resources = [local.migrate_task_arn]
@@ -120,6 +122,8 @@ data "aws_iam_policy_document" "deployer_migrate" {
       values   = [local.cluster_arn]
     }
   }
+  # Owner decision C2 (PR body): PassRole lets the deployer attach this execution role to a task definition; the
+  # execution role may read only the db-admin secret.
   statement {
     actions   = ["iam:PassRole"]
     resources = [aws_iam_role.migrate_execution.arn]
@@ -133,7 +137,7 @@ data "aws_iam_policy_document" "deployer_migrate" {
     actions   = ["rds:CreateDBClusterSnapshot"]
     resources = [local.db_cluster_arn, local.db_snapshot_arn]
   }
-  # RDS Describe actions have limited resource-level support; scoped to the cluster-snapshot ARN space. See PR Owner checks.
+  # UNKNOWN: resource-level support of DescribeDBClusterSnapshots is not verified here (see PR Owner checks).
   statement {
     actions   = ["rds:DescribeDBClusterSnapshots"]
     resources = [local.db_snapshot_arn]

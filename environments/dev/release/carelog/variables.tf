@@ -89,7 +89,7 @@ variable "migrate" {
     error_message = "execution_permissions_boundary_arn must be an IAM policy ARN."
   }
   validation {
-    condition     = can(regex("^flyway/flyway(:10\\.20\\.1|@sha256:[0-9a-f]{64})$", var.migrate.image_baseline))
-    error_message = "image_baseline must be flyway/flyway:10.20.1 or a digest pin of it (the app's flyway-core version)."
+    condition     = can(regex("^flyway/flyway@sha256:[0-9a-f]{64}$", var.migrate.image_baseline))
+    error_message = "image_baseline must be the flyway/flyway digest (@sha256:...) pinned to the app's flyway-core 10.20.1 build. Tags are not accepted."
   }
 }
