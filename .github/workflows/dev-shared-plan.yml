@@ -12,6 +12,7 @@ on:
       - '.github/workflows/dev-terraform-apply.yml'
       - '.github/actions/dev-terraform-plan/action.yml'
       - '.github/scripts/plan_destroy_gate.sh'
+      - '.github/scripts/plan_has_changes.sh'
       - 'environments/dev/shared/**'
   workflow_dispatch:
     inputs:
@@ -59,6 +60,7 @@ jobs:
     outputs:
       plan_sha256: ${{ steps.plan.outputs.sha256 }}
       plan_key: ${{ steps.plan.outputs.key }}
+      has_changes: ${{ steps.plan.outputs.has_changes }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -79,7 +81,7 @@ jobs:
   apply:
     needs: plan
     # Main push only. The reusable apply job also sits in environment dev-infra-apply (approval gate).
-    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' && needs.plan.outputs.has_changes == 'true' }}
     permissions:
       contents: read
       id-token: write

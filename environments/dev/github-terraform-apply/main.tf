@@ -43,7 +43,7 @@ data "aws_iam_policy_document" "ci_trust" {
       variable = "token.actions.githubusercontent.com:aud"
       values   = [local.trust_audience]
     }
-    # StringEquals with a list is an OR across the three exact environment subjects.
+    # One DEV CI role. StringEquals with a list is an OR across its two exact environment subjects (dev-plan, dev-infra-apply).
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"

@@ -6,9 +6,11 @@ Needs bash and jq only. No AWS, Terraform, or network access. Fixtures contain n
 The workflow tests are static: they read the YAML as text, because the CI image does not guarantee PyYAML.
 """
 
+import json
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -49,6 +51,23 @@ def run_gate(fixture, policy="block", nat_free="false"):
         text=True,
         check=False,
     )
+
+
+HAS_CHANGES = HERE / "plan_has_changes.sh"
+
+
+def run_has_changes(plan):
+    """Write a plan-shaped JSON object to a private temp file and run plan_has_changes.sh on it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan.json"
+        path.write_text(plan if isinstance(plan, str) else json.dumps(plan))
+        return subprocess.run(
+            ["bash", str(HAS_CHANGES), str(path)],
+            env={"PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def dev_files():
@@ -230,7 +249,7 @@ class ReusableApplyTest(unittest.TestCase):
 
     def test_digest_and_key_are_verified_before_apply(self):
         self.assertIn('[[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]', self.job)
-        self.assertIn('[[ "$PLAN_KEY" == "plans/${ROOT}/"*".tfplan" ]]', self.job)
+        self.assertIn('[[ "$PLAN_KEY" =~ ^plans/${ROOT}/[0-9]+-[0-9]+\\.tfplan$ ]]', self.job)
         self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}"', self.job)
         self.assertIn("digest does not match the plan job output", self.job)
 
@@ -290,6 +309,103 @@ class PlanActionTest(unittest.TestCase):
     def test_no_read_only_plan_branch_remains(self):
         self.assertNotIn("READ_ONLY", self.text)
         self.assertNotIn("lock=false", self.text)
+
+
+class PlanKeyValidationTest(unittest.TestCase):
+    """Runs the real key-check line from the apply workflow, so the regex itself is tested, not just its text."""
+
+    def check(self, root, key):
+        line = next(
+            line.strip()
+            for line in read(APPLY).splitlines()
+            if line.strip().startswith('[[ "$PLAN_KEY" =~ ')
+        )
+        script = f"set -euo pipefail\nROOT={root}\n{line}\n"
+        return subprocess.run(
+            ["bash", "-c", script],
+            env={"PLAN_KEY": key, "PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_accepts_the_key_the_stage_step_writes(self):
+        for root in ("shared", "platform"):
+            self.assertEqual(self.check(root, f"plans/{root}/123456789-1.tfplan").returncode, 0, root)
+
+    def test_rejects_keys_outside_the_exact_shape(self):
+        bad = [
+            "plans/platform/123-1.tfplan",         # wrong root for the input
+            "plans/shared/abc-1.tfplan",           # non-numeric run id
+            "plans/shared/123-1.tfplan.bak",      # suffix after the extension
+            "plans/shared/123-1.tfplanX",         # extension must be the end
+            "plans/shared/123-1-x.tfplan",        # extra segment
+            "plans/shared/../../123-1.tfplan",    # traversal
+            "xplans/shared/123-1.tfplan",         # prefix before the key
+            "plans/shared/123.tfplan",            # missing attempt
+            "plans/shared/123-1.tfplan/../x",     # traversal after the extension
+            "",                                    # empty
+        ]
+        for key in bad:
+            result = self.check("shared", key)
+            self.assertEqual(result.returncode, 1, key)
+            self.assertIn("Missing or unexpected reviewed plan key", result.stderr, key)
+
+
+class ChangeDecisionTest(unittest.TestCase):
+    """plan_has_changes.sh decides whether the apply job runs. Fail-closed: a bad plan must not look like no changes."""
+
+    def decide(self, plan):
+        result = run_has_changes(plan)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_noop_fixture_has_no_changes(self):
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_noop.json"))), "false")
+
+    def test_update_and_destroy_fixtures_have_changes(self):
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_update.json"))), "true")
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_delete.json"))), "true")
+        self.assertEqual(self.decide(json.loads(read(FIXTURES / "plan_replace.json"))), "true")
+
+    def test_read_only_data_actions_are_not_changes(self):
+        plan = {"resource_changes": [{"address": "data.aws_x.y", "change": {"actions": ["read"]}}]}
+        self.assertEqual(self.decide(plan), "false")
+
+    def test_output_only_change_counts_as_a_change(self):
+        plan = {"resource_changes": [], "output_changes": {"url": {"actions": ["update"]}}}
+        self.assertEqual(self.decide(plan), "true")
+
+    def test_empty_plan_has_no_changes(self):
+        self.assertEqual(self.decide({}), "false")
+
+    def test_invalid_json_fails_closed(self):
+        result = run_has_changes("{not json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(result.stdout.strip(), ("true", "false"))
+
+
+class CallerChangeGateTest(unittest.TestCase):
+    """The apply job runs only when the plan reports changes. The output path runs through the composite action."""
+
+    def test_action_exposes_has_changes_from_the_decision_step(self):
+        action = read(ACTION)
+        self.assertIn("  has_changes:\n", action)
+        self.assertIn("value: ${{ steps.changes.outputs.has_changes }}", action)
+        self.assertIn('bash "$GITHUB_WORKSPACE/.github/scripts/plan_has_changes.sh" "$work/plan.json"', action)
+
+    def test_callers_expose_has_changes_and_gate_apply_on_it(self):
+        for root, path in CALLERS.items():
+            text = read(path)
+            plan = jobs(text)["plan"]
+            self.assertIn("has_changes: ${{ steps.plan.outputs.has_changes }}", plan, root)
+            apply = jobs(text)["apply"]
+            self.assertIn("needs.plan.outputs.has_changes == 'true'", apply, root)
+            self.assertIn(MAIN_PUSH, apply, root)
+
+    def test_callers_rerun_the_plan_paths_when_the_decision_script_changes(self):
+        for root, path in CALLERS.items():
+            self.assertIn("'.github/scripts/plan_has_changes.sh'", read(path), root)
 
 
 class RepositoryWideContractTest(unittest.TestCase):

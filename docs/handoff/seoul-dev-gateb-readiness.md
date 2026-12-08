@@ -70,7 +70,7 @@
 - `service_discovery_custom_health_check=false`: 예제의 true는 라이브·state와 다르다.
 - carelog `core_claims` SG 규칙 입력: 빠지면 규칙이 삭제된다.
 - finance `preserve`(public IP true, boundary, source 조건), `finance_roles`, env·secret 매핑: 이 PR 이후 필수. 합성 값(예: 항상 통과하는 health check) 금지.
-- shared Aurora ingress 맵: 기존 키를 포함한 전체 맵이어야 한다. 일부만 넣으면 기존 규칙 삭제. `workflow_dispatch` + NAT 비활성으로만 실행.
+- shared Aurora ingress 맵: 기존 키를 포함한 전체 맵이어야 한다. 일부만 넣으면 기존 규칙 삭제. plan·apply는 `main` push에서만 실행된다(`workflow_dispatch`는 OIDC 진단만). plan은 항상 NAT 비활성 형태(`nat_free: 'true'`)로 검증한다.
 - 이미지 digest: Owner 지정값 사용, `latest` 금지. 재구성 입력의 Core 값은 라이브 digest라 교체가 필요하다.
 
 ## 9. Gate B 적용 순서 (단계마다 Owner 승인)

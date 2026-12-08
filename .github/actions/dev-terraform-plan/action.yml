@@ -43,6 +43,9 @@ outputs:
   key:
     description: Object key of the reviewed plan under plans/<root>/ in the state bucket.
     value: ${{ steps.stage.outputs.key }}
+  has_changes:
+    description: 'true when the reviewed plan changes a resource or an output; false when it is a no-op. The caller skips the apply job on false.'
+    value: ${{ steps.changes.outputs.has_changes }}
 
 runs:
   using: composite
@@ -154,6 +157,19 @@ runs:
           bash "$GITHUB_WORKSPACE/.github/scripts/plan_destroy_gate.sh" "$work/plan.json"
           echo '```'
         } | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Decide whether the reviewed plan has changes (false skips the apply job)
+      id: changes
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        work="${RUNNER_TEMP}/dev-${ROOT}"
+        has_changes=$(bash "$GITHUB_WORKSPACE/.github/scripts/plan_has_changes.sh" "$work/plan.json")
+        [[ "$has_changes" == true || "$has_changes" == false ]] || { echo 'Unexpected change decision' >&2; exit 1; }
+        echo "has_changes=${has_changes}" >> "$GITHUB_OUTPUT"
+        echo "Plan has changes: ${has_changes}"
 
     - name: Remove tfvars copy from the runner
       if: ${{ always() }}
