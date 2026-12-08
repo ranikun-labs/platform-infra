@@ -49,8 +49,9 @@ variable "permissions_boundaries" {
     error_message = "Supply reviewed per-workload publisher and deployer boundaries."
   }
 }
-# DEV migrate task inputs. Values come from the reviewed DEV tfvars (not committed here): reuse the carelog service
-# security group and the shared private subnets; the DB cluster and admin secret are the shared stack's outputs.
+# DEV migrate task inputs. Values come from the reviewed DEV tfvars (not committed here). Subnets and the security group
+# are NOT here: the workflow takes them from the repository variables DEV_MIGRATE_SUBNET_IDS and DEV_MIGRATE_SECURITY_GROUP_ID
+# (single source; they are not used by any Terraform resource).
 variable "migrate" {
   description = "One-off Flyway task inputs for the DEV Aurora cluster (RPL-387). jdbc_url must not carry credentials."
   sensitive   = true
@@ -58,8 +59,7 @@ variable "migrate" {
     db_cluster_identifier              = string
     db_admin_secret_arn                = string
     jdbc_url                           = string
-    subnet_ids                         = list(string)
-    security_group_id                  = string
+    schema                             = string
     execution_permissions_boundary_arn = string
     image_baseline                     = string
     log_retention_days                 = optional(number, 30)
@@ -77,12 +77,9 @@ variable "migrate" {
     error_message = "jdbc_url must be jdbc:postgresql://host[:port]/db with no user or password. Credentials come from the secret."
   }
   validation {
-    condition     = length(var.migrate.subnet_ids) >= 2 && alltrue([for s in var.migrate.subnet_ids : can(regex("^subnet-[0-9a-f]+$", s))])
-    error_message = "subnet_ids must list at least two subnet IDs."
-  }
-  validation {
-    condition     = can(regex("^sg-[0-9a-f]+$", var.migrate.security_group_id))
-    error_message = "security_group_id must be a security group ID (sg-...)."
+    # Must match the schema that carries Carelog's flyway_schema_history (currentSchema=carelog in the app datasource URL).
+    condition     = can(regex("^[a-z_][a-z0-9_]{0,62}$", var.migrate.schema)) && var.migrate.schema == "carelog"
+    error_message = "schema must be carelog: the app writes its Flyway history there (currentSchema=carelog)."
   }
   validation {
     condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/.+$", var.migrate.execution_permissions_boundary_arn))

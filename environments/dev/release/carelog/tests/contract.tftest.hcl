@@ -19,8 +19,7 @@ variables {
     db_cluster_identifier              = "dev-shared-aurora"
     db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
     jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-    subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-    security_group_id                  = "sg-0a1b2c3d"
+    schema                             = "carelog"
     execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
     image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
   }
@@ -53,8 +52,7 @@ run "reject_bad_db_cluster_id" {
       db_cluster_identifier              = "Bad_ID"
       db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-0a1b2c3d"
+      schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
       image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
     }
@@ -69,8 +67,7 @@ run "reject_wrong_secret_name" {
       db_cluster_identifier              = "dev-shared-aurora"
       db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/other-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-0a1b2c3d"
+      schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
       image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
     }
@@ -85,8 +82,7 @@ run "reject_jdbc_with_password" {
       db_cluster_identifier              = "dev-shared-aurora"
       db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://u:p@host:5432/carelog"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-0a1b2c3d"
+      schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
       image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
     }
@@ -94,37 +90,7 @@ run "reject_jdbc_with_password" {
   expect_failures = [var.migrate]
 }
 
-run "reject_single_subnet" {
-  command = plan
-  variables {
-    migrate = {
-      db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d"]
-      security_group_id                  = "sg-0a1b2c3d"
-      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
-      image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
-    }
-  }
-  expect_failures = [var.migrate]
-}
 
-run "reject_bad_security_group" {
-  command = plan
-  variables {
-    migrate = {
-      db_cluster_identifier              = "dev-shared-aurora"
-      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-XYZ"
-      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
-      image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
-    }
-  }
-  expect_failures = [var.migrate]
-}
 
 run "reject_bad_boundary_arn" {
   command = plan
@@ -133,8 +99,7 @@ run "reject_bad_boundary_arn" {
       db_cluster_identifier              = "dev-shared-aurora"
       db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-0a1b2c3d"
+      schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:role/x"
       image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
     }
@@ -149,10 +114,24 @@ run "reject_flyway_tag_only" {
       db_cluster_identifier              = "dev-shared-aurora"
       db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
       jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
-      subnet_ids                         = ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
-      security_group_id                  = "sg-0a1b2c3d"
+      schema                             = "carelog"
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
       image_baseline                     = "flyway/flyway:10.20.1"
+    }
+  }
+  expect_failures = [var.migrate]
+}
+
+run "reject_wrong_schema" {
+  command = plan
+  variables {
+    migrate = {
+      db_cluster_identifier              = "dev-shared-aurora"
+      db_admin_secret_arn                = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      jdbc_url                           = "jdbc:postgresql://dev-db.example.internal:5432/carelog?sslmode=verify-full"
+      schema                             = "public"
+      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/dev-carelog-migrate-execution"
+      image_baseline                     = "flyway/flyway@sha256:90b1598d165bb4b77e33c449f4a940ab5334b2e5df3788d04e60ec54281f2a62"
     }
   }
   expect_failures = [var.migrate]

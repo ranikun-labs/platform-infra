@@ -74,7 +74,8 @@ resource "aws_ecs_task_definition" "migrate" {
     essential = true
     environment = [
       { name = "FLYWAY_URL", value = var.migrate.jdbc_url },
-      { name = "FLYWAY_SCHEMAS", value = "carelog" },
+      { name = "FLYWAY_SCHEMAS", value = var.migrate.schema },
+      { name = "FLYWAY_CREATE_SCHEMAS", value = "false" },
       { name = "FLYWAY_LOCATIONS", value = "filesystem:/flyway/sql" },
       { name = "FLYWAY_CLEAN_DISABLED", value = "true" },
       { name = "FLYWAY_OUT_OF_ORDER", value = "false" },
@@ -108,7 +109,7 @@ data "aws_iam_policy_document" "deployer_migrate" {
     }
   }
   # Per-commit revisions are registered by the workflow. The existing grant in modules/dev-release covers only the
-  # dev-carelog-api family, so this statement is needed for the migrate family (not redundant).
+  # ranikun-carelog-dev-api family, so this statement is needed for the migrate family (not redundant).
   statement {
     actions   = ["ecs:RegisterTaskDefinition"]
     resources = [local.migrate_task_arn]
