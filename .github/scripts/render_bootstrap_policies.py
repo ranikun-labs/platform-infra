@@ -29,6 +29,8 @@ RENDERED = ROOT / "tests" / "rendered"
 # Fixture name -> data source name in main.tf.
 DOCUMENTS = {
     "ci_trust": "ci_trust",
+    "github_settings_trust": "github_settings_trust",
+    "github_settings_state": "github_settings_state",
 }
 
 # Values are config only (no secrets). They match the defaults and the account already in committed files.

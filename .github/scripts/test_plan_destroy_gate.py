@@ -459,6 +459,9 @@ class RepositoryWideContractTest(unittest.TestCase):
                 ".github/actions/dev-terraform-plan/action.yml",
                 ".github/workflows/dev-terraform-apply.yml",
                 ".github/workflows/dev-ecs-release.yml",
+                # RPL-393: the GitHub settings state role. Each such job must be bound to dev-github-settings (next test).
+                ".github/workflows/dev-github-settings-plan.yml",
+                ".github/workflows/dev-github-settings-apply.yml",
             },
         )
 
@@ -494,6 +497,14 @@ class RepositoryWideContractTest(unittest.TestCase):
             users,
             {".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"},
         )
+
+    def test_the_github_settings_oidc_role_is_assumed_only_inside_the_approval_environment(self):
+        env_line = re.compile(r"^    environment: dev-github-settings\s*$", re.M)
+        for name in (".github/workflows/dev-github-settings-plan.yml", ".github/workflows/dev-github-settings-apply.yml"):
+            for job_id, block in jobs(read(REPO / name)).items():
+                if "role-to-assume:" in block:
+                    self.assertRegex(block, env_line, f"{name}:{job_id} assumes an AWS role outside dev-github-settings")
+                    self.assertIn("role-to-assume: ${{ vars.GH_SETTINGS_AWS_ROLE_ARN }}", block, f"{name}:{job_id}")
 
     def test_old_per_purpose_role_variables_and_the_old_reusable_workflow_are_gone(self):
         for name, text in all_workflow_files().items():
