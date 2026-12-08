@@ -1,17 +1,43 @@
-"""Behavior tests for .github/scripts/plan_destroy_gate.sh using sample plan JSON fixtures.
+"""Behavior and contract tests for the DEV Terraform plan and apply workflows.
 
 Run: python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v
 Needs bash and jq only. No AWS, Terraform, or network access. Fixtures contain no real values.
+
+The workflow tests are static: they read the YAML as text, because the CI image does not guarantee PyYAML.
 """
 
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 GATE = HERE / "plan_destroy_gate.sh"
 FIXTURES = HERE / "fixtures"
+
+WORKFLOWS = REPO / ".github" / "workflows"
+ACTION = REPO / ".github" / "actions" / "dev-terraform-plan" / "action.yml"
+APPLY = WORKFLOWS / "dev-terraform-apply.yml"
+CALLERS = {
+    "shared": WORKFLOWS / "dev-shared-plan.yml",
+    "platform": WORKFLOWS / "dev-platform-plan.yml",
+}
+SECRET_FOR_ROOT = {"shared": "DEV_SHARED_TFVARS_JSON", "platform": "DEV_PLATFORM_TFVARS_JSON"}
+MAIN_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
+ROLE_VAR = "vars.DEV_TERRAFORM_CI_ROLE_ARN"
+
+
+def read(path):
+    return Path(path).read_text()
+
+
+def jobs(text):
+    """Split a workflow into {job_id: block}. Job ids are the two-space keys under the top-level jobs: key."""
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z_][\w-]*):\n", body, flags=re.M)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
 
 
 def run_gate(fixture, policy="block", nat_free="false"):
@@ -23,6 +49,17 @@ def run_gate(fixture, policy="block", nat_free="false"):
         text=True,
         check=False,
     )
+
+
+def dev_files():
+    """Every workflow and action file that belongs to the DEV Terraform path, plus the ECS release workflow."""
+    paths = [CALLERS["shared"], CALLERS["platform"], APPLY, ACTION, WORKFLOWS / "dev-ecs-release.yml"]
+    return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
+
+
+def all_workflow_files():
+    paths = list((REPO / ".github" / "workflows").glob("*.yml")) + [ACTION]
+    return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
 
 
 class DestroyGateTest(unittest.TestCase):
@@ -77,15 +114,14 @@ class DestroyGateTest(unittest.TestCase):
         self.assertIn("Blocked", result.stderr)
 
     def test_destroy_is_blocked_by_default_for_the_push_plan(self):
-        # The workflow maps the default allow_destroy=false to DESTROY_POLICY=block.
-        workflow = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
-        self.assertIn("DESTROY_POLICY: ${{ inputs.allow_destroy && 'report' || 'block' }}", workflow)
-        self.assertNotIn("github.event_name == 'push' && !inputs.allow_destroy", workflow)
+        # The action maps the default allow_destroy='false' to DESTROY_POLICY=block.
+        action = read(ACTION)
+        self.assertIn("DESTROY_POLICY: ${{ inputs.allow_destroy == 'true' && 'report' || 'block' }}", action)
 
     def test_pinned_vars_are_passed_last_in_the_plan_command(self):
-        workflow = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
-        self.assertIn('var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars', workflow)
-        self.assertIn('[[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file', workflow)
+        action = read(ACTION)
+        self.assertIn('var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars', action)
+        self.assertIn('[[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file', action)
 
     def test_nat_free_shape_passes_when_no_nat_is_planned(self):
         result = run_gate("plan_nat_free.json", nat_free="true")
@@ -106,164 +142,209 @@ class DestroyGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
-class RoleSeparationTest(unittest.TestCase):
-    """One CI role variable for the AWS jobs. The GitHub environment per job is the only separator.
+class CallerPlanJobTest(unittest.TestCase):
+    """The plan job lives in each caller, runs in environment dev-plan, and is the only job that reads the tfvars secret."""
 
-    Contract (2026-12-08 C안): pull requests get no AWS credentials. The plan job runs only on a push to main in
-    environment dev-plan. The apply job runs only on a push to main in environment dev-infra-apply.
-    """
+    def test_plan_job_is_gated_to_a_main_push_in_dev_plan(self):
+        for root, path in CALLERS.items():
+            plan = jobs(read(path))["plan"]
+            self.assertIn(MAIN_PUSH, plan, root)
+            self.assertIn("\n    environment: dev-plan\n", plan, root)
+            self.assertIn("permissions:\n      contents: read\n      id-token: write", plan, root)
 
-    ROLE_VAR = "DEV_TERRAFORM_CI_ROLE_ARN"
-    PLAN_IF = "    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+    def test_plan_job_reads_only_its_own_tfvars_secret_by_a_static_reference(self):
+        for root, path in CALLERS.items():
+            plan = jobs(read(path))["plan"]
+            secret = SECRET_FOR_ROOT[root]
+            self.assertEqual(plan.count(f"tfvars_json: ${{{{ secrets.{secret} }}}}"), 1, root)
+            self.assertEqual(plan.count("secrets."), 1, root)
+            other = [name for name in SECRET_FOR_ROOT.values() if name != secret][0]
+            self.assertNotIn(other, plan, root)
 
-    @classmethod
-    def setUpClass(cls):
-        cls.text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
-        cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
-        cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
+    def test_plan_job_runs_the_shared_action_with_the_ci_role_input(self):
+        for root, path in CALLERS.items():
+            plan = jobs(read(path))["plan"]
+            self.assertIn("uses: ./.github/actions/dev-terraform-plan", plan, root)
+            self.assertIn(f"role_arn: ${{{{ {ROLE_VAR} }}}}", plan, root)
+            self.assertIn(f"root: {root}\n", plan, root)
 
-    @staticmethod
-    def trigger_block(text):
-        return text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    def test_plan_outputs_feed_the_apply_job(self):
+        for root, path in CALLERS.items():
+            plan = jobs(read(path))["plan"]
+            self.assertIn("plan_sha256: ${{ steps.plan.outputs.sha256 }}", plan, root)
+            self.assertIn("plan_key: ${{ steps.plan.outputs.key }}", plan, root)
 
-    def test_plan_job_runs_only_on_a_main_push(self):
-        self.assertEqual(self.plan_job.count(self.PLAN_IF), 1)
+    def test_shape_flags_match_the_live_roots(self):
+        shared = jobs(read(CALLERS["shared"]))["plan"]
+        platform = jobs(read(CALLERS["platform"]))["plan"]
+        self.assertIn("nat_free: 'true'", shared)
+        self.assertIn("pinned_vars: 'false'", shared)
+        self.assertIn("nat_free: 'false'", platform)
+        self.assertIn("pinned_vars: 'true'", platform)
+        for block in (shared, platform):
+            self.assertIn("allow_destroy: 'false'", block)
 
-    def test_plan_job_uses_the_dev_plan_environment_only(self):
-        self.assertIn("\n    environment: dev-plan\n", self.plan_job)
-        self.assertNotIn("dev-plan-pr", self.text)
-        self.assertNotIn("plan_environment", self.text)
+    def test_apply_job_calls_the_reusable_apply_after_plan_and_only_on_main_push(self):
+        for root, path in CALLERS.items():
+            apply = jobs(read(path))["apply"]
+            self.assertIn("needs: plan", apply, root)
+            self.assertIn(MAIN_PUSH, apply, root)
+            self.assertIn("uses: ./.github/workflows/dev-terraform-apply.yml", apply, root)
+            self.assertIn("plan_key: ${{ needs.plan.outputs.plan_key }}", apply, root)
+            self.assertIn("plan_sha256: ${{ needs.plan.outputs.plan_sha256 }}", apply, root)
+            # The approval environment is declared in the reusable apply job, not here.
+            self.assertNotIn("environment:", apply, root)
 
-    def test_no_read_only_plan_branch_remains(self):
-        # Without PR plans, the -lock=false branch and its switch are dead code. They must not come back.
-        self.assertNotIn("READ_ONLY", self.text)
-        self.assertNotIn("lock=false", self.text)
-        self.assertIn("terraform plan -input=false -lock-timeout=5m", self.plan_job)
+    def test_callers_forward_no_secrets_to_the_reusable_apply(self):
+        for root, path in CALLERS.items():
+            text = read(path)
+            self.assertNotIn("secrets: inherit", text, root)
+            self.assertNotIn("\n      secrets:", text, root)
 
-    def test_no_pull_request_trigger_on_the_reusable_workflow_or_the_callers(self):
-        # PR runs cannot reach any AWS step: none of these workflows is triggered by pull_request.
-        for name in ("dev-terraform.yml", "dev-shared-plan.yml", "dev-platform-plan.yml"):
-            text = (HERE.parents[1] / ".github" / "workflows" / name).read_text()
-            self.assertNotIn("pull_request", self.trigger_block(text), name)
+    def test_shared_caller_plans_only_after_the_diagnostics_gate(self):
+        shared_jobs = jobs(read(CALLERS["shared"]))
+        self.assertIn("needs: diagnostics", shared_jobs["plan"])
+        self.assertIn("always()", shared_jobs["plan"])
 
-    def test_caller_terraform_jobs_run_only_on_a_main_push(self):
-        gate = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
-        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
-            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
-            self.assertIn(gate, text, caller)
-            self.assertNotIn("pull_request", text.split("\njobs:", 1)[1], caller)
 
-    def test_aws_credentials_are_configured_only_in_the_plan_and_apply_jobs(self):
-        self.assertEqual(self.text.count("uses: aws-actions/configure-aws-credentials@"), 2)
-        self.assertEqual(self.plan_job.count("uses: aws-actions/configure-aws-credentials@"), 1)
-        self.assertEqual(self.apply_job.count("uses: aws-actions/configure-aws-credentials@"), 1)
+class ReusableApplyTest(unittest.TestCase):
+    def setUp(self):
+        self.text = read(APPLY)
+        self.job = jobs(self.text)["apply"]
 
-    def test_every_job_uses_the_single_ci_role_variable(self):
-        self.assertEqual(self.plan_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
-        self.assertEqual(self.apply_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)
+    def test_apply_is_the_only_job_and_uses_the_approval_environment(self):
+        self.assertEqual(list(jobs(self.text)), ["apply"])
+        self.assertIn("\n    environment: dev-infra-apply\n", self.job)
+        self.assertIn(MAIN_PUSH.replace(" && github.repository == 'ranikun-labs/platform-infra'", ""), self.job)
 
-    def test_every_ci_role_assumption_sets_a_run_scoped_session_name(self):
-        # CloudTrail correlates actions by this session name (run id, attempt, job tag) plus the OIDC sub.
-        prefix = "role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-"
-        self.assertEqual(self.plan_job.count(prefix + "plan-${{ inputs.root }}"), 1)
-        self.assertEqual(self.apply_job.count(prefix + "apply-${{ inputs.root }}"), 1)
-        self.assertEqual(self.text.count("role-session-name:"), self.text.count("role-to-assume:"))
+    def test_inputs_are_the_plan_reference_not_secrets(self):
+        self.assertIn("      plan_key:\n", self.text)
+        self.assertIn("      plan_sha256:\n", self.text)
+        self.assertNotIn("secrets.", self.text)
+        self.assertNotIn("secrets[", self.text)
 
-    def test_old_per_purpose_role_variables_are_gone(self):
-        for old in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", "DEV_TERRAFORM_APPLY_ROLE_ARN"):
-            self.assertNotIn(old, self.text, old)
+    def test_apply_uses_the_ci_role_variable_directly(self):
+        self.assertEqual(self.job.count(f"role-to-assume: ${{{{ {ROLE_VAR} }}}}"), 1)
+        self.assertEqual(self.job.count(f"EXPECTED_ROLE_ARN: ${{{{ {ROLE_VAR} }}}}"), 1)
+        self.assertIn("role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-apply-${{ inputs.root }}", self.job)
 
-    def test_plan_job_fails_clearly_when_the_role_variable_is_missing(self):
-        self.assertIn("Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN", self.plan_job)
-        self.assertIn("Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN", self.apply_job)
+    def test_digest_and_key_are_verified_before_apply(self):
+        self.assertIn('[[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]', self.job)
+        self.assertIn('[[ "$PLAN_KEY" == "plans/${ROOT}/"*".tfplan" ]]', self.job)
+        self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}"', self.job)
+        self.assertIn("digest does not match the plan job output", self.job)
 
-    def test_identity_checks_compare_with_the_ci_role(self):
-        self.assertEqual(self.text.count(f"EXPECTED_ROLE_ARN: ${{{{ vars.{self.ROLE_VAR} }}}}"), 2)
+    def test_apply_is_the_reviewed_file_with_no_replan_and_filtered_output(self):
+        self.assertIn('terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"', self.job)
+        self.assertNotIn("terraform plan", self.job)
+        self.assertIn('> "$log" 2>&1 || status=$?', self.job)
+        self.assertIn('bash "${GITHUB_WORKSPACE}/.github/scripts/filter_apply_log.sh" "$log" "$status"', self.job)
+        self.assertIn('exit "$status"', self.job)
 
-    def test_apply_runs_only_on_main_push_in_the_dev_infra_apply_environment(self):
-        self.assertIn("environment: dev-infra-apply", self.apply_job)
-        self.assertIn("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", self.apply_job)
+    def test_apply_never_runs_on_a_pull_request(self):
+        self.assertNotIn("pull_request", self.text)
 
-    def test_no_public_artifact_is_uploaded_or_downloaded(self):
+
+class PlanActionTest(unittest.TestCase):
+    def setUp(self):
+        self.text = read(ACTION)
+
+    def test_action_has_no_environment_or_secret_access_of_its_own(self):
+        # A composite action cannot select an environment, and it only sees secrets the caller passes as inputs.
+        self.assertIsNone(re.search(r"^\s*environment:", self.text, flags=re.M))
+        self.assertNotIn("secrets.", self.text)
+        self.assertNotIn("secrets[", self.text)
+
+    def test_tfvars_arrive_as_an_input_and_an_empty_value_stops_the_plan(self):
+        self.assertIn("tfvars_json:\n    description:", self.text)
+        self.assertIn("TFVARS_JSON: ${{ inputs.tfvars_json }}", self.text)
+        self.assertIn('[[ -n "$TFVARS_JSON" ]] || { echo "Missing reviewed tfvars secret for root $ROOT" >&2; exit 1; }', self.text)
+
+    def test_every_run_step_sets_a_shell(self):
+        self.assertEqual(self.text.count("\n      run:"), self.text.count("shell: bash"))
+
+    def test_aws_is_configured_with_the_ci_role_and_a_run_scoped_session(self):
+        self.assertIn("role-to-assume: ${{ inputs.role_arn }}", self.text)
+        self.assertIn("role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-plan-${{ inputs.root }}", self.text)
+        self.assertEqual(self.text.count("uses: aws-actions/configure-aws-credentials@"), 1)
+
+    def test_plan_is_saved_locked_and_run_with_fail_closed_destroy_gate(self):
+        self.assertIn("terraform plan -input=false -lock-timeout=5m", self.text)
+        self.assertIn("bash \"$GITHUB_WORKSPACE/.github/scripts/plan_destroy_gate.sh\" \"$work/plan.json\"", self.text)
+        self.assertIn("DESTROY_POLICY: ${{ inputs.allow_destroy == 'true' && 'report' || 'block' }}", self.text)
+
+    def test_stage_stores_the_plan_under_plans_prefix_on_push_only(self):
+        self.assertIn('key="plans/${ROOT}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"', self.text)
+        self.assertIn('aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"', self.text)
+        self.assertIn("if: ${{ github.event_name == 'push' }}", self.text)
+
+    def test_tfvars_copy_is_removed_even_when_the_plan_fails(self):
+        self.assertIn("if: ${{ always() }}", self.text)
+        self.assertIn('rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"', self.text)
+
+    def test_no_public_artifact_and_no_pull_request_trigger(self):
         self.assertNotIn("upload-artifact", self.text)
         self.assertNotIn("download-artifact", self.text)
-
-    def test_plan_object_is_stored_under_plans_prefix_and_verified_before_apply(self):
-        self.assertIn('key="plans/${ROOT}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"', self.plan_job)
-        self.assertIn('aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"', self.plan_job)
-        self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${PLAN_KEY}"', self.apply_job)
-        self.assertIn("digest does not match the plan job output", self.apply_job)
-
-    def test_apply_log_goes_through_the_filter_and_keeps_the_exit_status(self):
-        # The full output (it includes the Outputs block) goes to a private temp file. Only the filter's lines are
-        # printed (test_apply_log_filter.py). The exit status must still be returned to the job.
-        self.assertIn('> "$log" 2>&1 || status=$?', self.apply_job)
-        self.assertIn('bash "${GITHUB_WORKSPACE}/.github/scripts/filter_apply_log.sh" "$log" "$status"', self.apply_job)
-        self.assertIn('exit "$status"', self.apply_job)
-        self.assertIn('terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"', self.apply_job)
-
-    def test_callers_do_not_pass_a_plan_role_input(self):
-        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
-            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
-            self.assertNotIn("plan_role_arn", text, caller)
-
-
-class TfvarsSecretWiringTest(unittest.TestCase):
-    """The tfvars secret is read by a static reference inside the dev-plan job (environment secret).
-
-    Regression for the main plan failing with "Missing reviewed tfvars secret" (run 47974532310). The reusable job
-    reads environment secrets only through its own environment. Callers pass no secrets (no `secrets: inherit`), so no
-    repository-level secret is forwarded into the AWS workflow.
-    """
-
-    PLAN_SECRET_ENV = (
-        "          TFVARS_JSON: ${{ inputs.root == 'shared' && secrets.DEV_SHARED_TFVARS_JSON "
-        "|| inputs.root == 'platform' && secrets.DEV_PLATFORM_TFVARS_JSON || '' }}"
-    )
-
-    @classmethod
-    def setUpClass(cls):
-        cls.text = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
-        cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
-        cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
-        cls.plan_step = "      - name: Plan (saved" + cls.plan_job.split("      - name: Plan (saved", 1)[1].split(
-            "\n      - name:", 1
-        )[0]
-
-    def test_tfvars_is_read_by_a_static_reference_inside_the_plan_step(self):
-        self.assertEqual(self.text.count(self.PLAN_SECRET_ENV + "\n"), 1)
-        self.assertIn(self.PLAN_SECRET_ENV + "\n", self.plan_step)
-
-    def test_no_dynamic_secret_lookup_remains(self):
-        self.assertNotIn("secrets[", self.text)
-        self.assertNotIn("tfvars_secret_name]", self.text)
-
-    def test_job_level_env_does_not_read_the_secret(self):
-        job_env = self.plan_job.split("\n    env:\n", 1)[1].split("\n    steps:\n", 1)[0]
-        self.assertNotIn("secrets.", job_env)
-        self.assertNotIn("TFVARS_JSON", job_env)
-
-    def test_secret_is_read_only_in_the_plan_job(self):
-        self.assertNotIn("secrets.DEV_", self.apply_job)
-        self.assertEqual(self.plan_job.count("secrets.DEV_"), 2)
-
-    def test_root_to_secret_name_mapping_is_enforced(self):
-        self.assertIn("shared) expected=DEV_SHARED_TFVARS_JSON ;;", self.plan_job)
-        self.assertIn("platform) expected=DEV_PLATFORM_TFVARS_JSON ;;", self.plan_job)
-        self.assertIn('[[ "$SECRET_NAME" == "$expected" ]]', self.plan_job)
-
-    def test_reusable_workflow_does_not_declare_or_accept_forwarded_secrets(self):
-        self.assertNotIn("workflow_call:\n    secrets:", self.text)
-
-    def test_callers_do_not_forward_secrets(self):
-        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
-            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
-            self.assertNotIn("secrets:", text, caller)
-            self.assertNotIn("secrets: inherit", text, caller)
-
-    def test_pull_request_path_still_has_no_aws_or_secret_step(self):
-        self.assertIn("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", self.plan_job)
         self.assertNotIn("pull_request", self.text)
+
+    def test_no_read_only_plan_branch_remains(self):
+        self.assertNotIn("READ_ONLY", self.text)
+        self.assertNotIn("lock=false", self.text)
+
+
+class RepositoryWideContractTest(unittest.TestCase):
+    """Scans every workflow and action file, so a new workflow cannot quietly add a path to the CI role or the secrets."""
+
+    def test_the_ci_role_variable_is_read_only_by_the_plan_callers_and_the_apply(self):
+        users = {name for name, text in all_workflow_files().items() if ROLE_VAR in text}
+        self.assertEqual(
+            users,
+            {
+                ".github/workflows/dev-shared-plan.yml",
+                ".github/workflows/dev-platform-plan.yml",
+                ".github/workflows/dev-terraform-apply.yml",
+            },
+        )
+
+    def test_only_the_plan_callers_read_a_tfvars_secret(self):
+        readers = {name for name, text in all_workflow_files().items() if "secrets.DEV_" in text}
+        self.assertEqual(
+            readers,
+            {".github/workflows/dev-shared-plan.yml", ".github/workflows/dev-platform-plan.yml"},
+        )
+        # Dynamic lookups (secrets[...]) are banned in the DEV Terraform path. The ECS release workflow is out of scope.
+        for name, text in dev_files().items():
+            if "dev-ecs-release" not in name:
+                self.assertNotIn("secrets[", text, name)
+
+    def test_aws_credentials_are_configured_only_in_the_plan_action_and_the_apply(self):
+        users = {name for name, text in all_workflow_files().items() if "role-to-assume:" in text}
+        self.assertEqual(
+            users,
+            {
+                ".github/actions/dev-terraform-plan/action.yml",
+                ".github/workflows/dev-terraform-apply.yml",
+                ".github/workflows/dev-ecs-release.yml",
+            },
+        )
+
+    def test_no_pull_request_trigger_reaches_any_dev_terraform_file(self):
+        # Checks the trigger block only: the header comments say "No pull_request trigger" on purpose.
+        for name in ("dev-shared-plan.yml", "dev-platform-plan.yml", "dev-terraform-apply.yml"):
+            text = read(WORKFLOWS / name)
+            trigger = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0] if "\non:\n" in text else ""
+            self.assertNotIn("pull_request", trigger, name)
+        self.assertNotIn("pull_request", read(ACTION))
+
+    def test_old_per_purpose_role_variables_and_the_old_reusable_workflow_are_gone(self):
+        for name, text in all_workflow_files().items():
+            for old in ("DEV_TERRAFORM_PR_PLAN_ROLE_ARN", "DEV_TERRAFORM_PUSH_PLAN_ROLE_ARN", "DEV_TERRAFORM_APPLY_ROLE_ARN", "dev-terraform.yml"):
+                self.assertNotIn(old, text, f"{name}: {old}")
+
+    def test_no_read_only_or_lock_free_plan_remains_in_any_dev_file(self):
+        for name, text in dev_files().items():
+            self.assertNotIn("READ_ONLY", text, name)
+            self.assertNotIn("lock=false", text, name)
 
 
 if __name__ == "__main__":

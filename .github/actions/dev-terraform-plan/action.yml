@@ -1,0 +1,180 @@
+name: DEV Terraform plan (one root)
+description: Plans one DEV root and stages the reviewed plan file in the state bucket. Call only from a caller job that runs in environment dev-plan and is gated to a push to main.
+
+# Caller contract (dev-shared-plan.yml, dev-platform-plan.yml):
+# 1. The caller job has `environment: dev-plan`, the push-to-main gate, and a checkout step before this action.
+# 2. The caller reads its tfvars environment secret (the DEV shared or platform tfvars secret) by a static reference
+#    in its own step, and passes it as the tfvars_json input. Environment secrets are only visible to the job that
+#    runs in that environment, so the caller job must be the one that reads them. This action cannot read them itself.
+# 3. No values are printed. The plan log stays in a private temp file. The destroy gate prints addresses, actions,
+#    and attribute names only.
+#
+# Fail-closed: an empty tfvars_json stops the plan. A delete or replace stops the plan unless allow_destroy is 'true'.
+# Pull requests never reach this action (the callers are gated to a push to main).
+
+inputs:
+  root:
+    description: DEV root directory name under environments/dev (shared or platform).
+    required: true
+  role_arn:
+    description: The DEV CI role ARN. The caller passes the repository variable DEV_TERRAFORM_CI_ROLE_ARN.
+    required: true
+  tfvars_json:
+    description: Reviewed tfvars JSON from the caller's dev-plan environment secret. Configuration values only.
+    required: false
+    default: ''
+  nat_free:
+    description: Plan and verify the NAT-free DEV shape that matches live. Use 'true' or 'false'.
+    required: false
+    default: 'false'
+  pinned_vars:
+    description: Pass the committed environments/dev/<root>/dev-pinned.tfvars LAST so it overrides the secret tfvars. Use 'true' or 'false'.
+    required: false
+    default: 'false'
+  allow_destroy:
+    description: Allow a plan that deletes or replaces resources. Keep 'false'. Owner decision only.
+    required: false
+    default: 'false'
+
+outputs:
+  sha256:
+    description: SHA-256 of the reviewed plan staged in the state bucket.
+    value: ${{ steps.stage.outputs.sha256 }}
+  key:
+    description: Object key of the reviewed plan under plans/<root>/ in the state bucket.
+    value: ${{ steps.stage.outputs.key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Reject unknown roots, missing CI role, and set DEV constants
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+        CI_ROLE_ARN: ${{ inputs.role_arn }}
+      run: |
+        set -euo pipefail
+        case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
+        [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN' >&2; exit 1; }
+        {
+          echo 'AWS_REGION=ap-northeast-2'
+          echo 'AWS_DEFAULT_REGION=ap-northeast-2'
+          echo 'TF_IN_AUTOMATION=true'
+          echo 'TF_INPUT=false'
+          echo 'TF_VAR_aws_account_id=124495093425'
+          echo 'TF_VAR_aws_region=ap-northeast-2'
+          echo 'STATE_BUCKET=ranikun-dev-tfstate-124495093425'
+        } >> "$GITHUB_ENV"
+
+    - name: Configure AWS (DEV CI role)
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.role_arn }}
+        role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-plan-${{ inputs.root }}
+        aws-region: ap-northeast-2
+        audience: sts.amazonaws.com
+        allowed-account-ids: '124495093425'
+
+    - name: Set up Terraform
+      uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+      with:
+        terraform_version: 1.10.5
+        terraform_wrapper: false
+
+    - name: Verify identity is the DEV CI role
+      shell: bash
+      env:
+        EXPECTED_ROLE_ARN: ${{ inputs.role_arn }}
+      run: |
+        set -euo pipefail
+        expected_role=${EXPECTED_ROLE_ARN##*/}
+        identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
+        read -r account arn <<< "$identity"
+        [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
+
+    - name: Initialize root
+      shell: bash
+      working-directory: environments/dev/${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        terraform init -input=false -lockfile=readonly \
+          -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
+          -backend-config='region=ap-northeast-2' \
+          -backend-config='allowed_account_ids=["124495093425"]'
+
+    - name: Plan (saved to a private file, no values printed)
+      shell: bash
+      working-directory: environments/dev/${{ inputs.root }}
+      env:
+        ROOT: ${{ inputs.root }}
+        TFVARS_JSON: ${{ inputs.tfvars_json }}
+        NAT_FREE: ${{ inputs.nat_free == 'true' && 'true' || 'false' }}
+        PINNED_VARS: ${{ inputs.pinned_vars == 'true' && 'true' || 'false' }}
+      run: |
+        set -euo pipefail
+        [[ -n "$TFVARS_JSON" ]] || { echo "Missing reviewed tfvars secret for root $ROOT" >&2; exit 1; }
+        work="${RUNNER_TEMP}/dev-${ROOT}"
+        mkdir -p "$work"
+        chmod 700 "$work"
+        printf '%s' "$TFVARS_JSON" > "$work/terraform.tfvars.json"
+        chmod 600 "$work/terraform.tfvars.json"
+        plan_options=()
+        if [[ "$NAT_FREE" == true ]]; then
+          plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=300')
+        fi
+        var_files=(-var-file="$work/terraform.tfvars.json")
+        if [[ "$PINNED_VARS" == true ]]; then
+          pinned="$GITHUB_WORKSPACE/environments/dev/$ROOT/dev-pinned.tfvars"
+          [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
+          var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
+        fi
+        if ! terraform plan -input=false -lock-timeout=5m "${var_files[@]}" \
+          "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
+          echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
+          exit 1
+        fi
+        rm -f -- "$work/plan.log"
+        terraform show -json "$work/reviewed.tfplan" > "$work/plan.json"
+        chmod 600 "$work/plan.json"
+        echo 'Plan saved.'
+
+    - name: Destroy gate and resource-change summary (addresses, actions, attribute names only)
+      shell: bash
+      working-directory: environments/dev/${{ inputs.root }}
+      env:
+        ROOT: ${{ inputs.root }}
+        NAT_FREE: ${{ inputs.nat_free == 'true' && 'true' || 'false' }}
+        DESTROY_POLICY: ${{ inputs.allow_destroy == 'true' && 'report' || 'block' }}
+      run: |
+        set -euo pipefail
+        work="${RUNNER_TEMP}/dev-${ROOT}"
+        {
+          echo "### DEV ${ROOT} plan (${GITHUB_EVENT_NAME})"
+          echo '```'
+          bash "$GITHUB_WORKSPACE/.github/scripts/plan_destroy_gate.sh" "$work/plan.json"
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Remove tfvars copy from the runner
+      if: ${{ always() }}
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+      run: rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"
+
+    - name: Store reviewed plan in the state bucket and output its SHA-256 (main pushes only)
+      id: stage
+      if: ${{ github.event_name == 'push' }}
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        plan="${RUNNER_TEMP}/dev-${ROOT}/reviewed.tfplan"
+        key="plans/${ROOT}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"
+        digest=$(sha256sum -- "$plan")
+        digest=${digest%% *}
+        aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"
+        echo "sha256=${digest}" >> "$GITHUB_OUTPUT"
+        echo "key=${key}" >> "$GITHUB_OUTPUT"
+        echo "Reviewed plan stored under plans/${ROOT}/ (object key and digest are outputs; contents are not printed)."
