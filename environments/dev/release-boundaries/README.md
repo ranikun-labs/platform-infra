@@ -17,15 +17,22 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 ## 적용 방법 (관리자 로컬 전용)
 
-1. 관리자 계정으로 로컬에서 `terraform init` (S3 backend: `ranikun-dev-tfstate-124495093425`, key `dev/release-boundaries/terraform.tfstate`).
-2. `terraform plan -lock=false -input=false -out=<scratch>/rpl397.tfplan`으로 검토한다. 기대값: import 8, update 1(carelog deploy), destroy 0.
-3. Owner 승인 후에만 `terraform apply <plan>`을 한다. import는 apply 때 실행된다.
+관리자 계정, 이 root 디렉터리에서 실행한다. plan 파일은 레포 밖 scratch 경로에 둔다.
+
+1. 초기화 (S3 backend key `dev/release-boundaries/terraform.tfstate`):
+   `terraform init -input=false -backend-config='bucket=ranikun-dev-tfstate-124495093425' -backend-config='region=ap-northeast-2'`
+2. 검토 계획 생성. 기대값: import 8, update 1(carelog deploy), destroy 0.
+   `terraform plan -input=false -var aws_account_id=<계정> -out=<file>`
+3. Owner 승인 후에만 적용한다. import는 apply 때 실행된다.
+   `terraform apply <file>`
+4. 적용 후 `terraform plan`을 다시 실행해 `No changes`인지 확인한다. 아니면 중단하고 보고한다.
 
 CI에서는 plan, apply를 하지 않는다. `terraform-validate.yml`은 fmt, validate, 계약 테스트만 한다(AWS 자격 없음).
 
 ## CI에서 적용하지 않는 이유
 
-- DEV CI 역할(`ranikun-dev-terraform-ci`)은 `AdministratorAccess`다(`environments/dev/github-terraform-apply`). 이 역할이 경계 정책을 고칠 수 있으면, 자기 권한의 상한을 스스로 바꾸는 권한 상승이 된다.
+- 이 정책은 릴리즈 역할(publish, deploy)의 상한이지 CI 역할의 상한이 아니다. CI 역할(`ranikun-dev-terraform-ci`)은 `AdministratorAccess`(`environments/dev/github-terraform-apply`)라서 이 정책의 제한을 받지 않는다.
+- 실제 위험: 이 root를 CI가 머지 시점에 apply하면, AdministratorAccess인 CI가 릴리즈 역할의 상한을 자동으로 넓힐 수 있다. 그래서 이 root는 관리자 로컬 apply 전용이다.
 - 현재 CI 역할 정책에는 `/dev-boundary/` 수정을 막는 Deny가 없다. 따라서 이 보호는 IAM이 아니라 워크플로 범위(dev-plan, dev-infra-apply는 이 root를 대상으로 하지 않음)로만 지켜진다. 이 root를 CI 대상에 넣으면 그 보호가 사라진다.
 - `dev-terraform-apply.yml`은 `shared|platform` 외의 root를 거부한다(`Unsupported root`).
 
@@ -33,7 +40,7 @@ CI에서는 plan, apply를 하지 않는다. `terraform-validate.yml`은 fmt, va
 
 - 정책 문서는 live와 의미상 같아야 한다. 7개 no-op이 기준이다. 문서를 바꾸면 plan에서 그 정책이 update로 나와야 하고, 의도하지 않은 update는 승인 전 중단 사유다.
 - 릴리즈 역할에 새 액션을 허용하려면 이 root의 `deploy` 또는 `publish` 문서를 고친다. `modules/dev-release`의 역할 inline 정책이 요구하는 액션과 맞춘다.
-- RPL-387 권한 추가 위치: 이 레포에서 RPL-387 항목을 찾지 못했다. 해당 권한이 이 root의 정책 문서로 들어가야 하는지 Owner 확인이 필요하다. 확인 전에는 이 root에 임의로 추가하지 않는다.
+- 추가 권한은 이 root의 서비스 항목에 PR로 추가하고, 관리자가 apply한다.
 - 릴리즈 역할 자체(신뢰 정책, 경계 연결)는 `environments/dev/release/<owner>`가 관리한다. 이 root는 정책 본문만 관리한다.
 
 ## Carelog deploy 변경 (v1 → v2)
@@ -48,5 +55,10 @@ v1에 없고 finance deploy v2에 있는 문장 3개를 추가했다.
 
 ## 검증 상태
 
-- 계약 테스트(mock provider): `terraform test`로 경로, 이름, 입력 검증을 확인한다. AWS 호출이 없다.
+- 계약 테스트(mock provider): `terraform test`로 경로, 이름, 입력 검증과 carelog deploy 정책 문장(TagResource 조건·대상, ListTaskDefinitions 외 `*` 금지)을 확인한다. AWS 호출이 없다.
 - 실제 plan 결과는 PR 본문에 숫자와 주소만 적는다. plan 원문과 state는 커밋하거나 붙이지 않는다.
+
+## 적용 이력
+
+- 2026-12-08 관리자 로컬 apply: 8 imported, 1 changed(carelog deploy v2 기본), 0 destroyed.
+- 적용 후 재plan: No changes.
