@@ -2,7 +2,7 @@
 
 ## 무엇을 관리하나
 
-DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정책 8개를 Terraform으로 관리한다. 대상은 `/dev-boundary/` 경로의 정책이다.
+DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정책 8개와, carelog migrate 실행 역할(`dev-carelog-migrate-execution`)의 상한 정책 1개(RPL-387, 신규 생성)를 Terraform으로 관리한다. 대상은 `/dev-boundary/` 경로의 정책이다.
 
 | 서비스 | publish | deploy |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 | finance (`ranikun-finance-dev-api`) | `ranikun-finance-dev-api-github-publish` | `ranikun-finance-dev-api-github-deploy` |
 | core (`ranikun-platform-dev-core`) | `ranikun-platform-dev-core-github-publish` | `ranikun-platform-dev-core-github-deploy` |
 | gateway (`ranikun-platform-dev-gateway`) | `ranikun-platform-dev-gateway-github-publish` | `ranikun-platform-dev-gateway-github-deploy` |
+| carelog migrate 실행 역할 (`dev-carelog-migrate-execution`, RPL-387) | 해당 없음 (신규) | `dev-carelog-migrate-execution` (실행 역할 상한) |
 
 - 이 정책들은 이전에 IaC 밖에서 수동으로 만들어졌다. 그래서 문서 변경이 git 리뷰를 거치지 않았고 drift가 보이지 않았다.
 - 이 root는 import 블록으로 기존 정책 8개를 가져온다. 리소스를 새로 만들지 않는다.
@@ -21,8 +22,9 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 1. 초기화 (S3 backend key `dev/release-boundaries/terraform.tfstate`):
    `terraform init -input=false -backend-config='bucket=ranikun-dev-tfstate-124495093425' -backend-config='region=ap-northeast-2'`
-2. 검토 계획 생성. 기대값: import 8, update 1(carelog deploy), destroy 0.
-   `terraform plan -input=false -var aws_account_id=<계정> -out=<file>`
+2. 검토 계획 생성. 기대값: import 0(8개는 이미 state에 있음), add 1(migrate 실행 경계), change 0, destroy 0.
+   `terraform plan -input=false -var aws_account_id=<계정> -var db_cluster_identifier=dev-shared -out=<file>`
+   `db_cluster_identifier`는 기본값이 없어 빠지면 plan이 실패한다.
 3. Owner 승인 후에만 적용한다. import는 apply 때 실행된다.
    `terraform apply <file>`
 4. 적용 후 `terraform plan`을 다시 실행해 `No changes`인지 확인한다. 아니면 중단하고 보고한다.
@@ -38,7 +40,7 @@ CI에서는 plan, apply를 하지 않는다. `terraform-validate.yml`은 fmt, va
 
 ## 변경 시 규칙
 
-- 정책 문서는 live와 의미상 같아야 한다. 7개 no-op이 기준이다. 문서를 바꾸면 plan에서 그 정책이 update로 나와야 하고, 의도하지 않은 update는 승인 전 중단 사유다.
+- 기존 8개 정책 문서는 live와 의미상 같아야 한다. 7개 no-op이 기준이다. 문서를 바꾸면 plan에서 그 정책이 update로 나와야 하고, 의도하지 않은 update는 승인 전 중단 사유다.
 - 릴리즈 역할에 새 액션을 허용하려면 이 root의 `deploy` 또는 `publish` 문서를 고친다. `modules/dev-release`의 역할 inline 정책이 요구하는 액션과 맞춘다.
 - 추가 권한은 이 root의 서비스 항목에 PR로 추가하고, 관리자가 apply한다.
 - 릴리즈 역할 자체(신뢰 정책, 경계 연결)는 `environments/dev/release/<owner>`가 관리한다. 이 root는 정책 본문만 관리한다.
@@ -62,3 +64,24 @@ v1에 없고 finance deploy v2에 있는 문장 3개를 추가했다.
 
 - 2026-12-08 관리자 로컬 apply: 8 imported, 1 changed(carelog deploy v2 기본), 0 destroyed.
 - 적용 후 재plan: No changes.
+
+## Migrate 실행 역할 경계 (RPL-387)
+
+`dev-carelog-migrate-execution` 정책은 `environments/dev/release/carelog/migrate.tf`의 `migrate_execution` 역할(Flyway 원샷 ECS 태스크 실행 역할)의 상한이다. 역할 inline 정책의 액션 7개를 상한으로 허용한다. 실제 권한은 상한과 inline 정책의 교집합이다.
+
+| 액션 | 리소스 | 근거 (migrate.tf) |
+| --- | --- | --- |
+| `ecr:GetAuthorizationToken` | `*` | 리소스 수준 권한을 지원하지 않는다. |
+| `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | carelog ECR repo (`ranikun/carelog/api`) | 커밋별 리비전 이미지를 ECR에서 받는다. 기준 이미지(`flyway/flyway`, Docker Hub)는 ECR을 쓰지 않는다. |
+| `logs:CreateLogStream`, `logs:PutLogEvents` | `/ecs/dev-carelog-migrate:*` | 마이그레이션 로그 그룹 하나. |
+| `secretsmanager:GetSecretValue` | `ranikun/dev/carelog/migrate-db-??????` | 전용 migrate DB 시크릿. 이름 끝 6자리 접미사를 `?`로 고정해 더 긴 이름을 막는다. inline 정책은 정확한 ARN 하나만 허용한다. |
+
+- `*`는 `ecr:GetAuthorizationToken` 한 문장에만 있다. 계약 테스트 `migrate_execution_boundary_contract`가 액션 집합, 리소스 집합, `*` 예외를 고정한다.
+- 이 root는 역할을 바꾸지 않는다. 역할의 `permissions_boundary`는 `environments/dev/release/carelog`의 tfvars(`migrate.execution_permissions_boundary_arn`)로 연결되며, 별도 apply 단계다.
+- carelog 서비스 실행 경계(`ranikun-carelog-dev-api-execution`)는 이 레포에 IaC가 없다. 이 경계는 다루지 않는다.
+
+### 적용 순서 (관리자)
+
+1. 이 root에서 plan·apply(위 적용 방법 2~4단계). 출력 `migrate_execution_boundary_arn`을 확인한다.
+2. `environments/dev/release/carelog`의 reviewed tfvars에 `migrate.execution_permissions_boundary_arn`을 그 ARN으로 바꾸고 해당 root를 plan한다. 변경은 실행 역할의 상한 연결 1건만 나와야 한다.
+3. 두 단계 모두 Owner 승인 후에만 실행한다.

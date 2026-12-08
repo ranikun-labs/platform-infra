@@ -1,4 +1,5 @@
-# Permissions boundaries for the DEV release roles (publish and deploy, per release service).
+# Permissions boundaries for the DEV release roles (publish and deploy, per release service) and for the carelog
+# migrate execution role (RPL-387, a new boundary created by this root, not imported).
 # Administrator local apply only. This root is NOT a CI target: no dev-*-plan or dev-*-apply workflow reads it.
 #
 # Why this root exists: the 8 boundaries under /dev-boundary/ were created by hand and were outside IaC. The release
@@ -192,6 +193,40 @@ data "aws_iam_policy_document" "deploy_migrate" {
   }
 }
 
+# ---- carelog migrate execution boundary (RPL-387). Cap for role dev-carelog-migrate-execution (release/carelog).
+# Each statement is a cap for an action that migrate.tf migrate_execution grants (1:1 action set). The role's effective
+# permission stays the intersection with its inline policy, which still names the exact secret and log group.
+# GetAuthorizationToken has no resource-level support, so it is the only "*" statement.
+
+locals {
+  migrate_execution = {
+    log_group_arn = "arn:aws:logs:${local.region}:${local.acct}:log-group:/ecs/dev-carelog-migrate:*"
+    ecr_repo_arn  = local.arns["carelog"].ecr_repo_arn
+    # Secrets Manager ARNs end with a 6-character suffix. "?" matches exactly one character, so the cap cannot match a
+    # longer name under ranikun/dev/carelog/migrate-db.
+    secret_arn_glob = "arn:aws:secretsmanager:${local.region}:${local.acct}:secret:ranikun/dev/carelog/migrate-db-??????"
+  }
+}
+
+data "aws_iam_policy_document" "migrate_execution" {
+  statement {
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+  statement {
+    actions   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+    resources = [local.migrate_execution.ecr_repo_arn]
+  }
+  statement {
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = [local.migrate_execution.log_group_arn]
+  }
+  statement {
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [local.migrate_execution.secret_arn_glob]
+  }
+}
+
 # ---- Managed policies. Path and name are the live values. No description or tags: live has none. -----------------------
 
 resource "aws_iam_policy" "publish" {
@@ -212,6 +247,17 @@ resource "aws_iam_policy" "deploy" {
   name   = "${each.value.service}-github-deploy"
   path   = "/dev-boundary/"
   policy = data.aws_iam_policy_document.deploy[each.key].json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# New in RPL-387: created (not imported). prevent_destroy as the other boundaries.
+resource "aws_iam_policy" "migrate_execution" {
+  name   = "dev-carelog-migrate-execution"
+  path   = "/dev-boundary/"
+  policy = data.aws_iam_policy_document.migrate_execution.json
 
   lifecycle {
     prevent_destroy = true
