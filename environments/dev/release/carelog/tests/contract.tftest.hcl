@@ -147,4 +147,11 @@ run "migrate_task_contract" {
     condition     = aws_ecs_task_definition.migrate.family == "dev-carelog-migrate"
     error_message = "Migrate task family mismatch."
   }
+  assert {
+    condition = alltrue([
+      contains(jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].environment, { name = "FLYWAY_CONNECT_RETRIES", value = "10" }),
+      contains(jsondecode(aws_ecs_task_definition.migrate.container_definitions)[0].environment, { name = "FLYWAY_CONNECT_RETRIES_INTERVAL", value = "5" }),
+    ])
+    error_message = "Migrate task must retry the first Aurora connection (Flyway connect retries 10 x 5s)."
+  }
 }

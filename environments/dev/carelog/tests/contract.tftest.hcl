@@ -101,6 +101,10 @@ run "core_auth_enabled_applies_prod_contract" {
     error_message = "Enabled Core auth must set the carelog-be prod profile contract."
   }
   assert {
+    condition     = contains(jsondecode(module.service.baseline_container_definitions)[0].environment, { name = "SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT", value = "60000" })
+    error_message = "Enabled Core auth must retry the first Aurora pool connection for 60s (Hikari initialization-fail-timeout)."
+  }
+  assert {
     condition     = jsondecode(module.service.baseline_container_definitions)[0].mountPoints == [{ sourceVolume = "runtime-config", containerPath = "/run/secrets", readOnly = true }]
     error_message = "Enabled Core auth must mount runtime-config read-only at /run/secrets."
   }
