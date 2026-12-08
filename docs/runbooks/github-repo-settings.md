@@ -1,0 +1,168 @@
+# GitHub 저장소 설정 Terraform 관리 (RPL-393)
+
+## 0. 필수 게이트: 시크릿 등록 전에 먼저 확인한다
+
+경고: #38이 main에 병합된 뒤 `dev-github-settings` environment가 보호 없이 이미 생겼을 수 있다.
+GitHub는 workflow가 처음 쓸 때 environment를 보호 없이 자동으로 만든다. 보호 없는 environment에는 승인 없이 비밀값이 전달된다.
+그래서 아래 조건을 확인하기 전에는 App 비밀값과 AWS 변수를 등록하지 않는다.
+
+확인 명령(읽기 전용, 필요 권한: 저장소 관리자):
+
+```
+gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings --jq '{rules:[.protection_rules[].type], dbp:.deployment_branch_policy, bypass:.can_admins_bypass}'
+gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/deployment-branch-policies --jq '[.branch_policies[].name]'
+```
+
+기대값:
+- `rules`에 `required_reviewers`가 있고, 검토자(Owner)가 1명 이상이다.
+- `dbp.custom_branch_policies`가 `true`이고, 배포 브랜치 정책은 `["main"]` 하나다.
+- `bypass`가 `false`다(관리자도 우회할 수 없다).
+
+위 조건이 맞지 않으면 environment 설정을 먼저 고친다. 이 확인이 실패하면 workflow의 검사 step(`check_dev_github_settings_environment.sh`)도 실패해서 plan과 apply가 시작되지 않는다(fail-closed).
+다만 검사는 API가 돌려준 설정만 본다. 검토자가 실제로 누구인지는 Owner가 확인해야 한다.
+
+## 1. 결론과 목적
+
+GitHub 저장소 관리자 설정(기본 브랜치, dev 브랜치, environment, dev 보호 ruleset)을 Terraform 코드로 관리한다.
+AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래서 코드를 PR로 고치고, Owner는 plan 결과를 보고 적용만 승인한다.
+
+- 1단계(#38, 병합됨, 후속 PR로 보강): 현재 상태를 코드로 옮긴다. 기존 설정은 import만 하고 값은 바꾸지 않는다(기대 결과: 변경 0).
+- 2단계(별도 PR): finance-harness-be, platform-services에 dev 브랜치를 만들고 기본 브랜치를 전환한다. carelog-be dev ruleset도 이때 켠다.
+
+## 2. 코드 위치
+
+- 루트: `environments/dev/github-repo-settings/` (state key `dev/github-repo-settings/terraform.tfstate`)
+- 모듈: `modules/github-repo-settings/` (리소스 정의, 배선 테스트 `tests/wiring.tftest.hcl`)
+- 워크플로: `.github/workflows/dev-github-settings-plan.yml`
+  - PR: 형식·validate만 한다. 비밀값, 승인 environment, AWS를 쓰지 않는다.
+  - 수동 실행(`workflow_dispatch`, main 전용): 승인 environment를 거쳐 읽기 전용 토큰과 읽기 역할로 plan만 한다.
+- 워크플로: `.github/workflows/dev-github-settings-apply.yml`
+  - 수동 실행(main 전용). plan job → 전체 plan을 Job Summary에 출력 → 승인 → apply job. 승인된 plan 파일만 적용한다(재계획 없음).
+- 검사 스크립트: `.github/scripts/check_dev_github_settings_environment.sh`(environment 보호 확인, fail-closed)
+- 파괴 게이트: `.github/scripts/plan_destroy_gate.sh`를 `DESTROY_POLICY=block`으로 실행한다. 삭제·교체가 있으면 실패한다.
+- OIDC 역할: `environments/dev/github-terraform-apply/main.tf`의 `ranikun-dev-github-settings-state`(bootstrap root에 정의)
+
+## 3. push 트리거는 꺼져 있다 (F1)
+
+- 현재 plan workflow에는 push 트리거가 없다. main에 푸시할 때마다 environment를 쓰는 실행이 생기는 것을 막기 위해서다.
+- 다시 켜는 절차(Owner 설정을 마친 뒤에만):
+  1. 0번 게이트의 확인 명령이 기대값과 맞는지 확인한다.
+  2. 승인 environment에 검토자가 있는지 확인한다(Owner 확인).
+  3. `dev-github-settings-plan.yml`의 `on:`에 `push: branches: [main]`(paths 필터 포함)을 되돌리는 PR을 연다.
+  4. 병합 후 첫 push plan 결과를 Owner가 확인한다.
+
+## 4. 비밀값과 권한 (F2: AWS 인증은 정의됐지만 Owner 결정 전까지 배포되지 않음)
+
+- 전용 environment `dev-github-settings`에만 App 비밀값을 둔다. 다른 workflow는 이 값을 읽을 수 없다.
+  - 저장소 secret으로 두면 같은 저장소 PR이 새 workflow를 추가하는 것만으로 App 개인키를 읽을 수 있다. 그래서 쓰지 않는다.
+- environment 설정:
+  - Environment secrets: `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`(App 개인키 PEM 전체)
+  - Environment variables: `GH_SETTINGS_AWS_ROLE_ARN`(값: bootstrap root가 만든 `ranikun-dev-github-settings-state` 역할 ARN)
+  - Required reviewers: Owner
+  - Deployment branches: `main` 하나만
+- 단기 토큰: 각 job이 `actions/create-github-app-token`으로 설치 토큰을 새로 만든다. 장기 개인키는 plan 파일과 state에 들어가지 않는다.
+  - 토큰은 `repositories`로 5개 저장소에만 범위를 좁힌다. plan job은 읽기, apply job은 쓰기 권한을 받는다.
+  - `github_token` 변수는 `ephemeral = true`다. 저장된 plan을 apply할 때 새 토큰을 넣어도 충돌하지 않는다(Terraform 1.10+).
+- AWS 인증(F2): S3 state를 읽고 쓰려면 AWS 역할이 필요하다. 이 PR은 전용 OIDC 역할을 코드로 추가했다(Owner 결정 2026-12-08).
+  - 역할: `ranikun-dev-github-settings-state`. 신뢰는 `dev-github-settings` environment의 sub 하나뿐이다(immutable ID 형식, 기존 CI 역할과 같은 패턴).
+  - 권한: state 키 `dev/github-repo-settings/terraform.tfstate`와 `.tflock`에만 GetObject, PutObject, DeleteObject. ListBucket은 그 prefix 조건으로만.
+  - 권한 경계(boundary): 없음. 기존 CI 역할과 같다.
+  - KMS: UNKNOWN. 버킷 암호화 키를 이 세션에서 읽을 수 없다. kms 권한은 주지 않았다. CMK를 쓰면 그 키 하나의 Encrypt, Decrypt를 따로 추가한다.
+  - 이 역할이 실제로 생기려면 bootstrap root를 Owner가 apply해야 한다. 그 apply는 별도 승인이다. 이 PR은 apply하지 않았다.
+- 현재 상태: 이 PR이 병합되고 Owner가 역할을 만들고 환경 변수를 등록하기 전까지 plan과 apply는 AWS init에서 실패한다.
+  Owner 결정(2026-12-08): 전용 OIDC 역할 추가. 이 PR이 구현했다. 역할 생성(bootstrap apply)과 환경 변수 등록 전에는 동작하지 않는다.
+
+## 5. Owner가 할 일 (순서대로)
+
+1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, 배포 브랜치 `main` only, 관리자 우회 금지).
+2. GitHub App 생성(ranikun-labs 소유)
+   - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
+   - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
+   - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
+3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
+4. 저장소 secret 정리(아래 6번)
+5. bootstrap root(`environments/dev/github-terraform-apply`)를 Owner가 plan과 apply한다. 이 apply는 IAM 변경이므로 별도 승인이다. 생성된 역할 ARN을 3번 변수에 넣는다.
+6. `actions/create-github-app-token` SHA 고정(아래 7번)
+7. 승인 흐름 확인: 한 번의 apply에 승인이 두 번 필요하다(plan job, apply job). 승인은 plan job의 Job Summary에서 전체 변경을 본 뒤에 한다.
+
+## 6. 체크리스트: 저장소 secret 정리 (MINOR-A)
+
+1. 저장소 secret과 variable에 `GH_SETTINGS_*`가 남아 있으면 삭제한다. environment 쪽만 남긴다.
+   - 확인(이름만 나온다, 값은 나오지 않음):
+     - `gh secret list --repo ranikun-labs/platform-infra`
+     - `gh variable list --repo ranikun-labs/platform-infra`
+   - 기대 결과: `GH_SETTINGS_` 이름이 없다.
+2. environment 쪽 이름을 확인한다.
+   - `gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/secrets --jq '.secrets[].name'`
+   - `gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/variables --jq '.variables[].name'`
+   - 기대 결과: secrets는 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`. variables는 `GH_SETTINGS_AWS_ROLE_ARN`.
+3. 저장소 secret이 남은 상태로 승인하지 않는다. 남아 있으면 같은 저장소 PR이 읽을 수 있다.
+
+## 7. TODO: 토큰 발급 action SHA 고정 (Owner가 apply 승인 전에 교체)
+
+- 두 workflow의 `uses: actions/create-github-app-token@TODO-VERIFY-SHA`는 실제 SHA가 아니다.
+- 이 세션은 action 저장소에 접근할 수 없어(403) 태그와 SHA를 확인하지 못했다. 추정 SHA는 넣지 않았다.
+- 확인 명령(태그 객체면 `git/tags/<sha>`까지 따라간다):
+  - `gh api repos/actions/create-github-app-token/releases/latest --jq .tag_name`
+  - `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
+- 같은 action README에서 `permission-*` 입력 이름도 확인한다(코드에 TODO(verify)로 표시했다).
+- 교체 전에는 이 step이 실패해서 아무 것도 실행되지 않는다(fail-closed). 교체 PR을 병합한 뒤에만 apply를 승인한다.
+
+## 8. 첫 apply 전 확인 절차
+
+1. 0~5번 완료 후 `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
+2. 변경 목록을 본다. 기대 결과는 "변경 0"이다(import된 기존 리소스만 있음).
+   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import가 빠진 것이다. 승인하지 않는다.
+   - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(기본값 off). 승인하지 않는다.
+   - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
+3. 변경이 0이면 apply를 승인한다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
+
+## 9. 승인 대기가 길어질 때
+
+- plan job은 `dev-github-settings-plan` concurrency group을, apply job은 `dev-github-settings-apply` group을 쓴다.
+- 승인 대기가 길어지면 대기 중인 plan run을 취소하고 다시 실행한다. 취소해도 GitHub 설정은 바뀌지 않는다(plan만 실행).
+- 수동 apply run이 승인 대기 중이면 그 run을 취소한다. 승인된 plan이 오래되면 apply가 "stale plan"으로 실패하며, 그 경우 새로 plan한다.
+
+## 10. carelog-be dev ruleset (1단계 제외, 2단계에서 켬)
+
+- 1단계는 ruleset 생성을 끈다(`dev_ruleset_enabled = false`).
+- 2단계에서 켜기 전에 확인할 것:
+  - 기존 ruleset과 branch protection을 조회한다: `gh api repos/ranikun-labs/carelog-be/rulesets`, `gh api repos/ranikun-labs/carelog-be/branches/dev/protection`
+  - 필수 상태 체크 이름을 확인한다(후보: PR CI job `test`).
+  - bypass 대상을 확인한다(현재 코드는 bypass를 두지 않는다).
+  - 확인이 끝나면 `dev_ruleset_enabled = true`로 바꾸는 PR을 연다.
+
+## 11. 운영 규칙
+
+- 이 5개 저장소의 기본 브랜치, dev 브랜치, environment, dev ruleset을 GitHub 화면에서 직접 바꾸지 않는다.
+  바꿔야 하면 이 코드를 PR로 고친 뒤 apply한다. 화면에서 바꾸면 다음 plan에서 드리프트로 보인다.
+- environment의 `environments` 목록에서 항목을 빼지 않는다. 환경 삭제는 그 환경의 secrets·variables까지 지운다. `prevent_destroy`로 막혀 있다.
+- apply는 main에서만 실행한다.
+
+## 12. 값의 출처와 미관리 항목
+
+| 항목 | 현재 값 | 출처 | 상태 |
+|---|---|---|---|
+| 기본 브랜치 | finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master` | 저장소 API 읽기 | 관찰값(import) |
+| dev 브랜치 존재 | carelog-be, carelog-fe, finance-harness-fe | 저장소 API 읽기 | 관찰값(import) |
+| dev 브랜치 생성 | finance-harness-be, platform-services | `create_dev_branch = false` | 2단계에서 true |
+| environment 이름 | carelog-be 2개, finance-harness-be 3개, platform-services 4개 | 호출하는 `dev-ecs-release.yml`의 `dev-<service>-publish/deploy`, `dev-finance-auto-release` | 워크플로에서 확인 |
+| environment 보호 설정(reviewer, 배포 브랜치, 우회, 자가 검토, 대기 시간) | 관리하지 않음(`ignore_changes`) | 현재 값 읽기 불가(403) | 2단계 이후 현재 값 확인 뒤 결정 |
+| dev ruleset | 모든 저장소 off | carelog-fe, finance-harness-fe는 403, 나머지는 기존 규칙·체크 이름 확인 전 | 2단계 |
+| 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
+| 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
+| state 버킷 KMS 키 | UNKNOWN | 이 세션에서 읽을 수 없음 | Owner 확인 |
+
+## 13. 알려진 한계
+
+- `prevent_destroy`와 `ignore_changes`는 1단계 리소스 범위를 제한한다. 기본값이 실제 설정과 다르면 첫 plan에 나온다. 승인하지 않는다.
+- PR 단계에서는 plan을 실행하지 않는다. 실제 변경은 수동 실행의 Job Summary에서 본다.
+- apply 승인이 두 번 필요하다(plan job, apply job).
+- plan 파일은 artifact(보존 1일)로 넘긴다. 공개 저장소라 로그인한 누구나 내려받을 수 있다. 파일에는 비밀값이 없다(App 개인키와 토큰은 `ephemeral`로 빠진다). state 값은 plan에 포함될 수 있으므로 공개 범위를 Owner가 확인한다.
+- S3 backend의 ListBucket 조건(prefix)이 `terraform init`에 충분한지는 AWS에 접근하지 못해 확인하지 못했다(NOT_RUN). 첫 실행에서 AccessDenied가 나면 그 권한을 추가하는 PR로 고친다.
+
+## 14. 롤백
+
+- 설정 롤백: 이전 커밋을 되돌리는 PR을 병합하고 apply를 실행한다.
+- `dev-protection` ruleset을 제거하면 dev 보호가 풀린다. 롤백 전에 Owner 확인을 받는다.
+- 기본 브랜치, dev 브랜치, environment 리소스는 `prevent_destroy`로 막혀 있다. 삭제가 필요하면 가드를 Owner 승인 PR로 먼저 제거한다.

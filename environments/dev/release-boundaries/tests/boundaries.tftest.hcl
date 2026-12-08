@@ -1,0 +1,184 @@
+# Mocked contract tests: no AWS calls. Plan-only, so no state is read or written.
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+}
+
+variables {
+  aws_account_id = "124495093425"
+  aws_region     = "ap-northeast-2"
+  cluster_name   = "dev-shared"
+}
+
+run "eight_boundaries_at_live_paths" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  assert {
+    condition     = length(local.services) == 4
+    error_message = "Exactly four release services (carelog, finance, core, gateway) must have publish and deploy boundaries."
+  }
+  assert {
+    condition     = aws_iam_policy.deploy["carelog"].path == "/dev-boundary/" && aws_iam_policy.publish["carelog"].path == "/dev-boundary/"
+    error_message = "Boundaries must use the live path /dev-boundary/."
+  }
+  assert {
+    condition     = aws_iam_policy.deploy["carelog"].name == "ranikun-carelog-dev-api-github-deploy"
+    error_message = "Boundary name must be <service>-github-<phase>."
+  }
+}
+
+run "reject_wrong_account_format" {
+  command = plan
+  variables {
+    aws_account_id = "1244950934"
+  }
+  expect_failures = [var.aws_account_id]
+}
+
+run "reject_non_dev_cluster" {
+  command = plan
+  variables {
+    cluster_name = "prod-shared"
+  }
+  expect_failures = [var.cluster_name]
+}
+
+# Content contract for the carelog deploy document (v2). Reads the statement inputs of the data source (plan-time
+# config), so a change to the policy body fails here before any apply. The release role may tag only with
+# td-source=release at RegisterTaskDefinition, and only on the carelog task-definition family.
+run "carelog_deploy_statement_contract" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]) == 1
+    error_message = "carelog deploy must contain exactly one ecs:TagResource statement."
+  }
+  assert {
+    condition     = length(one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).actions) == 1
+    error_message = "The ecs:TagResource statement must allow only ecs:TagResource (no extra actions)."
+  }
+  assert {
+    condition     = length(one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).resources) == 1 && contains(one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).resources, "arn:aws:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/ranikun-carelog-dev-api:*")
+    error_message = "ecs:TagResource must be limited to the carelog task-definition family ARN."
+  }
+  assert {
+    condition     = length(one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).condition) == 2
+    error_message = "ecs:TagResource must carry exactly two conditions (CreateAction and request tag)."
+  }
+  assert {
+    condition     = length([for c in one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).condition : c if c.test == "StringEquals" && c.variable == "ecs:CreateAction" && length(c.values) == 1 && contains(c.values, "RegisterTaskDefinition")]) == 1
+    error_message = "ecs:TagResource must be conditioned on ecs:CreateAction=RegisterTaskDefinition."
+  }
+  assert {
+    condition     = length([for c in one([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:TagResource")]).condition : c if c.test == "StringEquals" && c.variable == "aws:RequestTag/ranikun:td-source" && length(c.values) == 1 && contains(c.values, "release")]) == 1
+    error_message = "ecs:TagResource must be conditioned on aws:RequestTag/ranikun:td-source=release."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:ListTagsForResource")]) == 1 && contains([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:ListTagsForResource")][0].resources, "arn:aws:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/ranikun-carelog-dev-api:*")
+    error_message = "ecs:ListTagsForResource must be limited to the carelog task-definition family ARN."
+  }
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.deploy["carelog"].statement : alltrue([for r in s.resources : r != "*"]) || alltrue([for a in s.actions : contains(["ecs:DescribeTaskDefinition", "ecs:ListTaskDefinitions"], a)])])
+    error_message = "Only ecs:DescribeTaskDefinition and ecs:ListTaskDefinitions may use resource \"*\" in the carelog deploy document."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:ListTaskDefinitions") && length(s.actions) == 1 && contains(s.resources, "*")]) == 1
+    error_message = "ecs:ListTaskDefinitions must be its own statement with resource \"*\"."
+  }
+}

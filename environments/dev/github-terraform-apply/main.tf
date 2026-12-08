@@ -43,7 +43,7 @@ data "aws_iam_policy_document" "ci_trust" {
       variable = "token.actions.githubusercontent.com:aud"
       values   = [local.trust_audience]
     }
-    # StringEquals with a list is an OR across the three exact environment subjects.
+    # One DEV CI role. StringEquals with a list is an OR across its two exact environment subjects (dev-plan, dev-infra-apply).
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
@@ -87,4 +87,77 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
       noncurrent_days = 7
     }
   }
+}
+
+# ---- GitHub repo settings state role (RPL-393 F2, Owner decision 2026-12-08: dedicated OIDC role) -------------------
+# Used only by the GitHub repo settings workflows (.github/workflows/dev-github-settings-*.yml) to read and write the
+# Terraform state of environments/dev/github-repo-settings. It has NO infrastructure permission.
+#   * Trust: the same OIDC provider, aud sts.amazonaws.com, and ONE subject: the environment dev-github-settings of this
+#     repository. Immutable IDs, same form as the CI role above. No branch, no ref, no wildcard.
+#   * Permissions: the state object and its lock object only (key below). Nothing else in the bucket.
+#   * Permissions boundary: none. The CI role above has none either. Its reach is limited by the policy, not a boundary.
+#   * KMS: UNKNOWN. The bucket's encryption key is not readable from this session. No kms:* statement is granted.
+#     If the bucket uses a CMK, a follow-up grants Encrypt and Decrypt on that one key only.
+# The apply of this root (which creates this role) is a separate Owner approval, like every change to this bootstrap root.
+
+locals {
+  github_settings_sub       = "${local.sub_prefix}:environment:dev-github-settings"
+  github_settings_bucket    = "ranikun-dev-tfstate-${local.acct}"
+  github_settings_state_key = "dev/github-repo-settings/terraform.tfstate"
+}
+
+data "aws_iam_policy_document" "github_settings_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [var.github_oidc_provider_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = [local.trust_audience]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.github_settings_sub]
+    }
+  }
+}
+
+resource "aws_iam_role" "github_settings_state" {
+  name                 = var.github_settings_role_name
+  assume_role_policy   = data.aws_iam_policy_document.github_settings_trust.json
+  max_session_duration = 3600
+  tags                 = { Owner = "shared", ManagedBy = "terraform-bootstrap" }
+}
+
+data "aws_iam_policy_document" "github_settings_state" {
+  # Terraform's S3 backend with use_lockfile writes and deletes "<key>.tflock" next to the state object.
+  statement {
+    sid     = "StateObjectAndLock"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [
+      "arn:aws:s3:::${local.github_settings_bucket}/${local.github_settings_state_key}",
+      "arn:aws:s3:::${local.github_settings_bucket}/${local.github_settings_state_key}.tflock",
+    ]
+  }
+  # ListBucket is limited to this prefix only.
+  statement {
+    sid       = "ListOwnPrefixOnly"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}"]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["dev/github-repo-settings", "dev/github-repo-settings/*"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "github_settings_state" {
+  name   = "github-settings-state"
+  role   = aws_iam_role.github_settings_state.id
+  policy = data.aws_iam_policy_document.github_settings_state.json
 }

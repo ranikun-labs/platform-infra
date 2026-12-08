@@ -1,0 +1,9 @@
+{
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.renamed",
+      "previous_address": "aws_s3_bucket.old",
+      "change": {"actions": ["no-op"]}
+    }
+  ]
+}

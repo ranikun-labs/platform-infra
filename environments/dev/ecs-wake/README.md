@@ -5,7 +5,7 @@ Wake Lambda, its URL, role and secret. With `ecs_wake_enabled = false` (the defa
 ## Committed pinned input (`dev-pinned.tfvars`)
 
 - `environments/dev/ecs-wake/dev-pinned.tfvars` sets `ecs_wake_enabled = true`. It is committed on purpose, so a missing or secret input cannot turn the live wake off.
-- A reusable plan workflow passes it **last** (after the secret tfvars) when `pinned_vars` is set. The secret cannot override it. If the file is missing, the plan fails. There is no ecs-wake caller workflow yet.
+- The plan action (`.github/actions/dev-terraform-plan`) passes it **last** (after the secret tfvars) when `pinned_vars` is set, from a caller plan job. The secret cannot override it. If the file is missing, the plan fails. There is no ecs-wake caller workflow yet.
 - `scripts/dev-terraform plan ecs-wake ...` is not supported (the script covers only shared, platform, carelog, finance). Add the pinned file manually to any operator plan of this root: pass `-var-file=environments/dev/ecs-wake/dev-pinned.tfvars` **last**.
 - Config values only. Never put passwords, tokens, or keys in this file.
 

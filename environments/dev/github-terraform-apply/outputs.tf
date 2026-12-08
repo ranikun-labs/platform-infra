@@ -4,7 +4,7 @@ output "role_arn" {
 }
 
 output "trust_subjects" {
-  description = "Exact OIDC subjects allowed to assume the role (three DEV environments of this repository only)."
+  description = "Exact OIDC subjects allowed to assume the role (the one DEV CI role, for this repository's two DEV environments only: dev-plan, dev-infra-apply)."
   value       = local.ci_subjects
 }
 

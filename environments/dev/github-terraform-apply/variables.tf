@@ -61,3 +61,13 @@ variable "manage_plan_prefix_lifecycle" {
   type        = bool
   default     = false
 }
+
+variable "github_settings_role_name" {
+  description = "OIDC role for the GitHub repo settings state (dev-github-settings environment). Value for the environment variable GH_SETTINGS_AWS_ROLE_ARN."
+  type        = string
+  default     = "ranikun-dev-github-settings-state"
+  validation {
+    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.github_settings_role_name))
+    error_message = "github_settings_role_name must start with ranikun-dev-."
+  }
+}
