@@ -24,11 +24,11 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
 3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
 
-## IAM write cap (RPL-404, draft)
+## IAM write cap (RPL-404)
 
 **What this is:** a mistake guard for the DEV CI role. It stops the CI role from editing the `/dev-boundary/` and `/ci-boundary/` policies, and from changing its own boundary, trust and policies, when a normal merge contains an error.
 
-**What this is not:** a defence against a malicious or compromised merge. The CI role still has `AdministratorAccess`, and the remaining bypasses below are open. The real defence is in a follow-up ticket (number not yet assigned): a condition-based boundary and blocking of IAM users and organization actions.
+**What this is not:** a defence against a malicious or compromised merge. The CI role still has `AdministratorAccess`, and the remaining bypasses below are open. The real defence is in the follow-up ticket RPL-417: a condition-based boundary and blocking of IAM users and organization actions.
 
 The CI role carries the permissions boundary `policy/ci-boundary/ranikun-dev-terraform-ci-boundary` (`aws_iam_policy.ci_boundary`, path `/ci-boundary/`). Effective rights = AdministratorAccess ∩ boundary.
 
@@ -48,8 +48,12 @@ The CI role carries the permissions boundary `policy/ci-boundary/ranikun-dev-ter
 
 **Closing these:**
 
-- A condition-based boundary (for example `iam:PermissionsBoundary` on `CreateRole`), and blocking users and organization actions. This is the follow-up ticket. It is not in this PR because it needs its own review: every role the platform root creates would need the boundary, or the platform apply fails.
+- A condition-based boundary (for example `iam:PermissionsBoundary` on `CreateRole`), and blocking users and organization actions. This is RPL-417. It is not in this PR because it needs its own review: every role the platform root creates would need the boundary, or the platform apply fails.
 - SCP: **not applicable to this account.** This account is the Organization management account, so an SCP cannot be attached here. An SCP is possible only after the account is split into a member account. Do not plan on SCP as the fix until that split happens.
+
+**Apply (Owner approval "적용해", administrator local apply, same steps as the one-time bootstrap):** the plan shows 3 add, 1 change, 0 destroy. The change is `aws_iam_role.ci` (`permissions_boundary`) only. The adds are `aws_iam_policy.ci_boundary` (path `/ci-boundary/`) and the GitHub repo settings state role (`aws_iam_role.github_settings_state` and its inline policy). The state role was pending before this PR. It is included in the same approval, so review it there too.
+
+**Rollback:** revert this PR, then have an administrator apply the reverted root locally. That removes `permissions_boundary` and deletes the `/ci-boundary/` policy. Do not use `aws iam delete-role-permissions-boundary` (emergency only), because it leaves Terraform state out of sync. If used in an emergency, run a follow-up plan straight after to bring state back in line.
 
 ## Plan artifact (no public artifact)
 
@@ -103,5 +107,5 @@ External requirements (outside this repository; the bucket is not managed here):
   - Observed 2026-12-08 through the GitHub API: ruleset `protect-main` requires a pull request but **0 required approvals**. A writer can merge a workflow change to `main` and run it in `dev-plan` with no review. Recommended: 1 approval on `protect-main` or a required reviewer on `dev-plan` (Owner decision). The environment settings endpoint was not readable through the agent proxy, so `dev-plan` settings are UNKNOWN.
 - The apply role's destroy guard is in the workflow (`plan_destroy_gate.sh`), not in IAM.
 - Apply `GetSecretValue` is not denied (Owner decision, 2026-12-03). The control is the `dev-infra-apply` approval gate.
-- **Privilege escalation and other bypasses** (see "IAM write cap", list of five): the boundary is a mistake guard only. A malicious or compromised merge to `main` can still reach administrator rights. The follow-up ticket (condition-based boundary, users, organization) closes these. SCP is not available because this account is the Organization management account.
+- **Privilege escalation and other bypasses** (see "IAM write cap", list of five): the boundary is a mistake guard only. A malicious or compromised merge to `main` can still reach administrator rights. RPL-417 (condition-based boundary, users, organization) closes these. SCP is not available because this account is the Organization management account.
 - Before PROD: replace `AdministratorAccess` with a least-privilege policy per job, and split the role again (see the decision record's review conditions).
