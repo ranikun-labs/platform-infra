@@ -9,6 +9,8 @@ variables {
   aws_account_id = "124495093425"
   aws_region     = "ap-northeast-2"
   cluster_name   = "dev-shared"
+  # Test fixture only. The real DEV cluster identifier is a reviewed input, not committed here.
+  db_cluster_identifier = "dev-shared-aurora"
 }
 
 run "eight_boundaries_at_live_paths" {
@@ -180,5 +182,79 @@ run "carelog_deploy_statement_contract" {
   assert {
     condition     = length([for s in data.aws_iam_policy_document.deploy["carelog"].statement : s if contains(s.actions, "ecs:ListTaskDefinitions") && length(s.actions) == 1 && contains(s.resources, "*")]) == 1
     error_message = "ecs:ListTaskDefinitions must be its own statement with resource \"*\"."
+  }
+}
+
+# carelog migrate scope (RPL-387): the statements in deploy_migrate mirror the #40 inline policy 1:1 and stay on the
+# migrate family, the migrate execution role, this cluster and this cluster's snapshots. Nothing is "*".
+run "carelog_migrate_scope_contract" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy_migrate.statement) == 6
+    error_message = "The carelog migrate scope must have exactly six statements (RunTask, RegisterTaskDefinition, DescribeTasks, PassRole, CreateDBClusterSnapshot, DescribeDBClusterSnapshots)."
+  }
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.deploy_migrate.statement : alltrue([for r in s.resources : r != "*"])])
+    error_message = "No migrate statement may use resource \"*\"."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy_migrate.statement : s if contains(s.actions, "iam:PassRole") && contains(s.resources, "arn:aws:iam::${var.aws_account_id}:role/dev-carelog-migrate-execution") && length(s.resources) == 1]) == 1
+    error_message = "iam:PassRole must name only the migrate execution role."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy_migrate.statement : s if contains(s.actions, "ecs:RunTask") && contains(s.resources, "arn:aws:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/dev-carelog-migrate:*")]) == 1
+    error_message = "ecs:RunTask must be limited to the dev-carelog-migrate family."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy_migrate.statement : s if contains(s.actions, "rds:CreateDBClusterSnapshot") && contains(s.resources, "arn:aws:rds:${var.aws_region}:${var.aws_account_id}:cluster:dev-shared-aurora")]) == 1
+    error_message = "rds:CreateDBClusterSnapshot must include the DEV cluster ARN."
   }
 }

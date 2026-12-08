@@ -25,3 +25,14 @@ variable "cluster_name" {
     error_message = "Cluster name must contain dev and use ECS name characters."
   }
 }
+
+# Aurora cluster of the DEV shared stack. Needed only for the carelog migrate statements (RPL-387): the migrate task takes
+# a snapshot of this cluster before Flyway runs. No default: the value comes from the reviewed DEV input.
+variable "db_cluster_identifier" {
+  description = "Aurora cluster identifier of the DEV shared database (carelog migrate snapshot scope)."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,62}$", var.db_cluster_identifier))
+    error_message = "db_cluster_identifier must be a lowercase RDS cluster identifier."
+  }
+}
