@@ -21,18 +21,21 @@ settings=$(gh api "repos/${REPO}/environments/${env_name}") || {
   exit 1
 }
 
+# Reviewer rule: at least one required_reviewers rule with reviewers AND prevent_self_review == true.
+# Branch policy: exactly one branch-type policy named main (a tag-type policy named main does not count).
 jq -e '
-  ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0) >= 1
+  ([.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true)
+    | .reviewers | length] | add // 0) >= 1
   and (.deployment_branch_policy.custom_branch_policies == true)
   and (.can_admins_bypass == false)
 ' <<<"$settings" >/dev/null || {
-  echo "Environment ${env_name} is not protected as required: need required reviewers, custom deployment branches, and can_admins_bypass=false." >&2
+  echo "Environment ${env_name} is not protected as required: need required reviewers with prevent_self_review=true, custom deployment branches, and can_admins_bypass=false." >&2
   exit 1
 }
 
-branches=$(gh api "repos/${REPO}/environments/${env_name}/deployment-branch-policies" --jq '[.branch_policies[].name]')
-jq -e '. == ["main"]' <<<"$branches" >/dev/null || {
-  echo "Environment ${env_name} deployment branches must be exactly [\"main\"]." >&2
+branches=$(gh api "repos/${REPO}/environments/${env_name}/deployment-branch-policies" --jq '[.branch_policies[] | {name, type}]')
+jq -e '. == [{"name":"main","type":"branch"}]' <<<"$branches" >/dev/null || {
+  echo "Environment ${env_name} deployment branches must be exactly one branch policy named \"main\"." >&2
   exit 1
 }
 

@@ -6,13 +6,18 @@
       "Effect": "Allow",
       "Action": [
         "s3:PutObject",
-        "s3:GetObject",
-        "s3:DeleteObject"
+        "s3:GetObject"
       ],
       "Resource": [
         "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate.tflock",
         "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate"
       ]
+    },
+    {
+      "Sid": "DeleteOwnLockOnly",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate.tflock"
     },
     {
       "Sid": "ListOwnPrefixOnly",
