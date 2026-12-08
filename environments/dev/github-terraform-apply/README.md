@@ -2,7 +2,7 @@
 
 Rule for the DEV tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`): configuration values only. Never put passwords, tokens, or keys in them. Keep secrets in their own secret store and reference them by name or ARN.
 
-**Owner 결정(2026-12-03, 린 운영): DEV CI 역할 1개(`ranikun-dev-terraform-ci`), `AdministratorAccess`. PR plan·main push plan·승인된 apply가 모두 이 역할을 쓴다.** 결정 기록: [docs/decisions/0001-dev-ci-single-admin-role.md](../../../docs/decisions/0001-dev-ci-single-admin-role.md). 범위: main에서 Owner가 승인한 apply까지. 실행마다 `dev-infra-apply` Owner 승인으로 통제한다. PROD 전 최소 권한으로 복귀한다.
+**Owner 결정(2026-12-03, 린 운영; 2026-12-08 C안으로 PR 경로 개정): DEV CI 역할 1개(`ranikun-dev-terraform-ci`), `AdministratorAccess`. AWS 자격은 main push의 plan(`dev-plan`)과 Owner 승인 후 apply(`dev-infra-apply`)에서만 받는다. Pull request 실행은 AWS 자격이 없다.** 결정 기록: [docs/decisions/0001-dev-ci-single-admin-role.md](../../../docs/decisions/0001-dev-ci-single-admin-role.md). 범위: main에서 Owner가 승인한 apply까지. apply는 실행마다 `dev-infra-apply` Owner 승인 후에만 된다. PROD 전 최소 권한으로 복귀한다.
 
 This root creates one OIDC role. It is applied **once, by an administrator, by hand**. CI never plans or applies this root. Its state key (`dev/github-terraform-apply/terraform.tfstate`) is not granted to the CI role by any S3 policy in this repository, because there is none: the role has administrator access, so the isolation of this root's state is an operator rule, not an IAM boundary.
 
@@ -10,21 +10,19 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 | Role (repo variable) | Used by | Trust `sub` (GitHub environment) | Permissions |
 | --- | --- | --- | --- |
-| DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pull requests and `workflow_dispatch` (`dev-plan-pr`, `-lock=false`, no apply) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr` | AdministratorAccess |
-| DEV CI | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
+| DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
 | DEV CI | `apply` job after approval (`dev-infra-apply`, main only) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
 
-- `aud` = `sts.amazonaws.com`. Trust has no `ref` condition. The three `sub` values are one `StringEquals` list (OR), each exact, no wildcard, all for this repository only.
+- `aud` = `sts.amazonaws.com`. Trust has no `ref` condition. The two `sub` values are one `StringEquals` list (OR), each exact, no wildcard, all for this repository only. Pull request runs and `workflow_dispatch` have no trusted subject, so they get no AWS credentials (2026-12-08 C안).
 - The `sub` carries immutable IDs in the form GitHub issues (owner 211108135, repository 1416285118). They are derived in `main.tf`, not taken as input.
 - The GitHub OIDC provider is **reused** (`github_oidc_provider_arn`), not created here.
-- **IAM does not separate the jobs.** Read-only plans are enforced only by the workflow (`-lock=false`, no apply step on PR runs). See Known limits.
+- **IAM does not separate the two jobs.** The workflow separates them: the plan job runs only on a push to `main` (`if`), and no `pull_request` trigger reaches an AWS step. See Known limits.
 
 **Required before the role is used (Owner settings in GitHub):**
 
 1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the approval path.
-2. `dev-plan`: deployment branch policy = `main` only.
-3. `dev-plan-pr`: deployment branch policy allows pull request runs. Consider a required reviewer (see Known limits).
-4. `dev-plan` and `dev-plan-pr` hold the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only).
+2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
+3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
 
 ## Plan artifact (no public artifact)
 
@@ -67,13 +65,14 @@ External requirements (outside this repository; the bucket is not managed here):
 ## Tests and checks (CI)
 
 - `terraform fmt -check`, `terraform validate` and `terraform test` (`tests/trust.tftest.hcl`, mock provider, no AWS call) run in `terraform-validate.yml`.
-- `tests/rendered/ci_trust.json` holds the trust document as Terraform renders it. `.github/scripts/test_bootstrap_policies.py` checks it: one allow, the STS audience, exactly the three environment subjects, no wildcard, no `ref` condition.
+- `tests/rendered/ci_trust.json` holds the trust document as Terraform renders it. `.github/scripts/test_bootstrap_policies.py` checks it: one allow, the STS audience, exactly the two environment subjects (`dev-plan`, `dev-infra-apply`), no wildcard, no `ref` condition.
 - Re-render after changing `main.tf`: `python3 .github/scripts/render_bootstrap_policies.py` (set `TERRAFORM` to a binary other than `terraform` if needed). CI runs it with `--check` and fails on any difference.
 
 ## Known limits
 
-- **The CI role has AdministratorAccess for every job.** Before this decision, PR plans could not read secret values or write state. Now a job that is allowed to use `dev-plan-pr` (any branch that can run a workflow in this repository, and `workflow_dispatch` from any branch) holds the same rights as the apply role. The apply step's approval gate (`dev-infra-apply`) does not cover that path. Mitigation to set in GitHub: a required reviewer on `dev-plan-pr` (Owner decision; not set by this repository).
-- Read-only PR plans are enforced by workflow code (`-lock=false`, no apply step), not by IAM. A change to a workflow file on a branch can remove that enforcement; the change then goes through review like any other.
+- **PR runs have no AWS credentials (2026-12-08 C안).** PR validation is `terraform-validate.yml` only (fmt, validate, mocked tests, no AWS). Trade-off: no plan preview on PRs. AWS changes are reviewed in the `dev-plan` job summary after merge, and at the apply approval.
+- **The main-push path is the remaining exposure.** The `dev-plan` job runs code from `main` with administrator rights and no approval. Its safety depends on settings this repository cannot verify (UNKNOWN, Owner to confirm): `dev-plan` deployment branch = `main` only, and `dev-plan` required reviewer.
+  - Observed 2026-12-08 through the GitHub API: ruleset `protect-main` requires a pull request but **0 required approvals**. A writer can merge a workflow change to `main` and run it in `dev-plan` with no review. Recommended: 1 approval on `protect-main` or a required reviewer on `dev-plan` (Owner decision). The environment settings endpoint was not readable through the agent proxy, so `dev-plan` settings are UNKNOWN.
 - The apply role's destroy guard is in the workflow (`plan_destroy_gate.sh`), not in IAM.
 - Apply `GetSecretValue` is not denied (Owner decision, 2026-12-03). The control is the `dev-infra-apply` approval gate.
 - Before PROD: replace `AdministratorAccess` with a least-privilege policy per job, and split the role again (see the decision record's review conditions).

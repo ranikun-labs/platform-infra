@@ -1,11 +1,12 @@
 # GitHub OIDC role for the DEV CI (dev/shared, dev/platform). Administrator bootstrap only: applied once by a human.
 # CI never applies this root. Its state key (dev/github-terraform-apply) is not in any role's S3 grant.
 #
-# One role for every DEV Terraform CI job (PR plan, main-push plan, approved apply). Decision record:
-# docs/decisions/0001-dev-ci-single-admin-role.md (Owner decision, lean operation).
-#   * Permissions: AdministratorAccess. Read-only plans are enforced by the workflow (-lock=false, no apply), not by IAM.
-#   * Trust: GitHub OIDC provider (existing, reused), aud sts.amazonaws.com, and sub exactly one of three environments
-#     of THIS repository. The environment is the only separator between the jobs.
+# One role for the DEV Terraform CI jobs that touch AWS: main-push plan and approved apply. Pull requests get no AWS
+# credentials at all. Decision record: docs/decisions/0001-dev-ci-single-admin-role.md (Owner decisions 2026-12-03 and
+# 2026-12-08 C안).
+#   * Permissions: AdministratorAccess.
+#   * Trust: GitHub OIDC provider (existing, reused), aud sts.amazonaws.com, and sub exactly one of two environments
+#     of THIS repository. The environment is the only separator between the two jobs.
 #
 # Subjects carry immutable IDs in the form GitHub actually issues:
 #   repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<name>
@@ -20,11 +21,10 @@ locals {
 
   # Exact subjects, no wildcard. Each is one GitHub environment:
   #   dev-infra-apply: apply job (main only, required reviewer = Owner)
-  #   dev-plan-pr:     plan job on pull requests and workflow_dispatch (-lock=false)
   #   dev-plan:        plan job on main pushes (lock and plans/ writes)
+  # No pull_request subject: dev-plan-pr was removed (2026-12-08 C안). A PR job cannot assume this role.
   ci_subjects = [
     "${local.sub_prefix}:environment:dev-infra-apply",
-    "${local.sub_prefix}:environment:dev-plan-pr",
     "${local.sub_prefix}:environment:dev-plan",
   ]
   trust_audience = "sts.amazonaws.com"
@@ -59,9 +59,10 @@ resource "aws_iam_role" "ci" {
   tags                 = { Owner = "shared", ManagedBy = "terraform-bootstrap" }
 }
 
-# Owner decision (2026-12-03, lean operation): DEV CI role AdministratorAccess for PR plan, push plan and apply.
-# Consequence: a job that is allowed to use the dev-plan-pr environment holds the same rights as the apply role.
-# PROD is out of scope; restore least privilege before PROD (see docs/decisions/0001-dev-ci-single-admin-role.md).
+# Owner decision (2026-12-03, lean operation; amended 2026-12-08 C안): DEV CI role AdministratorAccess for the main-push
+# plan and the approved apply. Consequence: any job that can use the dev-plan environment (main push) holds apply-level
+# rights. The role is never offered to pull request runs (no pull_request subject). PROD is out of scope; restore least
+# privilege before PROD (see docs/decisions/0001-dev-ci-single-admin-role.md).
 resource "aws_iam_role_policy_attachment" "ci_administrator" {
   role       = aws_iam_role.ci.name
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"

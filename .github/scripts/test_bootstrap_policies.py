@@ -14,7 +14,7 @@ from pathlib import Path
 RENDERED = Path(__file__).resolve().parents[2] / "environments" / "dev" / "github-terraform-apply" / "tests" / "rendered"
 PROVIDER = "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com"
 PREFIX = "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:"
-EXPECTED_SUBS = sorted([PREFIX + "dev-infra-apply", PREFIX + "dev-plan-pr", PREFIX + "dev-plan"])
+EXPECTED_SUBS = sorted([PREFIX + "dev-infra-apply", PREFIX + "dev-plan"])
 
 
 def load_trust():
@@ -39,6 +39,12 @@ class CiRoleTrustTest(unittest.TestCase):
     def test_subjects_are_exactly_the_three_environments_of_this_repository(self):
         subs = self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]
         self.assertEqual(sorted(subs), EXPECTED_SUBS)
+
+    def test_pull_request_environment_is_not_trusted(self):
+        # 2026-12-08 C안: PR runs get no AWS credentials, so dev-plan-pr must not be able to assume the admin role.
+        subs = self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]
+        self.assertFalse(any(sub.endswith(":environment:dev-plan-pr") for sub in subs), subs)
+        self.assertEqual(len(subs), 2)
 
     def test_no_wildcard_in_any_subject(self):
         subs = self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]

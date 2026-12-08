@@ -47,7 +47,7 @@ variable "github_repository_id" {
 }
 
 variable "ci_role_name" {
-  description = "The single DEV Terraform CI role (PR plan, main-push plan, approved apply). Value for DEV_TERRAFORM_CI_ROLE_ARN."
+  description = "The single DEV Terraform CI role (main-push plan, approved apply). Value for DEV_TERRAFORM_CI_ROLE_ARN."
   type        = string
   default     = "ranikun-dev-terraform-ci"
   validation {

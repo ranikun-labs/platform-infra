@@ -12,7 +12,6 @@
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
           "token.actions.githubusercontent.com:sub": [
             "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply",
-            "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr",
             "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"
           ]
         }

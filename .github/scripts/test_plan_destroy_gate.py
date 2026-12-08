@@ -76,8 +76,8 @@ class DestroyGateTest(unittest.TestCase):
         self.assertNotIn("SECRETVAL", result.stdout)
         self.assertIn("Blocked", result.stderr)
 
-    def test_destroy_is_blocked_on_both_pr_and_push_by_default(self):
-        # The workflow maps the default allow_destroy=false to DESTROY_POLICY=block for every event.
+    def test_destroy_is_blocked_by_default_for_the_push_plan(self):
+        # The workflow maps the default allow_destroy=false to DESTROY_POLICY=block.
         workflow = (HERE.parents[1] / ".github" / "workflows" / "dev-terraform.yml").read_text()
         self.assertIn("DESTROY_POLICY: ${{ inputs.allow_destroy && 'report' || 'block' }}", workflow)
         self.assertNotIn("github.event_name == 'push' && !inputs.allow_destroy", workflow)
@@ -107,9 +107,14 @@ class DestroyGateTest(unittest.TestCase):
 
 
 class RoleSeparationTest(unittest.TestCase):
-    """One CI role variable for every job. The GitHub environment per job is the only separator."""
+    """One CI role variable for the AWS jobs. The GitHub environment per job is the only separator.
+
+    Contract (2026-12-08 C안): pull requests get no AWS credentials. The plan job runs only on a push to main in
+    environment dev-plan. The apply job runs only on a push to main in environment dev-infra-apply.
+    """
 
     ROLE_VAR = "DEV_TERRAFORM_CI_ROLE_ARN"
+    PLAN_IF = "    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 
     @classmethod
     def setUpClass(cls):
@@ -117,15 +122,41 @@ class RoleSeparationTest(unittest.TestCase):
         cls.plan_job, cls.apply_job = cls.text.split("\n  apply:\n", 1)
         cls.plan_job = "  plan:" + cls.plan_job.split("\n  plan:", 1)[1]
 
-    def test_plan_job_environment_is_push_only_for_the_push_plan_environment(self):
-        # Only a main push may use dev-plan. PR and workflow_dispatch use dev-plan-pr.
-        self.assertIn("environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}", self.plan_job)
+    @staticmethod
+    def trigger_block(text):
+        return text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+
+    def test_plan_job_runs_only_on_a_main_push(self):
+        self.assertEqual(self.plan_job.count(self.PLAN_IF), 1)
+
+    def test_plan_job_uses_the_dev_plan_environment_only(self):
+        self.assertIn("\n    environment: dev-plan\n", self.plan_job)
+        self.assertNotIn("dev-plan-pr", self.text)
         self.assertNotIn("plan_environment", self.text)
 
-    def test_plan_job_is_read_only_outside_main_pushes(self):
-        self.assertIn("READ_ONLY: ${{ github.event_name != 'push' }}", self.plan_job)
-        self.assertIn('if [[ "$READ_ONLY" == true ]]; then lock_option=\'-lock=false\'; fi', self.plan_job)
-        self.assertNotIn("workflow_dispatch", self.text.split("on:", 1)[1].split("permissions:", 1)[0].replace("workflow_call", ""))
+    def test_no_read_only_plan_branch_remains(self):
+        # Without PR plans, the -lock=false branch and its switch are dead code. They must not come back.
+        self.assertNotIn("READ_ONLY", self.text)
+        self.assertNotIn("lock=false", self.text)
+        self.assertIn("terraform plan -input=false -lock-timeout=5m", self.plan_job)
+
+    def test_no_pull_request_trigger_on_the_reusable_workflow_or_the_callers(self):
+        # PR runs cannot reach any AWS step: none of these workflows is triggered by pull_request.
+        for name in ("dev-terraform.yml", "dev-shared-plan.yml", "dev-platform-plan.yml"):
+            text = (HERE.parents[1] / ".github" / "workflows" / name).read_text()
+            self.assertNotIn("pull_request", self.trigger_block(text), name)
+
+    def test_caller_terraform_jobs_run_only_on_a_main_push(self):
+        gate = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
+        for caller in ("dev-shared-plan.yml", "dev-platform-plan.yml"):
+            text = (HERE.parents[1] / ".github" / "workflows" / caller).read_text()
+            self.assertIn(gate, text, caller)
+            self.assertNotIn("pull_request", text.split("\njobs:", 1)[1], caller)
+
+    def test_aws_credentials_are_configured_only_in_the_plan_and_apply_jobs(self):
+        self.assertEqual(self.text.count("uses: aws-actions/configure-aws-credentials@"), 2)
+        self.assertEqual(self.plan_job.count("uses: aws-actions/configure-aws-credentials@"), 1)
+        self.assertEqual(self.apply_job.count("uses: aws-actions/configure-aws-credentials@"), 1)
 
     def test_every_job_uses_the_single_ci_role_variable(self):
         self.assertEqual(self.plan_job.count(f"role-to-assume: ${{{{ vars.{self.ROLE_VAR} }}}}"), 1)

@@ -2,22 +2,23 @@ name: DEV Terraform (reusable plan, then gated apply of the reviewed plan)
 
 # Called by the per-root caller workflows.
 #
-# One AWS role for every job: DEV_TERRAFORM_CI_ROLE_ARN (decision: docs/decisions/0001-dev-ci-single-admin-role.md).
-# The GitHub environment chosen per job is the only separator between the jobs, and it is what the role trusts.
+# One AWS role for the AWS jobs: DEV_TERRAFORM_CI_ROLE_ARN (decision: docs/decisions/0001-dev-ci-single-admin-role.md).
+# The GitHub environment is the only separator between the jobs, and it is what the role trusts (dev-plan, dev-infra-apply).
 #
-# Pull requests: plan only, in environment dev-plan-pr, with -lock=false and a summary of addresses, actions and changed
-# attribute NAMES only. Nothing is uploaded. Read-only is enforced here by the workflow, not by IAM.
+# Pull requests get NO AWS credentials. Every job that configures AWS is gated to a push to main. A pull request run
+# never reaches the plan job or the apply job, and it never reads the tfvars secret. PR validation is done by
+# terraform-validate.yml (fmt, validate, tests; no AWS). Decision: 2026-12-08 C안.
 #
 # Push to main: plan in environment dev-plan (takes the state lock, writes plans/ only). The reviewed plan file goes to
 # the state bucket under plans/<root>/<run>-<attempt>.tfplan, not to a public GitHub artifact. Its SHA-256 goes to the job
 # output. The apply job runs only after approval in dev-infra-apply (main only), downloads that object, checks the
 # SHA-256, and applies that file. No re-plan.
 #
-# Rule for the tfvars secret (DEV_*_TFVARS_JSON, registered in BOTH dev-plan-pr and dev-plan): configuration values only.
+# Rule for the tfvars secret (DEV_*_TFVARS_JSON, registered in dev-plan): configuration values only.
 # Never put passwords, tokens, or keys in it. Secrets belong in their own secret store, referenced by ARN or name.
 #
 # Pinned inputs: with pinned_vars, the committed dev-pinned.tfvars is passed after the secret tfvars, so it wins.
-# Destroy guard: any delete or replace fails the plan (PR and push) unless allow_destroy is true.
+# Destroy guard: any delete or replace fails the plan (push) unless allow_destroy is true.
 
 on:
   workflow_call:
@@ -36,7 +37,7 @@ on:
         type: boolean
         default: false
       allow_destroy:
-        description: Allow a plan that deletes or replaces resources (PR and push). Keep false; Owner decision only.
+        description: Allow a plan that deletes or replaces resources (push to main). Keep false; Owner decision only.
         required: false
         type: boolean
         default: false
@@ -51,10 +52,10 @@ permissions: {}
 jobs:
   plan:
     name: Plan DEV ${{ inputs.root }}
+    # Only a push to main runs this job. Pull requests and workflow_dispatch never get AWS credentials (2026-12-08 C안).
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    # Environment chosen by event. Only a main push gets the push plan role (dev-plan, main only). Every other event
-    # (pull_request, and workflow_dispatch) is read-only: dev-plan-pr and the PR plan role, -lock=false, no storage, no apply.
-    environment: ${{ github.event_name == 'push' && 'dev-plan' || 'dev-plan-pr' }}
+    environment: dev-plan
     permissions:
       contents: read
       id-token: write
@@ -73,7 +74,6 @@ jobs:
       TF_VAR_aws_region: ap-northeast-2
       ROOT: ${{ inputs.root }}
       PINNED_VARS: ${{ inputs.pinned_vars && 'true' || 'false' }}
-      READ_ONLY: ${{ github.event_name != 'push' }}
       TFVARS_JSON: ${{ secrets[inputs.tfvars_secret_name] }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     steps:
@@ -141,10 +141,7 @@ jobs:
             [[ -f "$pinned" && ! -L "$pinned" ]] || { echo "Missing committed pinned input file for $ROOT" >&2; exit 1; }
             var_files+=(-var-file="$pinned")   # last: overrides the secret tfvars
           fi
-          # Read-only plans (PR and workflow_dispatch) take no state lock. Main-push plans take the lock.
-          lock_option='-lock-timeout=5m'
-          if [[ "$READ_ONLY" == true ]]; then lock_option='-lock=false'; fi
-          if ! terraform plan -input=false "$lock_option" "${var_files[@]}" \
+          if ! terraform plan -input=false -lock-timeout=5m "${var_files[@]}" \
             "${plan_options[@]}" -out="$work/reviewed.tfplan" -no-color >"$work/plan.log" 2>&1; then
             echo 'Terraform plan failed. Inspect the log through an approved private operator path; it is not printed here.' >&2
             exit 1

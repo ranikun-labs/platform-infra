@@ -22,15 +22,19 @@ run "subjects_are_exact_immutable_id_environments_of_this_repo" {
   assert {
     condition = toset(output.trust_subjects) == toset([
       "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply",
-      "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan-pr",
       "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan",
     ])
-    error_message = "The trust subjects must be exactly the three ID-bearing DEV environment subjects of this repository."
+    error_message = "The trust subjects must be exactly the two ID-bearing DEV environment subjects (dev-infra-apply, dev-plan) of this repository."
   }
 
   assert {
-    condition     = length(output.trust_subjects) == 3 && length(distinct(output.trust_subjects)) == 3
+    condition     = length(output.trust_subjects) == 2 && length(distinct(output.trust_subjects)) == 2
     error_message = "Each environment must appear once."
+  }
+
+  assert {
+    condition     = alltrue([for s in output.trust_subjects : !strcontains(s, ":environment:dev-plan-pr")])
+    error_message = "The PR environment must not be trusted: pull request runs get no AWS credentials (2026-12-08 C안)."
   }
 
   assert {
