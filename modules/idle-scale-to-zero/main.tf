@@ -98,16 +98,17 @@ resource "aws_appautoscaling_policy" "scale_to_zero" {
 #   - requests: non-health access-log requests per minute. No datapoint means zero requests, so FILL(requests, 0).
 #   - idle = 1 only when health_probes > 0 and requests == 0. Any other combination (including missing probes) is not idle.
 # treat_missing_data = notBreaching: a silent or broken log stream never reaches ALARM, so it never scales to 0.
-# Five consecutive 60-second periods of idle are required before ALARM.
+# idle_evaluation_minutes consecutive 60-second periods of idle are required before ALARM (all of them must breach).
 # Requires a Gateway container health check that sends an HTTP request to the management port (/actuator/...).
 resource "aws_cloudwatch_metric_alarm" "idle" {
   count               = var.enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}-idle-scale-to-zero"
-  alarm_description   = "Gateway access log is writing probe lines but no non-health requests for 5 minutes. Sets DEV services to 0 tasks. Never scales up."
+  alarm_description   = "Gateway access log is writing probe lines but no non-health requests for ${var.idle_evaluation_minutes} minutes. Sets DEV services to 0 tasks. Never scales up."
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
-  evaluation_periods  = 5
-  datapoints_to_alarm = 5
+  # Period below is 60 seconds, so one evaluation period is one minute. Datapoints equal periods: every period must breach.
+  evaluation_periods  = var.idle_evaluation_minutes
+  datapoints_to_alarm = var.idle_evaluation_minutes
   treat_missing_data  = "notBreaching"
   # Hold switch: false keeps the alarm evaluating but stops it from running the scale-to-zero policies (for ECS deploys and manual wake-ups).
   actions_enabled = var.alarm_actions_enabled

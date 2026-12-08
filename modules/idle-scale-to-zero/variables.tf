@@ -49,6 +49,17 @@ variable "alarm_actions_enabled" {
   default     = true
 }
 
+# Named in minutes because the idle metric queries use period = 60 (see main.tf). Default 5 keeps every existing caller unchanged.
+variable "idle_evaluation_minutes" {
+  description = "Consecutive idle 1-minute periods before the alarm fires (evaluation_periods = datapoints_to_alarm). Default 5."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.idle_evaluation_minutes >= 1 && var.idle_evaluation_minutes <= 60 && floor(var.idle_evaluation_minutes) == var.idle_evaluation_minutes
+    error_message = "idle_evaluation_minutes must be a whole number from 1 to 60."
+  }
+}
+
 variable "tags" {
   type    = map(string)
   default = {}
