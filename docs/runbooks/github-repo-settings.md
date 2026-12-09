@@ -106,7 +106,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
    - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
    - 확인(RPL-402): App이 `platform-infra`에 설치되어 있지 않은지 확인한다. 설치 목록에 `platform-infra`가 없어야 한다.
-     - 이유: App 권한(Environments RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
+     - 이유: App 권한(Administration RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
      - 참고: 보호 검사 스크립트는 `github.token`으로 읽으므로 이 App 설치 여부와 무관하다. 이 항목은 쓰기 경계를 위한 것이다.
      - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(5개 저장소만 선택).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
@@ -201,9 +201,9 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 | 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
 | 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
 | 배포 브랜치 정책 | finance `dev-finance-publish·deploy` main·dev, `dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` main·dev | Owner 수동 작업 세션 관찰값 | 코드 반영, ID는 Owner 보고서에서 import |
-| 배포 브랜치 정책 (carelog-be) | 관찰값 없음 | — | 알려진 공백, 정책을 만들지 않음 |
+| 배포 브랜치 정책 (carelog-be) | dev만 (Owner 작업 세션 관찰, 2026-12-09) | Owner 작업 세션 관찰값 | ID로 import: 67525311(publish), 67525314(deploy) |
 | Actions 변수(알려진 공백) | platform `DB_APPLIED_SHA_CORE`, finance `DB_APPLIED_SHA_FINANCE` | 마이그레이션 증거 값(Owner 작업 세션) | 코드에서 관리하지 않음. 변경은 근거 있는 리뷰 PR로만. 후속 PR에서 관리 편입 |
-| dev-protection ruleset | finance·platform on, 나머지 off | Owner 수동 작업 세션 | ID는 Owner 보고서에서 import |
+| dev-protection ruleset | 아직 생성하지 않음. 코드 목표는 finance·platform on, 나머지 off | 코드 목표 | Terraform은 ruleset ID를 `dev_ruleset_ids`에 넣은 뒤에만 관리한다. 그 전까지 ruleset 리소스는 없다 |
 | state 버킷 KMS 키 | UNKNOWN | 이 세션에서 읽을 수 없음 | Owner 확인 |
 
 ## 13. 알려진 한계
