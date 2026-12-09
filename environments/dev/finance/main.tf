@@ -13,7 +13,16 @@ locals {
     FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET = var.dev_trusted_context.secret_arn
   } : {}
 
-  container_environment    = merge(var.runtime.environment, local.dev_trusted_context_env)
+  # RPL-437: Aurora Serverless v2 wakes from 0 ACU in about 15s, so the first pool connection can fail. Hikari keeps
+  # retrying pool initialization for up to 60s (default 1ms). Same DEV opt-in as above, so the default plan stays a
+  # runtime.environment pass-through; an operator value in runtime.environment always wins. Flyway is disabled on
+  # this DEV path, so only the Hikari wait is needed.
+  db_startup_env = var.dev_trusted_context.enabled ? {
+    for k, v in { SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT = "60000" } : k => v
+    if !contains(keys(var.runtime.environment), k)
+  } : {}
+
+  container_environment    = merge(var.runtime.environment, local.dev_trusted_context_env, local.db_startup_env)
   container_secrets        = merge(var.runtime.secrets, local.dev_trusted_context_secrets)
   container_execution_arns = setunion(var.runtime.execution_secret_arns, toset(values(local.dev_trusted_context_secrets)))
 }
