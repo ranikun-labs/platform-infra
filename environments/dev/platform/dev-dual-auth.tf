@@ -26,7 +26,7 @@ locals {
     # RPL-437: wait up to 60s for Aurora 0 ACU resume on first DB connect. Effective only after the platform-services change is deployed.
     PLATFORM_IDENTITY_DATASOURCE_INITIALIZATION_FAIL_TIMEOUT = "60000"
     # RPL-437: Flyway-only connection path (PLATFORM_IDENTITY_FLYWAY_DATASOURCE_*) bypasses Hikari. Flyway backs off 1,2,4,8,16s
-    # (cap connect-retries-interval, default 120s): 5 retries wait up to 31s. Does not cover the legacy-schema guard's first getConnection().
+    # (cap connect-retries-interval, default 120s): 5 retries wait up to 31s. The legacy-schema guard retries its first connection with the same value (platform-services RPL-437).
     SPRING_FLYWAY_CONNECT_RETRIES = "5"
   } : {}
 
