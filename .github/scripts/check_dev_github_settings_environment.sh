@@ -8,10 +8,14 @@
 # approval is possible. The safety boundary is who can approve, not self-review. See the runbook, "왜 self-review를 끄나".
 #
 # Limit: this checks the settings as the API returns them. It cannot prove who the reviewers are. Owner checks that.
-# The check needs the App token (GITHUB_TOKEN has no environments/administration scope), so it runs right after the
-# token step, inside the approval environment.
 #
-# Env: GH_TOKEN (App token, read access to environments), REPO (owner/name).
+# Token: the check only READS the environment settings of platform-infra. The target design runs it with github.token
+# (GITHUB_TOKEN) BEFORE the App token is minted, because the App is installed only on the 5 target repos, not here.
+# Read access to this public repo via GITHUB_TOKEN is expected, NOT yet verified (UNKNOWN until the first real run).
+# If the read is refused, the API call fails and this script exits non-zero (fail-closed). No repo-admin permission
+# is needed for the read.
+#
+# Env: GH_TOKEN (token with read access to platform-infra environments; GITHUB_TOKEN expected), REPO (owner/name).
 set -euo pipefail
 
 : "${GH_TOKEN:?GH_TOKEN is required}"

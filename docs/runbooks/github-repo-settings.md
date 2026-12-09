@@ -6,7 +6,7 @@
 GitHub는 workflow가 처음 쓸 때 environment를 보호 없이 자동으로 만든다. 보호 없는 environment에는 승인 없이 비밀값이 전달된다.
 그래서 아래 조건을 확인하기 전에는 App 비밀값과 AWS 변수를 등록하지 않는다.
 
-확인 명령(읽기 전용, 필요 권한: 저장소 관리자):
+확인 명령(읽기 전용). 저장소 관리자 권한은 필요 없다. 읽기 권한은 workflow의 `github.token`(GITHUB_TOKEN)으로 충분할 것으로 예상하며, 첫 실제 실행에서 검증한다(UNKNOWN). 읽기가 거부되면 검사가 실패해서 fail-closed된다.
 
 ```
 gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings --jq '{rules:[.protection_rules[] | {type, prevent_self_review}], dbp:.deployment_branch_policy, bypass:.can_admins_bypass}'
@@ -27,7 +27,8 @@ gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/deploy
 ## 1. 결론과 목적
 
 GitHub 저장소 관리자 설정(기본 브랜치, dev 브랜치, environment, dev 보호 ruleset)을 Terraform 코드로 관리한다.
-AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래서 코드를 PR로 고치고, Owner는 plan 결과를 보고 적용만 승인한다.
+AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub App 경유). 관리자 API에서 보이는 403은 세션 프록시가 막은 것이지 GitHub 권한이 없어서가 아니다. 프록시는 안전 경계가 아니다.
+그래서 이 설정은 코드를 PR로 고치고, Owner가 plan 결과를 보고 apply만 승인하는 흐름으로만 바꾼다. 이것은 운영 규칙이고 기술적으로 막힌 것이 아니다.
 
 - 1단계(#38, 병합됨, 후속 PR로 보강): 현재 상태를 코드로 옮긴다. 기존 설정은 import만 하고 값은 바꾸지 않는다(기대 결과: 변경 0).
 - 2단계(별도 PR): finance-harness-be, platform-services에 dev 브랜치를 만들고 기본 브랜치를 전환한다. carelog-be dev ruleset도 이때 켠다.
@@ -75,7 +76,12 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
     - workflow가 쓰는 GitHub App 설치 토큰
     - AI 세션의 사용자 토큰
   - 주의: Owner의 개인 토큰을 AI 세션의 `gh`에 넣어 두면 AI가 승인 API를 호출할 수 있다. AI 세션에는 Owner 개인 토큰을 넣지 않는다.
-- 이 경계는 가정하지 않고 검증한다. 첫 실행에서 Owner가 승인자(approver) 표시를 직접 확인한다. 봇이나 App 이름이 승인자로 보이면 실패다.
+- AI 자격 증명은 승인할 수 없다: **미확인(UNKNOWN)**. 아래 (b)를 Owner가 확인하기 전까지 검증된 사실로 쓰지 않는다.
+  - 승인 기록의 승인자 표시로는 구분할 수 없다. AI가 Owner 계정으로 승인하면 승인자도 Owner로 보인다.
+- (b) Owner 확인 항목(미실행이면 UNKNOWN 유지):
+  - 위치: GitHub → Settings → Applications → Installed GitHub Apps → Claude → Repository permissions.
+  - platform-infra에 `Deployments: write`(대기 중인 배포 승인 권한)와 `Administration: write`가 없어야 한다.
+  - 둘 중 하나라도 있으면: platform-infra를 Claude App 설치에서 제거하거나, Owner가 위험을 명시적으로 수락하고 그 결정을 기록한다.
 - 잔여 위험: 승인자가 Owner 한 명이므로, Owner 계정이 침해되면 승인 경계도 함께 무너진다. self-review를 끄는 것은 이 위험을 줄이지 않는다(검토자가 1명이면 어차피 같은 사람이다).
 - 단기 토큰: 각 job이 `actions/create-github-app-token`으로 설치 토큰을 새로 만든다. 장기 개인키는 plan 파일과 state에 들어가지 않는다.
   - 토큰은 `repositories`로 5개 저장소에만 범위를 좁힌다. plan job은 읽기, apply job은 쓰기 권한을 받는다.
@@ -98,6 +104,7 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
    - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
    - 확인(RPL-402): App이 `platform-infra`에 설치되어 있지 않은지 확인한다. 설치 목록에 `platform-infra`가 없어야 한다.
      - 이유: App 권한(Environments RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
+     - 참고: 보호 검사 스크립트는 `github.token`으로 읽으므로 이 App 설치 여부와 무관하다. 이 항목은 쓰기 경계를 위한 것이다.
      - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(5개 저장소만 선택).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)

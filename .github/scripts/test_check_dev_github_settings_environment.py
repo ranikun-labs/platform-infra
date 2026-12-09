@@ -134,6 +134,20 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
         rules = [{"type": "wait_timer", "wait_timer": 5}]
         self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
 
+    def test_other_rule_type_carrying_reviewers_does_not_satisfy_reviewer_check(self):
+        # N2: only type "required_reviewers" counts. A different rule type that happens to carry a reviewers list must
+        # not pass the check, with or without a real required_reviewers rule that has no reviewers.
+        reviewers = [{"type": "User", "reviewer": {"login": "owner"}}]
+        other_types = [
+            {"type": "wait_timer", "wait_timer": 0, "reviewers": reviewers},
+            {"type": "branch_policy", "reviewers": reviewers},
+        ]
+        for rule in other_types:
+            with self.subTest(rule_type=rule["type"]):
+                self.assert_fails(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
+                empty_reviewer_rule = {"type": "required_reviewers", "prevent_self_review": False, "reviewers": []}
+                self.assert_fails(self.with_settings(protection_rules=[empty_reviewer_rule, rule]), MAIN_BRANCH_ONLY)
+
     def test_reviewer_rule_with_self_review_is_accepted_even_with_other_rules(self):
         rules = [{"type": "wait_timer", "wait_timer": 0}] + GOOD_RULES
         self.assert_passes(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
