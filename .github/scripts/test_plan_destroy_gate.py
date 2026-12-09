@@ -168,6 +168,113 @@ class DestroyGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+MISSING = object()  # sentinel: the skip_destroy key is absent from the attribute object
+
+
+def task_attrs(skip_destroy):
+    attrs = {"family": "SECRETVAL-family"}
+    if skip_destroy is not MISSING:
+        attrs["skip_destroy"] = skip_destroy
+    return attrs
+
+
+def replace_change(address, rtype, before, after, actions=("create", "delete")):
+    return {"address": address, "type": rtype, "change": {"actions": list(actions), "before": before, "after": after}}
+
+
+def run_gate_plan(plan, policy="block"):
+    """Write a plan-shaped JSON object to a private temp file and run the gate on it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan.json"
+        path.write_text(json.dumps(plan))
+        return subprocess.run(
+            ["bash", str(GATE), str(path)],
+            env={"PATH": os.environ["PATH"], "DESTROY_POLICY": policy, "NAT_FREE": "false"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+TD_ADDR = "module.svc.aws_ecs_task_definition.baseline"
+
+
+class TaskDefinitionSkipDestroyExemptionTest(unittest.TestCase):
+    """A task-definition replace with skip_destroy true on both sides deletes nothing in AWS, so it is exempt.
+
+    Every other delete or replace stays destructive. The exemption is narrow on purpose: type, exact action set,
+    and strict boolean true on both before and after.
+    """
+
+    def test_td_replace_with_skip_destroy_on_both_sides_is_exempt(self):
+        result = run_gate("plan_td_replace_skip_destroy.json", policy="block")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Destructive changes (delete or replace): 0", result.stdout)
+        self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 1", result.stdout)
+        self.assertIn(f"{TD_ADDR} | create -> delete | changed attributes: family | exempt: skip_destroy replace", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stderr)
+
+    def test_td_replace_exemption_accepts_either_action_order(self):
+        for actions in (("create", "delete"), ("delete", "create")):
+            with self.subTest(actions=actions):
+                plan = {"resource_changes": [replace_change(TD_ADDR, "aws_ecs_task_definition",
+                                                            task_attrs(True), task_attrs(True), actions)]}
+                result = run_gate_plan(plan, policy="block")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 1", result.stdout)
+
+    def test_standalone_td_delete_with_skip_destroy_is_still_blocked(self):
+        plan = {"resource_changes": [replace_change(TD_ADDR, "aws_ecs_task_definition",
+                                                    task_attrs(True), None, actions=("delete",))]}
+        result = run_gate_plan(plan, policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+        self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 0", result.stdout)
+        self.assertIn("Blocked", result.stderr)
+
+    def test_replace_of_another_type_with_skip_destroy_is_still_blocked(self):
+        plan = {"resource_changes": [replace_change("module.svc.aws_ecs_service.app", "aws_ecs_service",
+                                                    task_attrs(True), task_attrs(True))]}
+        result = run_gate_plan(plan, policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+        self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 0", result.stdout)
+
+    def test_td_replace_is_blocked_unless_skip_destroy_is_strictly_true_on_both_sides(self):
+        cases = {
+            "before false": (task_attrs(False), task_attrs(True)),
+            "after false": (task_attrs(True), task_attrs(False)),
+            "before missing": (task_attrs(MISSING), task_attrs(True)),
+            "after missing": (task_attrs(True), task_attrs(MISSING)),
+            "before null": (task_attrs(None), task_attrs(True)),
+            "after null": (task_attrs(True), task_attrs(None)),
+            "before string true": (task_attrs("true"), task_attrs(True)),
+            "after string true": (task_attrs(True), task_attrs("true")),
+        }
+        for name, (before, after) in cases.items():
+            with self.subTest(case=name):
+                plan = {"resource_changes": [replace_change(TD_ADDR, "aws_ecs_task_definition", before, after)]}
+                result = run_gate_plan(plan, policy="block")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+                self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 0", result.stdout)
+
+    def test_mixed_plan_counts_only_the_non_exempt_delete(self):
+        plan = {"resource_changes": [
+            replace_change(TD_ADDR, "aws_ecs_task_definition", task_attrs(True), task_attrs(True)),
+            replace_change("aws_security_group.old", "aws_security_group", {"name": "SECRETVAL-sg"}, None, actions=("delete",)),
+        ]}
+        result = run_gate_plan(plan, policy="block")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+        self.assertIn("Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): 1", result.stdout)
+        self.assertIn(f"{TD_ADDR} | create -> delete", result.stdout)
+        self.assertIn("aws_security_group.old | delete", result.stdout)
+        self.assertNotIn("SECRETVAL", result.stdout)
+        self.assertIn("Blocked", result.stderr)
+
+
 class CallerPlanJobTest(unittest.TestCase):
     """The plan job lives in each caller, runs in environment dev-plan, and is the only job that reads the tfvars secret."""
 
