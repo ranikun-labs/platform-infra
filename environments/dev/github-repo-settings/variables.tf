@@ -95,7 +95,7 @@ variable "repositories" {
       required_status_checks = []
       environments           = []
     }
-    # RPL-499: 문서·아키텍처 저장소를 작업 브랜치 -> dev 흐름으로 전환한다. 기본 브랜치는 main 그대로 둔다(변경 없음).
+    # RPL-499: 문서·아키텍처 저장소를 작업 브랜치 -> dev 흐름으로 전환한다. 문서 5개는 기본 브랜치를 main으로 둔다(변경 없음). react-product-foundation은 코드 저장소라 dev로 전환한다(Owner 결정).
     # dev 브랜치는 main에서 새로 만들고, dev-protection ruleset도 새로 만든다(기존 ruleset ID 없음). 공개 저장소라 ruleset이 가능하다.
     # 필수 상태 체크는 비워 둔다(기존 main용 knowledge-check 등은 dev에 맞는지 확인되지 않았다. 후속 TODO).
     "harness-foundation-docs" = {
@@ -134,7 +134,7 @@ variable "repositories" {
       dev_ruleset_create  = true
     }
     "react-product-foundation" = {
-      default_branch      = "main"
+      default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
       dev_branch_exists   = false
       create_dev_branch   = true
       dev_ruleset_enabled = true
