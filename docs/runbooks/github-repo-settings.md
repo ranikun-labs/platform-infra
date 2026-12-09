@@ -14,12 +14,13 @@ gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/deploy
 ```
 
 기대값:
-- `rules`에 `type`이 `required_reviewers`이고 `prevent_self_review`가 `true`인 규칙이 있고, 검토자(Owner)가 1명 이상이다.
+- `rules`에 `type`이 `required_reviewers`인 규칙이 있고, 검토자(Owner)가 1명 이상이다. `prevent_self_review`는 `false`(꺼짐)가 기대값이다(아래 4번 참고).
 - `dbp.custom_branch_policies`가 `true`이고, 배포 브랜치 정책은 `[{"name":"main","type":"branch"}]` 하나다(tag 타입의 `main`은 인정하지 않는다).
 - `bypass`가 `false`다(관리자도 우회할 수 없다).
 
 위 조건이 맞지 않으면 environment 설정을 먼저 고친다. 이 확인이 실패하면 workflow의 검사 step(`check_dev_github_settings_environment.sh`)도 실패해서 plan과 apply가 시작되지 않는다(fail-closed).
 다만 검사는 API가 돌려준 설정만 본다. 검토자가 실제로 누구인지는 Owner가 확인해야 한다.
+검사 스크립트는 검토자가 1명 이상인지, 배포 브랜치가 `main` 하나인지, 관리자 우회가 꺼져 있는지를 확인한다. `prevent_self_review`는 확인하지 않는다(RPL-402, 아래 4번).
 
 이 검사는 main workflow만 보호한다. 실제 경계는 environment 설정(검토자 Owner, main 전용, 관리자 우회 금지)이며 검사가 그것을 대신하지 않는다.
 
@@ -57,11 +58,25 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 
 - 전용 environment `dev-github-settings`에만 App 비밀값을 둔다. 다른 workflow가 이 값을 읽지 못하는 것은 environment 보호가 전제다(검토자 Owner, main 전용 배포 브랜치, 관리자 우회 금지). 보호가 없으면 environment 이름을 지정한 어떤 브랜치의 workflow든 비밀값을 받을 수 있다.
   - 저장소 secret으로 두면 같은 저장소 PR이 새 workflow를 추가하는 것만으로 App 개인키를 읽을 수 있다. 그래서 쓰지 않는다.
-- environment 설정:
+- environment 설정(solo-owner 계약, RPL-402):
   - Environment secrets: `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`(App 개인키 PEM 전체)
   - Environment variables: `GH_SETTINGS_AWS_ROLE_ARN`(값: bootstrap root가 만든 `ranikun-dev-github-settings-state` 역할 ARN)
-  - Required reviewers: Owner
+  - Required reviewers: Owner(1명)
+  - Prevent self-review: OFF
+  - Administrators can bypass (admin bypass): OFF
   - Deployment branches: `main` 하나만
+
+### 왜 self-review를 끄나
+
+- 이 저장소의 사람은 Owner 한 명이다. 검토자가 Owner뿐이면 self-review를 켜 두면 승인이 불가능하다.
+- 그래서 "자기 실행을 자기가 승인하지 못하게 하는 것"은 이 environment에서 지키지 못한다. 대신 경계는 "누가 승인할 수 있나"다.
+  - 승인은 environment 승인 권한이 있는 사람 계정만 할 수 있어야 한다.
+  - AI 쪽 자격 증명은 배포를 승인할 수 없어야 한다. 대상은 두 가지다.
+    - workflow가 쓰는 GitHub App 설치 토큰
+    - AI 세션의 사용자 토큰
+  - 주의: Owner의 개인 토큰을 AI 세션의 `gh`에 넣어 두면 AI가 승인 API를 호출할 수 있다. AI 세션에는 Owner 개인 토큰을 넣지 않는다.
+- 이 경계는 가정하지 않고 검증한다. 첫 실행에서 Owner가 승인자(approver) 표시를 직접 확인한다. 봇이나 App 이름이 승인자로 보이면 실패다.
+- 잔여 위험: 승인자가 Owner 한 명이므로, Owner 계정이 침해되면 승인 경계도 함께 무너진다. self-review를 끄는 것은 이 위험을 줄이지 않는다(검토자가 1명이면 어차피 같은 사람이다).
 - 단기 토큰: 각 job이 `actions/create-github-app-token`으로 설치 토큰을 새로 만든다. 장기 개인키는 plan 파일과 state에 들어가지 않는다.
   - 토큰은 `repositories`로 5개 저장소에만 범위를 좁힌다. plan job은 읽기, apply job은 쓰기 권한을 받는다.
   - `github_token` 변수는 `ephemeral = true`다. 저장된 plan을 apply할 때 새 토큰을 넣어도 충돌하지 않는다(Terraform 1.10+).
@@ -76,11 +91,14 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 
 ## 5. Owner가 할 일 (순서대로)
 
-1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, 배포 브랜치 `main` only, 관리자 우회 금지).
+1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, self-review 끔, 관리자 우회 끔, 배포 브랜치 `main` only).
 2. GitHub App 생성(ranikun-labs 소유)
    - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
    - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
+   - 확인(RPL-402): App이 `platform-infra`에 설치되어 있지 않은지 확인한다. 설치 목록에 `platform-infra`가 없어야 한다.
+     - 이유: App 권한(Environments RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
+     - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(5개 저장소만 선택).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)
 5. bootstrap root(`environments/dev/github-terraform-apply`)를 Owner가 plan과 apply한다. 이 apply는 IAM 변경이므로 별도 승인이다. 생성된 역할 ARN을 3번 변수에 넣는다.

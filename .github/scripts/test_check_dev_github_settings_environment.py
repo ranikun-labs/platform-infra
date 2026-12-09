@@ -105,18 +105,16 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
 
     # ---- reviewer rule ----------------------------------------------------------------------------------------------
 
-    def test_prevent_self_review_false_fails(self):
+    # Solo-owner contract (RPL-402): the Owner is the only reviewer, so self-review must be allowed. prevent_self_review
+    # is not checked, whatever its value.
+
+    def test_prevent_self_review_false_with_reviewer_passes(self):
         rules = [dict(GOOD_RULES[0], prevent_self_review=False)]
-        self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
+        self.assert_passes(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
 
-    def test_prevent_self_review_missing_fails(self):
+    def test_prevent_self_review_missing_with_reviewer_passes(self):
         rule = {k: v for k, v in GOOD_RULES[0].items() if k != "prevent_self_review"}
-        self.assert_fails(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
-
-    def test_prevent_self_review_string_true_fails(self):
-        # Only the JSON boolean true counts. A string "true" must not pass.
-        rules = [dict(GOOD_RULES[0], prevent_self_review="true")]
-        self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
+        self.assert_passes(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
 
     def test_reviewers_empty_fails(self):
         rules = [dict(GOOD_RULES[0], reviewers=[])]
@@ -155,7 +153,8 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
     def test_deployment_branch_policy_missing_fails(self):
         self.assert_fails(self.with_settings(deployment_branch_policy=_DROP), MAIN_BRANCH_ONLY)
 
-    def test_settings_api_error_fails(self):
+    def test_missing_environment_fails(self):
+        # The settings call fails (404 when the environment does not exist). Fail closed, do not treat it as protected.
         self.assert_fails(GOOD_SETTINGS, MAIN_BRANCH_ONLY, settings_fail=True)
 
     # ---- branch policy ----------------------------------------------------------------------------------------------

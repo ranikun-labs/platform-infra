@@ -2,8 +2,10 @@
 # Fail-closed check of the approval environment dev-github-settings, run before any plan or apply.
 #
 # Why: GitHub creates an environment on first use WITHOUT protection. Without this check, the first run could read the
-# App secrets with no approval. Expected: required reviewers exist, deployment branches = custom policy with only "main",
-# and admins cannot bypass.
+# App secrets with no approval. Expected (solo-owner contract, RPL-402): at least one required reviewer (the Owner),
+# deployment branches = custom policy with only "main", and admins cannot bypass.
+# prevent_self_review is NOT checked: with one human (Owner is the only reviewer), self-review must be allowed or no
+# approval is possible. The safety boundary is who can approve, not self-review. See the runbook, "왜 self-review를 끄나".
 #
 # Limit: this checks the settings as the API returns them. It cannot prove who the reviewers are. Owner checks that.
 # The check needs the App token (GITHUB_TOKEN has no environments/administration scope), so it runs right after the
@@ -21,15 +23,15 @@ settings=$(gh api "repos/${REPO}/environments/${env_name}") || {
   exit 1
 }
 
-# Reviewer rule: at least one required_reviewers rule with reviewers AND prevent_self_review == true.
+# Reviewer rule: at least one required_reviewers rule with at least one reviewer. prevent_self_review is not checked.
 # Branch policy: exactly one branch-type policy named main (a tag-type policy named main does not count).
 jq -e '
-  ([.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true)
+  ([.protection_rules[]? | select(.type == "required_reviewers")
     | .reviewers | length] | add // 0) >= 1
   and (.deployment_branch_policy.custom_branch_policies == true)
   and (.can_admins_bypass == false)
 ' <<<"$settings" >/dev/null || {
-  echo "Environment ${env_name} is not protected as required: need required reviewers with prevent_self_review=true, custom deployment branches, and can_admins_bypass=false." >&2
+  echo "Environment ${env_name} is not protected as required: need at least one required reviewer, custom deployment branches, and can_admins_bypass=false." >&2
   exit 1
 }
 
