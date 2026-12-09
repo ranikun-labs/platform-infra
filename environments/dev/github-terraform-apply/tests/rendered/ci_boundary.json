@@ -1,0 +1,42 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UpperBoundAllowAll",
+      "Effect": "Allow",
+      "Action": "*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyBoundaryPolicyEdits",
+      "Effect": "Deny",
+      "Action": [
+        "iam:UntagPolicy",
+        "iam:TagPolicy",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:CreatePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::124495093425:policy/dev-boundary/*",
+        "arn:aws:iam::124495093425:policy/ci-boundary/*"
+      ]
+    },
+    {
+      "Sid": "DenySelfRoleBoundaryAndPolicyEdits",
+      "Effect": "Deny",
+      "Action": [
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:AttachRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::124495093425:role/ranikun-dev-terraform-ci"
+    }
+  ]
+}

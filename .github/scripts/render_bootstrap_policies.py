@@ -31,6 +31,7 @@ DOCUMENTS = {
     "ci_trust": "ci_trust",
     "github_settings_trust": "github_settings_trust",
     "github_settings_state": "github_settings_state",
+    "ci_boundary": "ci_boundary",
 }
 
 # Values are config only (no secrets). They match the defaults and the account already in committed files.

@@ -35,7 +35,8 @@ CI에서는 plan, apply를 하지 않는다. `terraform-validate.yml`은 fmt, va
 
 - 이 정책은 릴리즈 역할(publish, deploy)의 상한이지 CI 역할의 상한이 아니다. CI 역할(`ranikun-dev-terraform-ci`)은 `AdministratorAccess`(`environments/dev/github-terraform-apply`)라서 이 정책의 제한을 받지 않는다.
 - 실제 위험: 이 root를 CI가 머지 시점에 apply하면, AdministratorAccess인 CI가 릴리즈 역할의 상한을 자동으로 넓힐 수 있다. 그래서 이 root는 관리자 로컬 apply 전용이다.
-- 현재 CI 역할 정책에는 `/dev-boundary/` 수정을 막는 Deny가 없다. 따라서 이 보호는 IAM이 아니라 워크플로 범위(dev-plan, dev-infra-apply는 이 root를 대상으로 하지 않음)로만 지켜진다. 이 root를 CI 대상에 넣으면 그 보호가 사라진다.
+- CI 역할의 상한(RPL-404, `environments/dev/github-terraform-apply`)은 `/dev-boundary/` 정책 쓰기(Create, CreateVersion, Delete, DeleteVersion, SetDefault, Tag, Untag)를 Deny한다. 이 Deny는 머지된 코드가 CI 역할로 이 정책을 고치는 실수를 막는 장치일 뿐이다. 악의적이거나 침해된 머지는 막지 못한다(우회로는 그 README의 "IAM write cap" 참조).
+- 따라서 이 보호는 여전히 주로 워크플로 범위(dev-plan, dev-infra-apply는 이 root를 대상으로 하지 않음)에 의존한다. 이 root를 CI 대상에 넣으면 그 보호가 사라진다. 상한 PR이 적용되기 전에는 `/dev-boundary/`를 막는 IAM Deny가 없다.
 - `dev-terraform-apply.yml`은 `shared|platform` 외의 root를 거부한다(`Unsupported root`).
 
 ## 변경 시 규칙
