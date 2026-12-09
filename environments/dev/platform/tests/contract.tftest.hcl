@@ -116,10 +116,20 @@ run "default_containers_match_origin" {
         PLATFORM_GATEWAY_AUTH_URI        = "http://test-dev-core.dev.internal:8081"
       }),
       jsonencode(output.gateway_container_secrets) == jsonencode({}),
-      jsonencode(output.core_container_environment) == jsonencode({ PLATFORM_CORE_PORT = "8081" }),
+      jsonencode(output.core_container_environment) == jsonencode({ PLATFORM_CORE_PORT = "8081", SPRING_FLYWAY_ENABLED = "false" }),
       jsonencode(output.core_container_secrets) == jsonencode({}),
     ])
     error_message = "With dev_dual_auth disabled the Gateway and Core container inputs must match origin/main."
+  }
+}
+
+# Migrations are separated from app start: the Core task must disable Spring Flyway by an explicit non-secret value.
+run "core_flyway_disabled_explicitly" {
+  command = plan
+
+  assert {
+    condition     = output.core_container_environment["SPRING_FLYWAY_ENABLED"] == "false"
+    error_message = "Core container must set SPRING_FLYWAY_ENABLED=false explicitly (migrations run separately)."
   }
 }
 
