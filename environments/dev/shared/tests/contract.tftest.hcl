@@ -14,8 +14,8 @@ run "baseline" {
   command = plan
 
   assert {
-    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == var.aurora_max_capacity && var.aurora_max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 300
-    error_message = "DEV defaults must pause after five idle minutes, wire max_capacity to aurora_max_capacity, and keep the code default of 2 ACU."
+    condition     = aws_rds_cluster.database.serverlessv2_scaling_configuration[0].min_capacity == 0 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].max_capacity == var.aurora_max_capacity && var.aurora_max_capacity == 2 && aws_rds_cluster.database.serverlessv2_scaling_configuration[0].seconds_until_auto_pause == 900
+    error_message = "DEV defaults must pause after fifteen idle minutes, wire max_capacity to aurora_max_capacity, and keep the code default of 2 ACU."
   }
   assert {
     condition     = !aws_rds_cluster_instance.database.publicly_accessible && aws_rds_cluster.database.storage_encrypted && aws_rds_cluster.database.deletion_protection && length(aws_vpc_security_group_ingress_rule.database) == 0

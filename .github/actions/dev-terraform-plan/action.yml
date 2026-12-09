@@ -123,7 +123,7 @@ runs:
         chmod 600 "$work/terraform.tfvars.json"
         plan_options=()
         if [[ "$NAT_FREE" == true ]]; then
-          plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=300')
+          plan_options+=('-var=enable_nat_gateway=false' '-var=database_min_capacity=0' '-var=database_auto_pause_seconds=900')
         fi
         var_files=(-var-file="$work/terraform.tfvars.json")
         if [[ "$PINNED_VARS" == true ]]; then

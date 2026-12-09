@@ -7,7 +7,7 @@
 #                             task-definition replaces with skip_destroy true on both sides (nothing deleted in AWS)
 #                   report -> print the counts only, always exit 0 (used when allow_destroy is true)
 #   NAT_FREE        true   -> also require the NAT-free DEV shape: no NAT gateway, NAT EIP, or private egress route
-#                             planned, and Aurora at 0 ACU with 300 seconds auto-pause
+#                             planned, and Aurora at 0 ACU with 900 seconds auto-pause
 #
 # Prints, per changed resource, its address, its action and the NAMES of changed attributes. Never prints attribute
 # values, before/after data, or tfvars. Addresses are printed; plan text is not.
@@ -70,7 +70,7 @@ if [[ "$nat_free" == true ]]; then
     ([.planned_values.root_module.resources[]? |
       select(.address == "aws_rds_cluster.database") |
       .values.serverlessv2_scaling_configuration[0] |
-      select(.min_capacity == 0 and .seconds_until_auto_pause == 300)] | length == 1)
+      select(.min_capacity == 0 and .seconds_until_auto_pause == 900)] | length == 1)
     and
     ([.planned_values.root_module.resources[]? |
       select(.type == "aws_nat_gateway" or .type == "aws_eip" or .address == "aws_route.private_egress[0]")] | length == 0)
@@ -78,7 +78,7 @@ if [[ "$nat_free" == true ]]; then
     echo 'NAT-free DEV shape check failed: planned NAT resources or Aurora capacity do not match live.' >&2
     exit 1
   }
-  echo 'NAT-free DEV shape verified: no NAT gateway, NAT EIP, or private egress route; Aurora 0 ACU / 300 seconds.'
+  echo 'NAT-free DEV shape verified: no NAT gateway, NAT EIP, or private egress route; Aurora 0 ACU / 900 seconds.'
 fi
 
 if [[ "$policy" == block && "$destructive" -gt 0 ]]; then
