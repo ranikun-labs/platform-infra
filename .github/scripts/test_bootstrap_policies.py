@@ -70,6 +70,10 @@ SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
 SETTINGS_SUB = PREFIX + "dev-github-settings"
 
 
+def as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
 def load_fixture(name):
     return json.loads((RENDERED / f"{name}.json").read_text())
 
@@ -114,7 +118,18 @@ class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
             sorted(st["Resource"]),
             sorted([f"{SETTINGS_BUCKET_ARN}/{SETTINGS_KEY}", f"{SETTINGS_BUCKET_ARN}/{SETTINGS_KEY}.tflock"]),
         )
-        self.assertEqual(sorted(st["Action"]), ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"])
+        self.assertEqual(sorted(st["Action"]), ["s3:GetObject", "s3:PutObject"])
+
+    def test_delete_is_granted_on_the_lock_object_only(self):
+        # RPL-402 N2: the state object must never be deletable by this role; only the lock is removed on unlock.
+        st = self.statements["DeleteOwnLockOnly"]
+        # Terraform renders a one-element list as a plain string.
+        self.assertEqual(as_list(st["Action"]), ["s3:DeleteObject"])
+        self.assertEqual(as_list(st["Resource"]), [f"{SETTINGS_BUCKET_ARN}/{SETTINGS_KEY}.tflock"])
+        for other in self.doc["Statement"]:
+            if other["Sid"] == "DeleteOwnLockOnly":
+                continue
+            self.assertNotIn("s3:DeleteObject", as_list(other["Action"]), other["Sid"])
 
     def test_list_is_limited_to_the_prefix_by_condition(self):
         st = self.statements["ListOwnPrefixOnly"]

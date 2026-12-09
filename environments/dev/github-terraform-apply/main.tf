@@ -199,14 +199,20 @@ resource "aws_iam_role" "github_settings_state" {
 }
 
 data "aws_iam_policy_document" "github_settings_state" {
-  # Terraform's S3 backend with use_lockfile writes and deletes "<key>.tflock" next to the state object.
+  # Terraform's S3 backend with use_lockfile writes "<key>.tflock" next to the state object and deletes it on unlock.
+  # DeleteObject is granted on the lock object only: the state object is never deleted by this role.
   statement {
     sid     = "StateObjectAndLock"
-    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    actions = ["s3:GetObject", "s3:PutObject"]
     resources = [
       "arn:aws:s3:::${local.github_settings_bucket}/${local.github_settings_state_key}",
       "arn:aws:s3:::${local.github_settings_bucket}/${local.github_settings_state_key}.tflock",
     ]
+  }
+  statement {
+    sid       = "DeleteOwnLockOnly"
+    actions   = ["s3:DeleteObject"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}/${local.github_settings_state_key}.tflock"]
   }
   # ListBucket is limited to this prefix only.
   statement {

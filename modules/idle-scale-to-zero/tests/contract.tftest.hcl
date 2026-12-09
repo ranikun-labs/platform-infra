@@ -47,6 +47,10 @@ run "enabled_alarm_is_five_one_minute_periods_at_zero" {
     error_message = "Alarm must require 5 of 5 one-minute periods (5 minutes idle)."
   }
   assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.idle[0].alarm_description, "for 5 minutes")
+    error_message = "Default alarm description must state 5 minutes so the default is unchanged."
+  }
+  assert {
     condition     = aws_cloudwatch_metric_alarm.idle[0].threshold == 0 && aws_cloudwatch_metric_alarm.idle[0].comparison_operator == "GreaterThanThreshold"
     error_message = "Alarm must fire only when the idle expression is above 0 (idle = 1)."
   }
@@ -54,6 +58,57 @@ run "enabled_alarm_is_five_one_minute_periods_at_zero" {
     condition     = alltrue([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.metric[0].period == 60 && q.metric[0].stat == "Sum" if q.id != "idle"])
     error_message = "Every metric query must use 60-second periods and the Sum statistic."
   }
+}
+
+run "idle_evaluation_minutes_ten_sets_periods_and_description" {
+  command = plan
+
+  variables {
+    enabled                 = true
+    idle_evaluation_minutes = 10
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.idle[0].evaluation_periods == 10 && aws_cloudwatch_metric_alarm.idle[0].datapoints_to_alarm == 10
+    error_message = "idle_evaluation_minutes = 10 must require 10 of 10 one-minute periods."
+  }
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.idle[0].alarm_description, "for 10 minutes") && !strcontains(aws_cloudwatch_metric_alarm.idle[0].alarm_description, "for 5 minutes")
+    error_message = "Alarm description must follow idle_evaluation_minutes and must not keep the 5-minute text."
+  }
+}
+
+run "rejects_idle_evaluation_minutes_zero" {
+  command = plan
+
+  variables {
+    enabled                 = true
+    idle_evaluation_minutes = 0
+  }
+
+  expect_failures = [var.idle_evaluation_minutes]
+}
+
+run "rejects_idle_evaluation_minutes_above_sixty" {
+  command = plan
+
+  variables {
+    enabled                 = true
+    idle_evaluation_minutes = 61
+  }
+
+  expect_failures = [var.idle_evaluation_minutes]
+}
+
+run "rejects_idle_evaluation_minutes_fractional" {
+  command = plan
+
+  variables {
+    enabled                 = true
+    idle_evaluation_minutes = 2.5
+  }
+
+  expect_failures = [var.idle_evaluation_minutes]
 }
 
 run "missing_data_never_counts_as_idle" {

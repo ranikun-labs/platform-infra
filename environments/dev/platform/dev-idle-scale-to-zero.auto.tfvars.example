@@ -1,4 +1,4 @@
-# DEV idle scale-to-zero overlay: Gateway, Core, Carelog and Finance go to 0 tasks after 5 minutes without Gateway
+# DEV idle scale-to-zero overlay: Gateway, Core, Carelog and Finance go to 0 tasks after 10 minutes without Gateway
 # access requests. Apply only after the Carelog and Finance services exist (their roots applied first).
 #   terraform plan -var-file=dev-live-preserve.auto.tfvars -var-file=dev-idle-scale-to-zero.auto.tfvars.example
 # Wake-up is not part of this overlay: after idle scale-down, services must be started manually.

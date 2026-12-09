@@ -9,17 +9,19 @@ GitHub는 workflow가 처음 쓸 때 environment를 보호 없이 자동으로 �
 확인 명령(읽기 전용, 필요 권한: 저장소 관리자):
 
 ```
-gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings --jq '{rules:[.protection_rules[].type], dbp:.deployment_branch_policy, bypass:.can_admins_bypass}'
-gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/deployment-branch-policies --jq '[.branch_policies[].name]'
+gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings --jq '{rules:[.protection_rules[] | {type, prevent_self_review}], dbp:.deployment_branch_policy, bypass:.can_admins_bypass}'
+gh api repos/ranikun-labs/platform-infra/environments/dev-github-settings/deployment-branch-policies --jq '[.branch_policies[] | {name, type}]'
 ```
 
 기대값:
-- `rules`에 `required_reviewers`가 있고, 검토자(Owner)가 1명 이상이다.
-- `dbp.custom_branch_policies`가 `true`이고, 배포 브랜치 정책은 `["main"]` 하나다.
+- `rules`에 `type`이 `required_reviewers`이고 `prevent_self_review`가 `true`인 규칙이 있고, 검토자(Owner)가 1명 이상이다.
+- `dbp.custom_branch_policies`가 `true`이고, 배포 브랜치 정책은 `[{"name":"main","type":"branch"}]` 하나다(tag 타입의 `main`은 인정하지 않는다).
 - `bypass`가 `false`다(관리자도 우회할 수 없다).
 
 위 조건이 맞지 않으면 environment 설정을 먼저 고친다. 이 확인이 실패하면 workflow의 검사 step(`check_dev_github_settings_environment.sh`)도 실패해서 plan과 apply가 시작되지 않는다(fail-closed).
 다만 검사는 API가 돌려준 설정만 본다. 검토자가 실제로 누구인지는 Owner가 확인해야 한다.
+
+이 검사는 main workflow만 보호한다. 실제 경계는 environment 설정(검토자 Owner, main 전용, 관리자 우회 금지)이며 검사가 그것을 대신하지 않는다.
 
 ## 1. 결론과 목적
 
@@ -53,7 +55,7 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 
 ## 4. 비밀값과 권한 (F2: AWS 인증은 정의됐지만 Owner 결정 전까지 배포되지 않음)
 
-- 전용 environment `dev-github-settings`에만 App 비밀값을 둔다. 다른 workflow는 이 값을 읽을 수 없다.
+- 전용 environment `dev-github-settings`에만 App 비밀값을 둔다. 다른 workflow가 이 값을 읽지 못하는 것은 environment 보호가 전제다(검토자 Owner, main 전용 배포 브랜치, 관리자 우회 금지). 보호가 없으면 environment 이름을 지정한 어떤 브랜치의 workflow든 비밀값을 받을 수 있다.
   - 저장소 secret으로 두면 같은 저장소 PR이 새 workflow를 추가하는 것만으로 App 개인키를 읽을 수 있다. 그래서 쓰지 않는다.
 - environment 설정:
   - Environment secrets: `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`(App 개인키 PEM 전체)
