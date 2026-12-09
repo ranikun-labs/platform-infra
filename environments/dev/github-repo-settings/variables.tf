@@ -127,11 +127,15 @@ variable "deployment_policy_ids" {
 }
 
 # 기존 dev 보호 ruleset(dev-protection)의 숫자 ID. 키: 저장소 이름. dev_ruleset_enabled인 저장소만 넣는다.
-# 기본값은 빈 맵이다(ruleset은 아직 생성되지 않았다). 빈 맵이면 ruleset 리소스·import를 만들지 않는다.
+# ID는 2026-12-09 live 조회값이다(name·target·enforcement·ref include·rule 종류·bypass 0개가 코드와 일치함을 확인).
+# 빈 맵이면 ruleset 리소스·import를 만들지 않는다.
 variable "dev_ruleset_ids" {
   description = "기존 dev-protection ruleset의 숫자 ID. 키: 저장소 이름. 비워 두면 리소스·import를 만들지 않는다."
   type        = map(number)
-  default     = {}
+  default = {
+    "platform-services"  = 29070145
+    "finance-harness-be" = 29070602
+  }
 
   validation {
     condition     = alltrue([for k in keys(var.dev_ruleset_ids) : try(var.repositories[k].dev_ruleset_enabled, false)])
