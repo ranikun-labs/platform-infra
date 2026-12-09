@@ -219,3 +219,10 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - 설정 롤백: 이전 커밋을 되돌리는 PR을 병합하고 apply를 실행한다.
 - `dev-protection` ruleset을 제거하면 dev 보호가 풀린다. 롤백 전에 Owner 확인을 받는다.
 - 기본 브랜치, dev 브랜치, environment 리소스는 `prevent_destroy`로 막혀 있다. 삭제가 필요하면 가드를 Owner 승인 PR로 먼저 제거한다.
+
+## 15. 남은 main 전용 저장소의 dev 흐름 전환 (RPL-499)
+
+- 대상: finance-harness-be(dev 브랜치를 Terraform이 새로 만든다), 문서·아키텍처 6개(harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation).
+- 신규 6개는 기본 브랜치를 main으로 유지하고 dev 브랜치(`create_dev_branch`)와 dev-protection ruleset(`dev_ruleset_create`, 기존 ID 없음)을 만든다. ruleset을 새로 만들 때는 import ID가 없다.
+- 제외: platform-infra. 이 저장소는 main push가 DEV 인프라 apply와 이 설정 apply의 기준이고, 배포 environment가 main 전용이며, App 설치 대상에서 제외하는 것이 쓰기 경계다(4번, 5번 2번 항목). 제외 제안은 PR 본문에 있다.
+- 앱 설치 범위: 토큰 발급 대상 저장소 목록이 12개로 늘었다. Owner가 App 설치 범위에 신규 6개를 추가하기 전에는 plan·apply의 토큰 발급이 실패한다(fail-closed).

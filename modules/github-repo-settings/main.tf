@@ -15,11 +15,11 @@ locals {
     for repo, cfg in var.repositories : repo => cfg if cfg.dev_branch_exists || cfg.create_dev_branch
   }
 
-  # dev ruleset 대상: 켜져 있고(dev_ruleset_enabled) 기존 ruleset ID가 주어진 저장소만.
-  # ID가 없으면 리소스를 만들지 않는다(빈 ID로 새 ruleset을 생성하는 사고를 막는다).
+  # dev ruleset 대상: 켜져 있고(dev_ruleset_enabled) 기존 ruleset ID가 주어졌거나 새로 만들기로(dev_ruleset_create) 명시한 저장소만.
+  # 둘 다 아니면 리소스를 만들지 않는다(실수로 새 ruleset을 생성하는 사고를 막는다).
   dev_ruleset_repos = {
     for repo, cfg in var.repositories : repo => cfg
-    if cfg.dev_ruleset_enabled && contains(keys(var.dev_ruleset_ids), repo)
+    if cfg.dev_ruleset_enabled && (cfg.dev_ruleset_create || contains(keys(var.dev_ruleset_ids), repo))
   }
 
   # 배포 브랜치 정책: 키는 "저장소/environment/브랜치". 브랜치 이름에는 ':'가 들어갈 수 없다(git 규칙).
@@ -47,6 +47,9 @@ resource "github_branch_default" "this" {
   for_each   = var.repositories
   repository = each.key
   branch     = each.value.default_branch
+
+  # 기본 브랜치가 dev인 저장소는 dev 브랜치를 Terraform이 만들 때 먼저 만들어져야 한다.
+  depends_on = [github_branch.dev]
 
   # import된 기존 리소스. 설정 목록에서 빠져도 삭제되지 않게 막는다(기본 브랜치 변경은 PR로만).
   lifecycle {

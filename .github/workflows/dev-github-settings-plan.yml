@@ -99,6 +99,12 @@ jobs:
             carelog-be
             carelog-fe
             finance-harness-fe
+            harness-foundation-docs
+            finance-harness-docs
+            finance-harness-architecture
+            carelog-architecture
+            shared-ai-architecture
+            react-product-foundation
           # plan은 읽기만 한다. environment·배포 브랜치 정책 endpoint는 Administration 권한이 필요하다.
           # Environments 권한은 environment secret·variable용이라 쓰지 않는다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다.
           # Actions 변수는 이 PR에서 관리하지 않는다(runbook 7번).

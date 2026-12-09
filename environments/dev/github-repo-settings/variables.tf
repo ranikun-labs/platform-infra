@@ -9,13 +9,14 @@ variable "github_token" {
 }
 
 variable "repositories" {
-  description = "관리 대상 저장소 5개의 현재 상태."
+  description = "관리 대상 저장소의 현재·목표 상태."
   type = map(object({
     default_branch         = string
     dev_branch_exists      = bool
     create_dev_branch      = optional(bool, false)
     dev_source_branch      = optional(string, "main")
     dev_ruleset_enabled    = optional(bool, false)
+    dev_ruleset_create     = optional(bool, false)
     required_status_checks = optional(list(string), [])
     environments           = optional(list(string), [])
     # environment 이름 -> 배포 허용 브랜치 목록(배포 브랜치 정책). 키는 environments에 있어야 한다.
@@ -32,9 +33,10 @@ variable "repositories" {
     # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번). 이 값과 plan이 다르면 승인하지 않는다.
     # ruleset 이름은 dev-protection이다. 실제 ruleset ID는 dev_ruleset_ids로 import한다(추정하지 않는다).
     "finance-harness-be" = {
-      default_branch      = "dev"
-      dev_branch_exists   = true
-      create_dev_branch   = false
+      default_branch = "dev"
+      # RPL-499: 2026-12-09 live 조회로 dev 브랜치가 아직 없음을 확인했다(기본 브랜치 main). Terraform이 main에서 dev를 만든다.
+      dev_branch_exists   = false
+      create_dev_branch   = true
       dev_ruleset_enabled = true
       # TODO: 체크 이름 "test"는 dev-release-pr-ci.yml의 job id 기준이다. 첫 PR에서 체크 이름을 다시 확인한다.
       required_status_checks = ["test"]
@@ -92,6 +94,51 @@ variable "repositories" {
       dev_ruleset_enabled    = false
       required_status_checks = []
       environments           = []
+    }
+    # RPL-499: 문서·아키텍처 저장소를 작업 브랜치 -> dev 흐름으로 전환한다. 기본 브랜치는 main 그대로 둔다(변경 없음).
+    # dev 브랜치는 main에서 새로 만들고, dev-protection ruleset도 새로 만든다(기존 ruleset ID 없음). 공개 저장소라 ruleset이 가능하다.
+    # 필수 상태 체크는 비워 둔다(기존 main용 knowledge-check 등은 dev에 맞는지 확인되지 않았다. 후속 TODO).
+    "harness-foundation-docs" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "finance-harness-docs" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "finance-harness-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "carelog-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "shared-ai-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "react-product-foundation" = {
+      default_branch      = "main"
+      dev_branch_exists   = false
+      create_dev_branch   = true
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
     }
   }
 }
