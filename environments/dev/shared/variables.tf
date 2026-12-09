@@ -97,7 +97,7 @@ variable "aurora_max_capacity" {
 variable "database_auto_pause_seconds" {
   description = "Idle interval for min 0; ignored otherwise."
   type        = number
-  default     = 300
+  default     = 900
   validation {
     condition     = var.database_auto_pause_seconds >= 300 && var.database_auto_pause_seconds <= 86400
     error_message = "Auto-pause must be between 300 and 86400 seconds."
