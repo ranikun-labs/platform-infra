@@ -75,11 +75,11 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
   - AI 쪽 자격 증명은 배포를 승인할 수 없어야 한다. 대상은 두 가지다.
     - workflow가 쓰는 GitHub App 설치 토큰
     - AI 세션의 사용자 토큰
-  - 주의: Owner의 개인 토큰을 AI 세션의 `gh`에 넣어 두면 AI가 승인 API를 호출할 수 있다. AI 세션에는 Owner 개인 토큰을 넣지 않는다.
+  - AI 세션은 이미 Owner 사용자로서 Claude App을 통해 동작한다. 그러므로 AI 세션에 classic 또는 fine-grained PAT를 추가로 주지 않는다. PAT를 주면 승인 권한을 가진 토큰이 AI 세션에 하나 더 생긴다.
 - AI 자격 증명은 승인할 수 없다: **미확인(UNKNOWN)**. 아래 (b)를 Owner가 확인하기 전까지 검증된 사실로 쓰지 않는다.
   - 승인 기록의 승인자 표시로는 구분할 수 없다. AI가 Owner 계정으로 승인하면 승인자도 Owner로 보인다.
 - (b) Owner 확인 항목(미실행이면 UNKNOWN 유지):
-  - 위치: GitHub → Settings → Applications → Installed GitHub Apps → Claude → Repository permissions.
+  - 위치: github.com/organizations/ranikun-labs/settings/installations → Claude → Configure에서 Repository access와 Permissions를 본다. platform-infra에 실제로 적용되는 것은 조직 설치다. 개인 Settings → Applications 화면만 보는 것으로는 부족하다.
   - platform-infra에 `Deployments: write`(대기 중인 배포 승인 권한)와 `Administration: write`가 없어야 한다.
   - 둘 중 하나라도 있으면: platform-infra를 Claude App 설치에서 제거하거나, Owner가 위험을 명시적으로 수락하고 그 결정을 기록한다.
 - 잔여 위험: 승인자가 Owner 한 명이므로, Owner 계정이 침해되면 승인 경계도 함께 무너진다. self-review를 끄는 것은 이 위험을 줄이지 않는다(검토자가 1명이면 어차피 같은 사람이다).
@@ -98,6 +98,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 ## 5. Owner가 할 일 (순서대로)
 
 1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, self-review 끔, 관리자 우회 끔, 배포 브랜치 `main` only).
+1-1. (필수) Claude App 권한 확인: 위 4번의 (b) 항목. platform-infra에 `Deployments: write`와 `Administration: write`가 없는지 조직 설치 화면에서 확인한다. 확인 전에는 apply를 승인하지 않는다.
 2. GitHub App 생성(ranikun-labs 소유)
    - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
@@ -137,12 +138,13 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ## 8. 첫 apply 전 확인 절차
 
+0. (b) Claude App 권한 확인(5번 1-1)이 끝났는지 본다. 끝나지 않았으면 apply를 승인하지 않는다.
 1. 0~5번 완료 후 `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
 2. 변경 목록을 본다. 기대 결과는 "변경 0"이다(import된 기존 리소스만 있음).
    - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import가 빠진 것이다. 승인하지 않는다.
    - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(기본값 off). 승인하지 않는다.
    - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
-3. 변경이 0이면 apply를 승인한다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
+3. 변경이 0이고 (b) 확인이 끝났으면 apply를 승인한다. (b) 확인 전에는 apply를 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
 
 ## 9. 승인 대기가 길어질 때
 
