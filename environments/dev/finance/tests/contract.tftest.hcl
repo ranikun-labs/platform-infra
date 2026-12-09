@@ -92,6 +92,10 @@ run "dev_trusted_context_plans_with_secret_arn" {
     condition     = output.container_environment["SPRING_FLYWAY_ENABLED"] == "false" && output.container_environment["SPRING_PROFILES_ACTIVE"] == "dev"
     error_message = "DEV trusted context must force SPRING_FLYWAY_ENABLED=false alongside the dev profile."
   }
+  assert {
+    condition     = output.container_environment["SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT"] == "60000"
+    error_message = "DEV trusted context must wait up to 60s for the first Aurora pool connection (RPL-437)."
+  }
 }
 
 run "dev_trusted_context_requires_secret_arn" {
@@ -484,4 +488,22 @@ run "reject_discovery_wrong_region" {
     finance_discovery_service_arn = "arn:aws:servicediscovery:us-east-1:111122223333:service/srv-0123456789abcdef"
   }
   expect_failures = [var.finance_discovery_service_arn]
+}
+
+# An operator value in runtime.environment wins over the RPL-437 default.
+run "operator_hikari_timeout_wins" {
+  command = plan
+  variables {
+    dev_trusted_context = {
+      enabled    = true
+      secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+    }
+    runtime = merge(var.runtime, {
+      environment = merge(var.runtime.environment, { SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT = "30000" })
+    })
+  }
+  assert {
+    condition     = output.container_environment["SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT"] == "30000"
+    error_message = "An operator-set Hikari timeout in runtime.environment must not be overridden."
+  }
 }

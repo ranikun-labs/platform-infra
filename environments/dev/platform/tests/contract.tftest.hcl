@@ -219,6 +219,10 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     condition     = output.core_container_environment["SPRING_PROFILES_ACTIVE"] == "finance-reference,dev" && output.core_container_environment["PLATFORM_IDENTITY_REDIS_TLS_ENABLED"] == "false"
     error_message = "Core dual-auth profile and Redis TLS flag must come from the opt-in."
   }
+  assert {
+    condition     = output.core_container_environment["PLATFORM_IDENTITY_DATASOURCE_INITIALIZATION_FAIL_TIMEOUT"] == "60000" && output.core_container_environment["SPRING_FLYWAY_CONNECT_RETRIES"] == "5"
+    error_message = "DEV dual-auth Core must wait for Aurora resume: Hikari 60s and Flyway connect retries 5 (RPL-437)."
+  }
 }
 
 run "dev_dual_auth_requires_secret_arns" {
