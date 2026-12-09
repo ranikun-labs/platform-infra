@@ -3,7 +3,8 @@
 #
 # Usage: plan_destroy_gate.sh PLAN_JSON
 # Env:
-#   DESTROY_POLICY  block  -> exit 1 when any resource is deleted or replaced (replace = delete + create)
+#   DESTROY_POLICY  block  -> exit 1 when any resource is deleted or replaced (replace = delete + create), except
+#                             task-definition replaces with skip_destroy true on both sides (nothing deleted in AWS)
 #                   report -> print the counts only, always exit 0 (used when allow_destroy is true)
 #   NAT_FREE        true   -> also require the NAT-free DEV shape: no NAT gateway, NAT EIP, or private egress route
 #                             planned, and Aurora at 0 ACU with 300 seconds auto-pause
@@ -19,9 +20,20 @@ nat_free=${NAT_FREE:-false}
 case "$policy" in block|report) ;; *) echo "DESTROY_POLICY must be block or report" >&2; exit 2 ;; esac
 case "$nat_free" in true|false) ;; *) echo "NAT_FREE must be true or false" >&2; exit 2 ;; esac
 
+# Narrow exemption (one jq definition, shared by every query below): a task-definition replace, i.e. exactly the
+# actions {create, delete}, with skip_destroy strictly true on BOTH before and after, deletes nothing in AWS
+# (skip_destroy keeps the old revision). Any other shape (type, action set, false/missing/null/non-boolean) stays destructive.
+td_exempt_def='
+  def td_skip_destroy_replace:
+    .type == "aws_ecs_task_definition"
+    and ((.change.actions // []) | sort) == ["create", "delete"]
+    and (((.change.before // {}).skip_destroy) == true)
+    and (((.change.after // {}).skip_destroy) == true);
+'
+
 # One line per changed resource: address, action, and the NAMES of attributes whose value differs.
 # Values (before/after) are never printed.
-jq -r '
+jq -r "$td_exempt_def"'
   [.resource_changes[]? | . as $r
     | ($r.change.actions | join(" -> ")) as $action
     | select($action != "no-op" and $action != "read")
@@ -29,7 +41,7 @@ jq -r '
     | ($r.change.after // {}) as $a
     | [(($b | keys) + ($a | keys)) | unique[] as $k
         | select(($b | getpath([$k])) != ($a | getpath([$k]))) | $k] as $changed
-    | "\($r.address) | \($action) | changed attributes: \(if ($changed | length) == 0 then "(none reported)" else ($changed | join(", ")) end)"
+    | "\($r.address) | \($action) | changed attributes: \(if ($changed | length) == 0 then "(none reported)" else ($changed | join(", ")) end)\(if ($r | td_skip_destroy_replace) then " | exempt: skip_destroy replace" else "" end)"
   ] | if length == 0 then "No resource changes." else .[] end
 ' "$plan_json"
 
@@ -40,12 +52,18 @@ counts=$(jq -r '
   | if length == 0 then "Resource actions: none" else "Resource actions: " + join(", ") end
 ' "$plan_json")
 
-destructive=$(jq -r '
-  [.resource_changes[]? | select((.change.actions // []) | index("delete") != null)] | length
+destructive=$(jq -r "$td_exempt_def"'
+  [.resource_changes[]? | select((.change.actions // []) | index("delete") != null)
+    | select((td_skip_destroy_replace) | not)] | length
+' "$plan_json")
+
+exempt=$(jq -r "$td_exempt_def"'
+  [.resource_changes[]? | select(td_skip_destroy_replace)] | length
 ' "$plan_json")
 
 echo "$counts"
 echo "Destructive changes (delete or replace): $destructive"
+echo "Exempt task-definition replacements (skip_destroy, nothing deleted in AWS): $exempt"
 
 if [[ "$nat_free" == true ]]; then
   jq -e '

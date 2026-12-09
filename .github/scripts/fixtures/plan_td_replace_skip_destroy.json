@@ -1,0 +1,40 @@
+{
+  "resource_changes": [
+    {
+      "address": "module.svc.aws_ecs_task_definition.baseline",
+      "type": "aws_ecs_task_definition",
+      "change": {
+        "actions": [
+          "create",
+          "delete"
+        ],
+        "before": {
+          "family": "SECRETVAL-old-family",
+          "skip_destroy": true
+        },
+        "after": {
+          "family": "SECRETVAL-new-family",
+          "skip_destroy": true
+        }
+      }
+    }
+  ],
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_rds_cluster.database",
+          "type": "aws_rds_cluster",
+          "values": {
+            "serverlessv2_scaling_configuration": [
+              {
+                "min_capacity": 0,
+                "seconds_until_auto_pause": 300
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
