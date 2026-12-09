@@ -105,18 +105,16 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
 
     # ---- reviewer rule ----------------------------------------------------------------------------------------------
 
-    def test_prevent_self_review_false_fails(self):
+    # Solo-owner contract (RPL-402): the Owner is the only reviewer, so self-review must be allowed. prevent_self_review
+    # is not checked, whatever its value.
+
+    def test_prevent_self_review_false_with_reviewer_passes(self):
         rules = [dict(GOOD_RULES[0], prevent_self_review=False)]
-        self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
+        self.assert_passes(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
 
-    def test_prevent_self_review_missing_fails(self):
+    def test_prevent_self_review_missing_with_reviewer_passes(self):
         rule = {k: v for k, v in GOOD_RULES[0].items() if k != "prevent_self_review"}
-        self.assert_fails(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
-
-    def test_prevent_self_review_string_true_fails(self):
-        # Only the JSON boolean true counts. A string "true" must not pass.
-        rules = [dict(GOOD_RULES[0], prevent_self_review="true")]
-        self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
+        self.assert_passes(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
 
     def test_reviewers_empty_fails(self):
         rules = [dict(GOOD_RULES[0], reviewers=[])]
@@ -135,6 +133,20 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
     def test_wait_timer_rule_alone_does_not_count_as_reviewer(self):
         rules = [{"type": "wait_timer", "wait_timer": 5}]
         self.assert_fails(self.with_settings(protection_rules=rules), MAIN_BRANCH_ONLY)
+
+    def test_other_rule_type_carrying_reviewers_does_not_satisfy_reviewer_check(self):
+        # N2: only type "required_reviewers" counts. A different rule type that happens to carry a reviewers list must
+        # not pass the check, with or without a real required_reviewers rule that has no reviewers.
+        reviewers = [{"type": "User", "reviewer": {"login": "owner"}}]
+        other_types = [
+            {"type": "wait_timer", "wait_timer": 0, "reviewers": reviewers},
+            {"type": "branch_policy", "reviewers": reviewers},
+        ]
+        for rule in other_types:
+            with self.subTest(rule_type=rule["type"]):
+                self.assert_fails(self.with_settings(protection_rules=[rule]), MAIN_BRANCH_ONLY)
+                empty_reviewer_rule = {"type": "required_reviewers", "prevent_self_review": False, "reviewers": []}
+                self.assert_fails(self.with_settings(protection_rules=[empty_reviewer_rule, rule]), MAIN_BRANCH_ONLY)
 
     def test_reviewer_rule_with_self_review_is_accepted_even_with_other_rules(self):
         rules = [{"type": "wait_timer", "wait_timer": 0}] + GOOD_RULES
@@ -155,7 +167,8 @@ class CheckEnvironmentProtectionTest(unittest.TestCase):
     def test_deployment_branch_policy_missing_fails(self):
         self.assert_fails(self.with_settings(deployment_branch_policy=_DROP), MAIN_BRANCH_ONLY)
 
-    def test_settings_api_error_fails(self):
+    def test_missing_environment_fails(self):
+        # The settings call fails (404 when the environment does not exist). Fail closed, do not treat it as protected.
         self.assert_fails(GOOD_SETTINGS, MAIN_BRANCH_ONLY, settings_fail=True)
 
     # ---- branch policy ----------------------------------------------------------------------------------------------
