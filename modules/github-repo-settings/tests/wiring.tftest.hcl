@@ -1,6 +1,6 @@
 # 배선 검증(mock provider, GitHub를 호출하지 않는다). 루트의 관찰된 1단계 상태와 같은 입력을 넣고 리소스 수만 본다.
 # import 블록은 루트에만 쓸 수 있어 여기서 검사하지 않는다(루트 validate가 확인한다).
-# 1단계 기본값은 carelog-be ruleset이 꺼져 있다. 이 테스트는 켠 입력으로 ruleset 배선만 따로 검사한다.
+# ruleset·배포 브랜치 정책은 ID가 주어진 것만 리소스가 된다. 빈 ID 맵이면 0개여야 한다(새 리소스 생성 방지).
 mock_provider "github" {}
 
 variables {
@@ -34,7 +34,8 @@ variables {
   }
 }
 
-run "observed_state_counts" {
+# 빈 ID 맵: 기본 브랜치·dev 브랜치·environment는 입력대로 만들고, ruleset과 정책은 0개여야 한다.
+run "empty_ids_create_no_ruleset_or_policy" {
   command = plan
 
   assert {
@@ -53,7 +54,90 @@ run "observed_state_counts" {
   }
 
   assert {
+    condition     = length(github_repository_ruleset.dev) == 0
+    error_message = "ID가 없으면 ruleset 리소스는 0개여야 한다(빈 ID로 새 ruleset을 만들면 안 된다)."
+  }
+}
+
+# ruleset ID가 주어진 저장소(ruleset 켜짐)만 정확히 1개 리소스가 된다.
+run "ruleset_given_id_creates_exact_instance" {
+  command = plan
+
+  variables {
+    dev_ruleset_ids = {
+      "carelog-be" = 123456
+    }
+  }
+
+  assert {
     condition     = length(github_repository_ruleset.dev) == 1
-    error_message = "ruleset 리소스는 입력에서 켠 저장소 1개(carelog-be)에만 만들어져야 한다."
+    error_message = "ID를 준 ruleset은 정확히 1개여야 한다."
+  }
+
+  assert {
+    condition     = contains(keys(github_repository_ruleset.dev), "carelog-be")
+    error_message = "ruleset 리소스 키는 carelog-be여야 한다."
+  }
+}
+
+# 배포 브랜치 정책 배선. 입력 조합 3개(브랜치 합 3) 중 ID가 없는 것은 만들지 않는다.
+run "policies_empty_ids_create_none" {
+  command = plan
+
+  variables {
+    repositories = {
+      "platform-services" = {
+        default_branch    = "dev"
+        dev_branch_exists = true
+        environments      = ["dev-gateway-publish", "dev-gateway-deploy"]
+        environment_branches = {
+          "dev-gateway-publish" = ["main", "dev"]
+          "dev-gateway-deploy"  = ["main"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_environment_deployment_policy.this) == 0
+    error_message = "정책 ID가 없으면 배포 브랜치 정책은 0개여야 한다."
+  }
+}
+
+# 정책 ID가 주어진 키만 정확히 만든다. 입력 3개 중 ID 2개만 주면 2개만 생긴다.
+run "policies_given_ids_create_exact_instances" {
+  command = plan
+
+  variables {
+    repositories = {
+      "platform-services" = {
+        default_branch    = "dev"
+        dev_branch_exists = true
+        environments      = ["dev-gateway-publish", "dev-gateway-deploy"]
+        environment_branches = {
+          "dev-gateway-publish" = ["main", "dev"]
+          "dev-gateway-deploy"  = ["main"]
+        }
+      }
+    }
+    deployment_policy_ids = {
+      "platform-services/dev-gateway-publish/main" = 1
+      "platform-services/dev-gateway-deploy/main"  = 2
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_environment_deployment_policy.this) == 2
+    error_message = "ID를 준 정책은 정확히 2개여야 한다."
+  }
+
+  assert {
+    condition     = contains(keys(github_repository_environment_deployment_policy.this), "platform-services/dev-gateway-publish/main") && contains(keys(github_repository_environment_deployment_policy.this), "platform-services/dev-gateway-deploy/main")
+    error_message = "정책 리소스 키는 ID를 준 두 키와 정확히 같아야 한다."
+  }
+
+  assert {
+    condition     = !contains(keys(github_repository_environment_deployment_policy.this), "platform-services/dev-gateway-publish/dev")
+    error_message = "ID를 주지 않은 정책(publish/dev)은 만들면 안 된다."
   }
 }

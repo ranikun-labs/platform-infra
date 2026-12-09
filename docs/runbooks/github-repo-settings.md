@@ -100,11 +100,13 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, self-review 끔, 관리자 우회 끔, 배포 브랜치 `main` only).
 1-1. (필수) Claude App 권한 확인: 위 4번의 (b) 항목. platform-infra에 `Deployments: write`와 `Administration: write`가 없는지 조직 설치 화면에서 확인한다. 확인 전에는 apply를 승인하지 않는다.
 2. GitHub App 생성(ranikun-labs 소유)
-   - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
+   - 권한(Repository permissions): Administration RW, Contents R, Metadata R, Actions R. 이 넷만 둔다(Environments, Variables, Deployments는 주지 않는다).
+     - environment와 배포 브랜치 정책 endpoint는 Administration 권한이 필요하다. Environments 권한은 environment secret·variable용이라 필요 없다.
+     - Actions 읽기는 provider가 environment와 배포 브랜치 정책을 읽을 때 쓴다(7번).
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
    - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
    - 확인(RPL-402): App이 `platform-infra`에 설치되어 있지 않은지 확인한다. 설치 목록에 `platform-infra`가 없어야 한다.
-     - 이유: App 권한(Environments RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
+     - 이유: App 권한(Administration RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
      - 참고: 보호 검사 스크립트는 `github.token`으로 읽으므로 이 App 설치 여부와 무관하다. 이 항목은 쓰기 경계를 위한 것이다.
      - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(5개 저장소만 선택).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
@@ -126,25 +128,43 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
    - 기대 결과: secrets는 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`. variables는 `GH_SETTINGS_AWS_ROLE_ARN`.
 3. 저장소 secret이 남은 상태로 승인하지 않는다. 남아 있으면 같은 저장소 PR이 읽을 수 있다.
 
-## 7. TODO: 토큰 발급 action SHA 고정 (Owner가 apply 승인 전에 교체)
+## 7. 토큰 발급 action 고정과 권한 공백
 
-- 두 workflow의 `uses: actions/create-github-app-token@TODO-VERIFY-SHA`는 실제 SHA가 아니다.
-- 이 세션은 action 저장소에 접근할 수 없어(403) 태그와 SHA를 확인하지 못했다. 추정 SHA는 넣지 않았다.
-- 확인 명령(태그 객체면 `git/tags/<sha>`까지 따라간다):
-  - `gh api repos/actions/create-github-app-token/releases/latest --jq .tag_name`
-  - `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
-- 같은 action README에서 `permission-*` 입력 이름도 확인한다(코드에 TODO(verify)로 표시했다).
+- 두 workflow의 `actions/create-github-app-token`은 `v3.4.0`(SHA `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`)에 고정했다.
+  - 태그를 `git ls-remote`로 확인했고, `action.yml`에서 `permission-administration`, `permission-contents` 입력을 확인했다. `permission-environments`는 쓰지 않는다(environment 설정 endpoint에 필요 없음).
+  - 권한: plan은 actions read·administration read·contents read, apply는 actions read·administration write·contents read.
+- 알려진 공백(known gap): Actions 변수(`DB_APPLIED_SHA_CORE`, `DB_APPLIED_SHA_FINANCE`)는 이 코드가 관리하지 않는다.
+  - 값은 Owner 작업 세션에서 한 번 설정했고, 마이그레이션 증거(적용한 커밋)가 있을 때만 바꾼다.
+  - v3.4.0 토큰 action에는 Variables 권한 입력이 없어서 이 토큰으로 변수를 읽거나 쓸 수 없다.
+  - 후속: 변수 권한 입력이 있는 action 버전이 확인되면 별도 PR로 관리 대상에 넣는다(import 블록 포함).
+- 교체 뒤 확인 명령: `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
 - 교체 전에는 이 step이 실패해서 아무 것도 실행되지 않는다(fail-closed). 교체 PR을 병합한 뒤에만 apply를 승인한다.
+- 검사 step(`check_dev_github_settings_environment.sh`)은 토큰 발급 전에 `GITHUB_TOKEN`으로 실행한다. App은 platform-infra에 설치되지 않기 때문이다.
+  - job에 `actions: read`를 준다. REST 문서상 environment 조회와 배포 브랜치 정책 목록 조회는 Actions: read로 충분하다고 기대한다.
+  - 확인되지 않았다(UNKNOWN). 첫 실제 실행에서 확인하고, 읽기가 막히면 fail-closed로 멈춘다.
 
 ## 8. 첫 apply 전 확인 절차
 
-0. (b) Claude App 권한 확인(5번 1-1)이 끝났는지 본다. 끝나지 않았으면 apply를 승인하지 않는다.
-1. 0~5번 완료 후 `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
-2. 변경 목록을 본다. 기대 결과는 "변경 0"이다(import된 기존 리소스만 있음).
-   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import가 빠진 것이다. 승인하지 않는다.
-   - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(기본값 off). 승인하지 않는다.
+0. 전제 확인(plan 실행 전): finance-harness-be와 platform-services에 `dev` 브랜치가 있고, 기본 브랜치가 `dev`인지 본다. 아니면 plan을 실행하지 않는다(2단계 작업 세션이 먼저 끝나야 한다).
+   - `gh api repos/ranikun-labs/finance-harness-be --jq .default_branch` → `dev`
+   - `gh api repos/ranikun-labs/finance-harness-be/branches/dev --jq .name` → `dev`
+   - platform-services도 같은 두 명령으로 확인한다.
+   - 이 전제는 코드 목표값(`variables.tf`)과 맞춘 것이다. 맞지 않으면 plan에 `~ branch`가 나온다.
+0-1. import ID 채우기(PR로, 추정 금지): Owner 작업 세션 보고서에서 ID를 받아 넣는다.
+   - `deployment_policy_ids`: 키 `저장소/environment/브랜치`, 값은 정책 숫자 ID(없으면 빈 맵).
+   - `dev_ruleset_ids`: 키 `저장소`, 값은 `dev-protection` ruleset 숫자 ID(없으면 빈 맵).
+   - ID가 없으면 해당 리소스의 첫 plan은 "will be created"로 나온다. 그 상태로 승인하지 않는다.
+0-2. (b) Claude App 권한 확인(5번 1-1)이 끝났는지 본다. 끝나지 않았으면 apply를 승인하지 않는다.
+1. 0~0-2번 완료 후 `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
+2. 변경 목록을 본다. 기대 결과는 "import만 있거나 변경 0"이다(기존 리소스를 가져오는 것만 있음).
+   - 승인 금지: 아래 중 하나라도 나오면 승인하지 않는다.
+     - `~ branch` 또는 `~ branch_pattern`(기본 브랜치나 배포 브랜치 정책이 목표값과 다름)
+     - `+ create`(import가 빠졌거나 리소스가 새로 생김)
+     - update 또는 delete
+   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다.
+   - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(`dev_ruleset_ids`가 비어 있으면 나오지 않아야 한다). 승인하지 않는다.
    - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
-3. 변경이 0이고 (b) 확인이 끝났으면 apply를 승인한다. (b) 확인 전에는 apply를 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
+3. 2번 조건을 만족하고(import만 또는 변경 0), 0~0-2번 확인이 끝났으면 apply를 승인한다. 확인 전에는 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
 
 ## 9. 승인 대기가 길어질 때
 
@@ -154,7 +174,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ## 10. carelog-be dev ruleset (1단계 제외, 2단계에서 켬)
 
-- 1단계는 ruleset 생성을 끈다(`dev_ruleset_enabled = false`).
+- 1단계는 ruleset 리소스를 만들지 않는다(`dev_ruleset_ids`가 비어 있으면 생성되지 않는다). carelog-be의 `dev_ruleset_enabled`는 `false`다.
 - 2단계에서 켜기 전에 확인할 것:
   - 기존 ruleset과 branch protection을 조회한다: `gh api repos/ranikun-labs/carelog-be/rulesets`, `gh api repos/ranikun-labs/carelog-be/branches/dev/protection`
   - 필수 상태 체크 이름을 확인한다(후보: PR CI job `test`).
@@ -172,14 +192,18 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 | 항목 | 현재 값 | 출처 | 상태 |
 |---|---|---|---|
-| 기본 브랜치 | finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master` | 저장소 API 읽기 | 관찰값(import) |
-| dev 브랜치 존재 | carelog-be, carelog-fe, finance-harness-fe | 저장소 API 읽기 | 관찰값(import) |
-| dev 브랜치 생성 | finance-harness-be, platform-services | `create_dev_branch = false` | 2단계에서 true |
+| 기본 브랜치 | 관찰: finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master`. 코드 목표: finance-harness-be·platform-services `dev` | 관찰은 저장소 API 읽기, 목표는 2단계 | 관찰값(import)과 목표값(2단계). 2단계 전환 전 plan에 `~ branch`가 나오면 승인하지 않는다 |
+| dev 브랜치 존재 | 관찰: carelog-be, carelog-fe, finance-harness-fe. 코드 목표: finance-harness-be·platform-services도 `dev_branch_exists = true` | 관찰은 저장소 API 읽기, 목표는 2단계 | carelog-be·carelog-fe·finance-harness-fe는 import. finance-harness-be·platform-services는 작업 세션이 만든 뒤 import |
+| dev 브랜치 생성 | finance-harness-be, platform-services | Terraform 밖(2단계 작업 세션이 수동으로 만든다). `create_dev_branch = false` 유지 | 2단계 작업 세션. 생성 전에는 plan을 실행하지 않는다(0번 전제) |
 | environment 이름 | carelog-be 2개, finance-harness-be 3개, platform-services 4개 | 호출하는 `dev-ecs-release.yml`의 `dev-<service>-publish/deploy`, `dev-finance-auto-release` | 워크플로에서 확인 |
 | environment 보호 설정(reviewer, 배포 브랜치, 우회, 자가 검토, 대기 시간) | 관리하지 않음(`ignore_changes`) | 현재 값 읽기 불가(403) | 2단계 이후 현재 값 확인 뒤 결정 |
-| dev ruleset | 모든 저장소 off | carelog-fe, finance-harness-fe는 403, 나머지는 기존 규칙·체크 이름 확인 전 | 2단계 |
+| dev ruleset | 코드 목표: finance-harness-be·platform-services `dev_ruleset_enabled = true`, carelog-be·carelog-fe·finance-harness-fe `false` | 목표는 코드, 관찰은 아래 dev-protection 행 | ID(`dev_ruleset_ids`)가 없으면 ruleset 리소스는 생기지 않는다. carelog-be 켜기는 2단계(10번) |
 | 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
 | 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
+| 배포 브랜치 정책 | finance `dev-finance-publish·deploy` main·dev, `dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` main·dev | Owner 수동 작업 세션 관찰값 | 코드 반영, ID는 Owner 보고서에서 import |
+| 배포 브랜치 정책 (carelog-be) | dev만 (Owner 작업 세션 관찰, 2026-12-09) | Owner 작업 세션 관찰값 | ID로 import: 67525311(publish), 67525314(deploy) |
+| Actions 변수(알려진 공백) | platform `DB_APPLIED_SHA_CORE`, finance `DB_APPLIED_SHA_FINANCE` | 마이그레이션 증거 값(Owner 작업 세션) | 코드에서 관리하지 않음. 변경은 근거 있는 리뷰 PR로만. 후속 PR에서 관리 편입 |
+| dev-protection ruleset | 아직 생성하지 않음. 코드 목표는 finance·platform on, 나머지 off | 코드 목표 | Terraform은 ruleset ID를 `dev_ruleset_ids`에 넣은 뒤에만 관리한다. 그 전까지 ruleset 리소스는 없다 |
 | state 버킷 KMS 키 | UNKNOWN | 이 세션에서 읽을 수 없음 | Owner 확인 |
 
 ## 13. 알려진 한계
