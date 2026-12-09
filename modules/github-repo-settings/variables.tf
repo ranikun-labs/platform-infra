@@ -38,6 +38,18 @@ variable "repositories" {
   }
 }
 
+variable "dev_ruleset_ids" {
+  description = "기존 dev-protection ruleset ID. 키: 저장소 이름. 주어진 저장소만 리소스를 만들고 import한다."
+  type        = map(number)
+  default     = {}
+}
+
+variable "deployment_policy_ids" {
+  description = "기존 배포 브랜치 정책 ID. 키: 저장소/environment/브랜치. 주어진 키만 리소스를 만들고 import한다."
+  type        = map(number)
+  default     = {}
+}
+
 variable "dev_required_approvals" {
   description = "dev ruleset의 PR 승인 수. 1인 운영이면 0. TODO: Owner 결정값을 확인한다."
   type        = number

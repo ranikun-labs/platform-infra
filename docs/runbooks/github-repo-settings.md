@@ -78,7 +78,8 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 
 1. 0번 게이트: environment `dev-github-settings`의 보호를 확인하고, 없으면 만든다(검토자 Owner, 배포 브랜치 `main` only, 관리자 우회 금지).
 2. GitHub App 생성(ranikun-labs 소유)
-   - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
+   - 권한(Repository permissions): Administration RW, Contents R, Metadata R. 이 셋만 둔다(Environments, Variables, Deployments는 주지 않는다).
+     - environment와 배포 브랜치 정책 endpoint는 Administration 권한이 필요하다. Environments 권한은 environment secret·variable용이라 필요 없다.
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)
@@ -102,7 +103,8 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 ## 7. 토큰 발급 action 고정과 권한 공백
 
 - 두 workflow의 `actions/create-github-app-token`은 `v3.4.0`(SHA `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`)에 고정했다.
-  - 태그를 `git ls-remote`로 확인했고, `action.yml`에서 `permission-administration`, `permission-environments`, `permission-contents`가 있는 것을 확인했다.
+  - 태그를 `git ls-remote`로 확인했고, `action.yml`에서 `permission-administration`, `permission-contents` 입력을 확인했다. `permission-environments`는 쓰지 않는다(environment 설정 endpoint에 필요 없음).
+  - 권한: plan은 administration read·contents read, apply는 administration write·contents read.
 - 알려진 공백(known gap): Actions 변수(`DB_APPLIED_SHA_CORE`, `DB_APPLIED_SHA_FINANCE`)는 이 코드가 관리하지 않는다.
   - 값은 Owner 작업 세션에서 한 번 설정했고, 마이그레이션 증거(적용한 커밋)가 있을 때만 바꾼다.
   - v3.4.0 토큰 action에는 Variables 권한 입력이 없어서 이 토큰으로 변수를 읽거나 쓸 수 없다.
@@ -110,7 +112,8 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 - 교체 뒤 확인 명령: `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
 - 교체 전에는 이 step이 실패해서 아무 것도 실행되지 않는다(fail-closed). 교체 PR을 병합한 뒤에만 apply를 승인한다.
 - 검사 step(`check_dev_github_settings_environment.sh`)은 토큰 발급 전에 `GITHUB_TOKEN`으로 실행한다. App은 platform-infra에 설치되지 않기 때문이다.
-  - 공개 저장소라 읽기만으로 충분할 것으로 기대하지만 확인되지 않았다(UNKNOWN). 첫 실제 실행에서 확인하고, 읽기가 막히면 fail-closed로 멈춘다.
+  - job에 `actions: read`를 준다. REST 문서상 environment 조회와 배포 브랜치 정책 목록 조회는 Actions: read로 충분하다고 기대한다.
+  - 확인되지 않았다(UNKNOWN). 첫 실제 실행에서 확인하고, 읽기가 막히면 fail-closed로 멈춘다.
 
 ## 8. 첫 apply 전 확인 절차
 

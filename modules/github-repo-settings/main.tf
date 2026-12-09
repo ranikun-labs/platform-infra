@@ -15,8 +15,11 @@ locals {
     for repo, cfg in var.repositories : repo => cfg if cfg.dev_branch_exists || cfg.create_dev_branch
   }
 
+  # dev ruleset 대상: 켜져 있고(dev_ruleset_enabled) 기존 ruleset ID가 주어진 저장소만.
+  # ID가 없으면 리소스를 만들지 않는다(빈 ID로 새 ruleset을 생성하는 사고를 막는다).
   dev_ruleset_repos = {
-    for repo, cfg in var.repositories : repo => cfg if cfg.dev_ruleset_enabled
+    for repo, cfg in var.repositories : repo => cfg
+    if cfg.dev_ruleset_enabled && contains(keys(var.dev_ruleset_ids), repo)
   }
 
   # 배포 브랜치 정책: 키는 "저장소/environment/브랜치". 브랜치 이름에는 ':'가 들어갈 수 없다(git 규칙).
@@ -28,6 +31,12 @@ locals {
         ]
       ]
     ]) : item.key => item
+  }
+
+  # 배포 브랜치 정책 대상: 정책 ID가 주어진 키만. ID가 없으면 리소스를 만들지 않는다.
+  managed_deployment_policies = {
+    for key, item in local.deployment_policies : key => item
+    if contains(keys(var.deployment_policy_ids), key)
   }
 
 }
@@ -83,6 +92,13 @@ resource "github_repository_ruleset" "dev" {
   target      = "branch"
   enforcement = "active"
 
+  # 첫 reconcile은 import만 한다. 기존 보호를 덮어쓰지 않도록 규칙 본문은 무시한다.
+  # 실제 값을 확인한 뒤 ignore_changes를 지우는 변경은 별도 PR로 한다.
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [rules, bypass_actors, conditions, enforcement]
+  }
+
   conditions {
     ref_name {
       include = ["refs/heads/dev"]
@@ -118,8 +134,13 @@ resource "github_repository_ruleset" "dev" {
 # 이 리소스가 효과를 내려면 environment의 custom_branch_policies가 true여야 한다(Owner가 이미 설정했다고 관찰됨).
 
 resource "github_repository_environment_deployment_policy" "this" {
-  for_each       = local.deployment_policies
+  for_each       = local.managed_deployment_policies
   repository     = each.value.repo
   environment    = github_repository_environment.this["${each.value.repo}/${each.value.env}"].environment
   branch_pattern = each.value.branch
+
+  # 기존 정책은 import만 한다. 삭제되면 배포 허용 브랜치가 바로 바뀌므로 막는다.
+  lifecycle {
+    prevent_destroy = true
+  }
 }

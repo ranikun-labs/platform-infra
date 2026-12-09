@@ -38,7 +38,7 @@ variable "repositories" {
       # TODO: 체크 이름 "test"는 dev-release-pr-ci.yml의 job id 기준이다. 첫 PR에서 체크 이름을 다시 확인한다.
       required_status_checks = ["test"]
       environments           = ["dev-finance-publish", "dev-finance-deploy", "dev-finance-auto-release"]
-      # 배포 브랜치 정책 값은 Owner의 수동 작업 세션에서 관찰했다.
+      # 배포 브랜치 정책 값은 Owner의 수동 작업 세션에서 관찰했다(정책 ID는 deployment_policy_ids에 있다).
       environment_branches = {
         "dev-finance-publish"      = ["main", "dev"]
         "dev-finance-deploy"       = ["main", "dev"]
@@ -62,7 +62,7 @@ variable "repositories" {
       }
     }
     # 기본 브랜치가 dev다(관찰값). dev 존재. ruleset은 1단계에서 끈다.
-    # 배포 브랜치 정책 값은 관찰되지 않았다. 알려진 공백이므로 만들지 않는다(environment_branches 비움).
+    # 배포 브랜치 정책은 Owner 작업 세션에서 관찰했다(dev만 허용, ID는 deployment_policy_ids에 있다).
     # 2단계 전 확인: 기존 ruleset·branch protection, 필수 체크 이름(test 후보), bypass 대상.
     "carelog-be" = {
       default_branch         = "dev"
@@ -70,6 +70,10 @@ variable "repositories" {
       dev_ruleset_enabled    = false
       required_status_checks = ["test"]
       environments           = ["dev-carelog-publish", "dev-carelog-deploy"]
+      environment_branches = {
+        "dev-carelog-publish" = ["dev"]
+        "dev-carelog-deploy"  = ["dev"]
+      }
     }
     # 기본 브랜치 main, dev 존재. 플랜 미지원(403, Pro 또는 공개 저장소 필요)이라 ruleset은 끈다.
     "carelog-fe" = {
@@ -91,12 +95,28 @@ variable "repositories" {
 }
 
 # 기존 배포 브랜치 정책 ID. 키는 "저장소/environment/브랜치"(environment_branches에서 만든 정책과 같아야 한다).
-# 기본값은 빈 맵이다. ID는 Owner 작업 세션 보고서에서 받아 넣는다. 추정하거나 지어내지 않는다.
-# 값이 없는 정책은 import하지 않는다. 그러면 첫 plan에 "will be created"가 나온다(승인하지 않는다).
+# ID는 Owner 작업 세션(2026-12-09)에서 관찰한 값이다. 추정하지 않는다.
+# ID가 없는 키는 리소스를 만들지 않는다(모듈 for_each와 import 블록이 같은 조건을 쓴다).
 variable "deployment_policy_ids" {
-  description = "기존 배포 브랜치 정책의 숫자 ID. 키: 저장소/environment/브랜치. 비워 두면 import 블록을 만들지 않는다."
+  description = "기존 배포 브랜치 정책의 숫자 ID. 키: 저장소/environment/브랜치. ID가 없는 키는 리소스·import를 만들지 않는다."
   type        = map(number)
-  default     = {}
+  default = {
+    "platform-services/dev-gateway-publish/main"      = 67525291
+    "platform-services/dev-gateway-publish/dev"       = 70129313
+    "platform-services/dev-gateway-deploy/main"       = 67525296
+    "platform-services/dev-gateway-deploy/dev"        = 70129346
+    "platform-services/dev-core-publish/main"         = 67525305
+    "platform-services/dev-core-publish/dev"          = 70129357
+    "platform-services/dev-core-deploy/main"          = 67525307
+    "platform-services/dev-core-deploy/dev"           = 70129376
+    "finance-harness-be/dev-finance-publish/main"     = 67525315
+    "finance-harness-be/dev-finance-publish/dev"      = 70129388
+    "finance-harness-be/dev-finance-deploy/main"      = 67525321
+    "finance-harness-be/dev-finance-deploy/dev"       = 70129395
+    "finance-harness-be/dev-finance-auto-release/dev" = 70129445
+    "carelog-be/dev-carelog-publish/dev"              = 67525311
+    "carelog-be/dev-carelog-deploy/dev"               = 67525314
+  }
 
   validation {
     condition     = alltrue([for k in keys(var.deployment_policy_ids) : contains(flatten([for repo, cfg in var.repositories : [for env, branches in cfg.environment_branches : [for b in branches : "${repo}/${env}/${b}"]]]), k)])
@@ -105,9 +125,9 @@ variable "deployment_policy_ids" {
 }
 
 # 기존 dev 보호 ruleset(dev-protection)의 숫자 ID. 키: 저장소 이름. dev_ruleset_enabled인 저장소만 넣는다.
-# 기본값은 빈 맵이다. ID는 Owner 작업 세션 보고서에서 받아 넣는다. 추정하지 않는다.
+# 기본값은 빈 맵이다(ruleset은 아직 생성되지 않았다). 빈 맵이면 ruleset 리소스·import를 만들지 않는다.
 variable "dev_ruleset_ids" {
-  description = "기존 dev-protection ruleset의 숫자 ID. 키: 저장소 이름. 비워 두면 import하지 않는다."
+  description = "기존 dev-protection ruleset의 숫자 ID. 키: 저장소 이름. 비워 두면 리소스·import를 만들지 않는다."
   type        = map(number)
   default     = {}
 

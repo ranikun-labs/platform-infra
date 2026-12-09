@@ -5,4 +5,8 @@ module "repo_settings" {
 
   repositories           = var.repositories
   dev_required_approvals = var.dev_required_approvals
+
+  # ID 맵을 모듈에 넘긴다. ID가 없는 항목은 모듈이 리소스를 만들지 않으므로 빈 맵이면 생성은 0이다.
+  dev_ruleset_ids       = var.dev_ruleset_ids
+  deployment_policy_ids = var.deployment_policy_ids
 }
