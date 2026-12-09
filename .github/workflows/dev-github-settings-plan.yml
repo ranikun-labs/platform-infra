@@ -98,7 +98,7 @@ jobs:
             carelog-fe
             finance-harness-fe
           # plan은 읽기만 한다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다.
-          # Variables(Actions 변수) 권한 입력은 이 버전에 없다. 변수를 읽으려면 docs/runbooks/github-repo-settings.md 7번을 본다.
+          # Actions 변수는 이 PR에서 관리하지 않는다(runbook 7번).
           permission-administration: read
           permission-environments: read
           permission-contents: read

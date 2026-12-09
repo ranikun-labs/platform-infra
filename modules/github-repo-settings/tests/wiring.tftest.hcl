@@ -58,8 +58,8 @@ run "observed_state_counts" {
   }
 }
 
-# 배포 브랜치 정책과 Actions 변수 배선. 입력의 environment 수와 브랜치 수만큼 리소스가 생겨야 한다.
-run "branch_policies_and_actions_variables" {
+# 배포 브랜치 정책 배선. 입력의 environment 수와 브랜치 수만큼 리소스가 생겨야 한다.
+run "branch_policies" {
   command = plan
 
   variables {
@@ -72,9 +72,6 @@ run "branch_policies_and_actions_variables" {
           "dev-gateway-publish" = ["main", "dev"]
           "dev-gateway-deploy"  = ["main"]
         }
-        actions_variables = {
-          DB_APPLIED_SHA_CORE = "09b95d2e2cfd44c7fb18fdb2701c8043d9f6799f"
-        }
       }
     }
   }
@@ -84,8 +81,4 @@ run "branch_policies_and_actions_variables" {
     error_message = "배포 브랜치 정책은 environment마다 허용 브랜치 수만큼 있어야 한다(2 environment, 브랜치 합 3)."
   }
 
-  assert {
-    condition     = length(github_actions_variable.this) == 1
-    error_message = "Actions 변수는 입력의 변수 수만큼 있어야 한다."
-  }
 }

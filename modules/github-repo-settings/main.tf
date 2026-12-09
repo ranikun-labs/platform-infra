@@ -30,14 +30,6 @@ locals {
     ]) : item.key => item
   }
 
-  # Actions 변수: 키는 "저장소/변수 이름".
-  actions_variables = {
-    for item in flatten([
-      for repo, cfg in var.repositories : [
-        for name, value in cfg.actions_variables : { key = "${repo}/${name}", repo = repo, name = name, value = value }
-      ]
-    ]) : item.key => item
-  }
 }
 
 # ---- 기본 브랜치: 현재 값을 그대로 표현한다 (1단계에서는 바꾸지 않는다) --------------------------
@@ -130,15 +122,4 @@ resource "github_repository_environment_deployment_policy" "this" {
   repository     = each.value.repo
   environment    = github_repository_environment.this["${each.value.repo}/${each.value.env}"].environment
   branch_pattern = each.value.branch
-}
-
-# ---- Actions 변수(비밀 아님) ---------------------------------------------------------------
-# 값은 변경 근거가 있는 리뷰 PR로만 바꾼다. 워크플로가 자동으로 갱신하지 않는다.
-# 마이그레이션 증거 값(예: DB_APPLIED_SHA_*)을 바꿀 때는 근거(적용한 커밋, 실행 로그)를 PR 본문에 적는다.
-
-resource "github_actions_variable" "this" {
-  for_each      = local.actions_variables
-  repository    = each.value.repo
-  variable_name = each.value.name
-  value         = each.value.value
 }

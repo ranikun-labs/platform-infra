@@ -62,7 +62,7 @@ jobs:
             carelog-be
             carelog-fe
             finance-harness-fe
-          # plan은 읽기만 한다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다. Variables 권한 입력은 이 버전에 없다(runbook 7번).
+          # plan은 읽기만 한다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다. Actions 변수는 이 PR에서 관리하지 않는다(runbook 7번).
           permission-administration: read
           permission-environments: read
           permission-contents: read
@@ -170,11 +170,12 @@ jobs:
             carelog-be
             carelog-fe
             finance-harness-fe
-          # apply는 쓰기가 필요하다(administration: 저장소 설정·ruleset, environments: 배포 브랜치 정책, contents: dev 브랜치).
-          # 권한 입력 이름은 v3.4.0 action.yml에서 확인했다. Variables(Actions 변수) 쓰기 입력은 이 버전에 없다(runbook 7번).
+          # apply는 쓰기가 필요하다(administration: 저장소 설정·ruleset, environments: 배포 브랜치 정책).
+          # contents는 읽기다. create_dev_branch가 전부 false라 브랜치를 만들지 않는다(dev 브랜치는 import만 한다).
+          # 권한 입력 이름은 v3.4.0 action.yml에서 확인했다. Actions 변수는 이 PR에서 관리하지 않는다(runbook 7번).
           permission-administration: write
           permission-environments: write
-          permission-contents: write
+          permission-contents: read
       - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
         # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0

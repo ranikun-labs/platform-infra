@@ -20,8 +20,6 @@ variable "repositories" {
     # environment 이름 -> 배포를 허용할 브랜치 이름 목록. 키는 environments에 있어야 한다.
     # 값은 environment 배포 브랜치 정책(branch pattern)만 관리한다. 다른 보호 설정은 건드리지 않는다.
     environment_branches = optional(map(list(string)), {})
-    # Actions 변수(비밀 아님): 변수 이름 -> 값. 값이 바뀌려면 근거를 담은 리뷰 PR이 필요하다. 자동으로 바뀌지 않는다.
-    actions_variables = optional(map(string), {})
   }))
 
   validation {

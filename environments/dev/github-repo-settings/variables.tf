@@ -20,8 +20,6 @@ variable "repositories" {
     environments           = optional(list(string), [])
     # environment 이름 -> 배포 허용 브랜치 목록(배포 브랜치 정책). 키는 environments에 있어야 한다.
     environment_branches = optional(map(list(string)), {})
-    # Actions 변수(비밀 아님): 변수 이름 -> 값. 값은 근거가 있는 리뷰 PR로만 바꾼다. 자동으로 바뀌지 않는다.
-    actions_variables = optional(map(string), {})
   }))
 
   validation {
@@ -46,10 +44,6 @@ variable "repositories" {
         "dev-finance-deploy"       = ["main", "dev"]
         "dev-finance-auto-release" = ["dev"]
       }
-      # 마이그레이션 증거 값. 바뀌면 근거를 담은 리뷰 PR로만 바꾼다(자동 갱신 금지).
-      actions_variables = {
-        DB_APPLIED_SHA_FINANCE = "3a5287fb2c8e1e96f6b8b286abd5912d4cf5859b"
-      }
     }
     # 수동 1단계 이후 상태: 기본 브랜치 dev, dev 존재, dev ruleset 켬(필수 상태 체크 없음).
     "platform-services" = {
@@ -65,10 +59,6 @@ variable "repositories" {
         "dev-gateway-deploy"  = ["main", "dev"]
         "dev-core-publish"    = ["main", "dev"]
         "dev-core-deploy"     = ["main", "dev"]
-      }
-      # 마이그레이션 증거 값. 바뀌면 근거를 담은 리뷰 PR로만 바꾼다(자동 갱신 금지).
-      actions_variables = {
-        DB_APPLIED_SHA_CORE = "09b95d2e2cfd44c7fb18fdb2701c8043d9f6799f"
       }
     }
     # 기본 브랜치가 dev다(관찰값). dev 존재. ruleset은 1단계에서 끈다.
