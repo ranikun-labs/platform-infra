@@ -17,6 +17,11 @@ variable "repositories" {
     required_status_checks = optional(list(string), [])
     # 이 저장소 워크플로가 쓰는 GitHub environment 이름.
     environments = optional(list(string), [])
+    # environment 이름 -> 배포를 허용할 브랜치 이름 목록. 키는 environments에 있어야 한다.
+    # 값은 environment 배포 브랜치 정책(branch pattern)만 관리한다. 다른 보호 설정은 건드리지 않는다.
+    environment_branches = optional(map(list(string)), {})
+    # Actions 변수(비밀 아님): 변수 이름 -> 값. 값이 바뀌려면 근거를 담은 리뷰 PR이 필요하다. 자동으로 바뀌지 않는다.
+    actions_variables = optional(map(string), {})
   }))
 
   validation {
@@ -27,6 +32,11 @@ variable "repositories" {
   validation {
     condition     = alltrue([for k, v in var.repositories : !v.dev_ruleset_enabled || v.dev_branch_exists || v.create_dev_branch])
     error_message = "dev_ruleset_enabled는 dev 브랜치가 존재하거나 생성될 때만 true여야 한다."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.environment_branches) : contains(v.environments, env)])])
+    error_message = "environment_branches의 키는 같은 저장소의 environments 목록에 있어야 한다(없는 environment에 정책을 만들 수 없다)."
   }
 }
 

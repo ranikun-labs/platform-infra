@@ -57,3 +57,35 @@ run "observed_state_counts" {
     error_message = "ruleset 리소스는 입력에서 켠 저장소 1개(carelog-be)에만 만들어져야 한다."
   }
 }
+
+# 배포 브랜치 정책과 Actions 변수 배선. 입력의 environment 수와 브랜치 수만큼 리소스가 생겨야 한다.
+run "branch_policies_and_actions_variables" {
+  command = plan
+
+  variables {
+    repositories = {
+      "platform-services" = {
+        default_branch    = "dev"
+        dev_branch_exists = true
+        environments      = ["dev-gateway-publish", "dev-gateway-deploy"]
+        environment_branches = {
+          "dev-gateway-publish" = ["main", "dev"]
+          "dev-gateway-deploy"  = ["main"]
+        }
+        actions_variables = {
+          DB_APPLIED_SHA_CORE = "09b95d2e2cfd44c7fb18fdb2701c8043d9f6799f"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_environment_deployment_policy.this) == 3
+    error_message = "배포 브랜치 정책은 environment마다 허용 브랜치 수만큼 있어야 한다(2 environment, 브랜치 합 3)."
+  }
+
+  assert {
+    condition     = length(github_actions_variable.this) == 1
+    error_message = "Actions 변수는 입력의 변수 수만큼 있어야 한다."
+  }
+}

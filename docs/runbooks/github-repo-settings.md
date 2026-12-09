@@ -80,7 +80,7 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 2. GitHub App 생성(ranikun-labs 소유)
    - 권한(Repository permissions): Administration RW, Environments RW, Contents RW, Metadata R
    - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소
-   - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
+   - Variables 권한: 이 코드는 Actions 변수(`DB_APPLIED_SHA_*`)를 관리하므로 App에 Variables RW가 필요하다. 토큰 action v3.4.0에는 Variables 입력이 없다(7번).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)
 5. bootstrap root(`environments/dev/github-terraform-apply`)를 Owner가 plan과 apply한다. 이 apply는 IAM 변경이므로 별도 승인이다. 생성된 역할 ARN을 3번 변수에 넣는다.
@@ -100,18 +100,27 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
    - 기대 결과: secrets는 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`. variables는 `GH_SETTINGS_AWS_ROLE_ARN`.
 3. 저장소 secret이 남은 상태로 승인하지 않는다. 남아 있으면 같은 저장소 PR이 읽을 수 있다.
 
-## 7. TODO: 토큰 발급 action SHA 고정 (Owner가 apply 승인 전에 교체)
+## 7. 토큰 발급 action 고정과 권한 공백
 
-- 두 workflow의 `uses: actions/create-github-app-token@TODO-VERIFY-SHA`는 실제 SHA가 아니다.
-- 이 세션은 action 저장소에 접근할 수 없어(403) 태그와 SHA를 확인하지 못했다. 추정 SHA는 넣지 않았다.
-- 확인 명령(태그 객체면 `git/tags/<sha>`까지 따라간다):
-  - `gh api repos/actions/create-github-app-token/releases/latest --jq .tag_name`
-  - `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
-- 같은 action README에서 `permission-*` 입력 이름도 확인한다(코드에 TODO(verify)로 표시했다).
+- 두 workflow의 `actions/create-github-app-token`은 `v3.4.0`(SHA `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`)에 고정했다.
+  - 태그를 `git ls-remote`로 확인했고, `action.yml`에서 `permission-administration`, `permission-environments`, `permission-contents`가 있는 것을 확인했다.
+- 권한 공백(BLOCKER, 첫 plan 전에 해결): v3.4.0에는 `permission-variables` 입력이 없다.
+  - 이 코드가 관리하는 Actions 변수(`github_actions_variable`)를 읽고 쓰려면 토큰에 Variables 권한이 있어야 한다.
+  - 지금 입력으로는 토큰에 Variables 범위가 없어서, 변수가 설정에 들어 있으면 plan job이 403으로 실패한다.
+  - 선택지: (a) 변수 입력이 있는 새 action 버전으로 올린다, (b) apply·plan job에서 `permission-*` 입력을 모두 빼서 토큰이 App의 전체 권한을 받게 한다(최소 권한 약화, Owner 결정).
+  - 추천: (a). 새 버전을 확인할 때까지 apply는 승인하지 않는다. 변수 리소스를 빼고 나머지만 먼저 적용하는 것은 PR로 따로 결정한다.
+- 교체 뒤 확인 명령: `gh api repos/actions/create-github-app-token/git/ref/tags/<tag> --jq '.object.type+" "+.object.sha'`
 - 교체 전에는 이 step이 실패해서 아무 것도 실행되지 않는다(fail-closed). 교체 PR을 병합한 뒤에만 apply를 승인한다.
+- 검사 step(`check_dev_github_settings_environment.sh`)은 토큰 발급 전에 `GITHUB_TOKEN`으로 실행한다. App은 platform-infra에 설치되지 않기 때문이다.
+  - 공개 저장소라 읽기만으로 충분할 것으로 기대하지만 확인되지 않았다(UNKNOWN). 첫 실제 실행에서 확인하고, 읽기가 막히면 fail-closed로 멈춘다.
 
 ## 8. 첫 apply 전 확인 절차
 
+0. import ID 채우기(PR로, 추정 금지): Owner 작업 세션 보고서에서 ID를 받아 넣는다.
+   - `deployment_policy_ids`: 키 `저장소/environment/브랜치`, 값은 정책 숫자 ID(없으면 빈 맵).
+   - `dev_ruleset_ids`: 키 `저장소`, 값은 `dev-protection` ruleset 숫자 ID(없으면 빈 맵).
+   - ID가 없으면 해당 리소스의 첫 plan은 "will be created"로 나온다. 그 상태로 승인하지 않는다.
+   - Actions 변수는 import 블록이 자동으로 만든다. 값이 현재 GitHub 값과 다르면 plan에 변경으로 나온다. 승인하지 않는다.
 1. 0~5번 완료 후 `dev-github-settings-apply`를 main에서 수동 실행한다. plan job의 Job Summary를 연다.
 2. 변경 목록을 본다. 기대 결과는 "변경 0"이다(import된 기존 리소스만 있음).
    - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment)에 나오면 import가 빠진 것이다. 승인하지 않는다.
@@ -153,6 +162,10 @@ AI 세션은 이 설정을 직접 바꿀 수 없다(관리자 API 403). 그래�
 | dev ruleset | 모든 저장소 off | carelog-fe, finance-harness-fe는 403, 나머지는 기존 규칙·체크 이름 확인 전 | 2단계 |
 | 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
 | 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
+| 배포 브랜치 정책 | finance `dev-finance-publish·deploy` main·dev, `dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` main·dev | Owner 수동 작업 세션 관찰값 | 코드 반영, ID는 Owner 보고서에서 import |
+| 배포 브랜치 정책 (carelog-be) | 관찰값 없음 | — | 알려진 공백, 정책을 만들지 않음 |
+| Actions 변수 | platform `DB_APPLIED_SHA_CORE`, finance `DB_APPLIED_SHA_FINANCE` | 마이그레이션 증거 값 | 변경은 근거 있는 리뷰 PR로만. 자동 갱신 금지 |
+| dev-protection ruleset | finance·platform on, 나머지 off | Owner 수동 작업 세션 | ID는 Owner 보고서에서 import |
 | state 버킷 KMS 키 | UNKNOWN | 이 세션에서 읽을 수 없음 | Owner 확인 |
 
 ## 13. 알려진 한계

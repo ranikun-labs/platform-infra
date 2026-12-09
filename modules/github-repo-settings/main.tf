@@ -18,6 +18,26 @@ locals {
   dev_ruleset_repos = {
     for repo, cfg in var.repositories : repo => cfg if cfg.dev_ruleset_enabled
   }
+
+  # 배포 브랜치 정책: 키는 "저장소/environment/브랜치". 브랜치 이름에는 ':'가 들어갈 수 없다(git 규칙).
+  deployment_policies = {
+    for item in flatten([
+      for repo, cfg in var.repositories : [
+        for env, branches in cfg.environment_branches : [
+          for branch in branches : { key = "${repo}/${env}/${branch}", repo = repo, env = env, branch = branch }
+        ]
+      ]
+    ]) : item.key => item
+  }
+
+  # Actions 변수: 키는 "저장소/변수 이름".
+  actions_variables = {
+    for item in flatten([
+      for repo, cfg in var.repositories : [
+        for name, value in cfg.actions_variables : { key = "${repo}/${name}", repo = repo, name = name, value = value }
+      ]
+    ]) : item.key => item
+  }
 }
 
 # ---- 기본 브랜치: 현재 값을 그대로 표현한다 (1단계에서는 바꾸지 않는다) --------------------------
@@ -98,4 +118,27 @@ resource "github_repository_ruleset" "dev" {
       }
     }
   }
+}
+
+# ---- environment 배포 브랜치 정책: 저장소·environment마다 허용 브랜치를 하나씩 만든다 -------------------
+# 정책 하나는 브랜치 패턴 하나다. 기존 정책 ID는 루트의 import 입력으로만 가져온다(추정하지 않는다).
+# environment 자체의 deployment_branch_policy는 github_repository_environment의 ignore_changes에 남아 있다.
+# 이 리소스가 효과를 내려면 environment의 custom_branch_policies가 true여야 한다(Owner가 이미 설정했다고 관찰됨).
+
+resource "github_repository_environment_deployment_policy" "this" {
+  for_each       = local.deployment_policies
+  repository     = each.value.repo
+  environment    = github_repository_environment.this["${each.value.repo}/${each.value.env}"].environment
+  branch_pattern = each.value.branch
+}
+
+# ---- Actions 변수(비밀 아님) ---------------------------------------------------------------
+# 값은 변경 근거가 있는 리뷰 PR로만 바꾼다. 워크플로가 자동으로 갱신하지 않는다.
+# 마이그레이션 증거 값(예: DB_APPLIED_SHA_*)을 바꿀 때는 근거(적용한 커밋, 실행 로그)를 PR 본문에 적는다.
+
+resource "github_actions_variable" "this" {
+  for_each      = local.actions_variables
+  repository    = each.value.repo
+  variable_name = each.value.name
+  value         = each.value.value
 }

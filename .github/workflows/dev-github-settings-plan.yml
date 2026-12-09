@@ -75,11 +75,18 @@ jobs:
         with:
           terraform_version: 1.10.5
           terraform_wrapper: false
+      - name: Verify approval environment protection (fail-closed, first check)
+        # 토큰 발급 전에 실행한다. App 토큰은 5개 대상 저장소에만 범위가 있고, platform-infra에는 설치되지 않는다.
+        # 그래서 GITHUB_TOKEN(github.token)으로 읽는다. 이 저장소는 공개라 읽기만으로 충분할 것으로 기대하지만 확인되지 않았다(UNKNOWN).
+        # 첫 실제 실행에서 확인한다. 읽기가 막히면 이 step이 실패해 fail-closed로 멈춘다.
+        # 이 step은 승인 environment 안에서만 실행된다(job의 environment 설정). 승인자가 누구인지는 확인하지 못한다.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/check_dev_github_settings_environment.sh
       - name: Mint short-lived GitHub App token (read)
         id: app-token
-        # TODO(pin): 이 줄의 SHA와 태그를 확인하지 못했다(actions/create-github-app-token 조회 403). 추정 SHA를 넣지 않는다.
-        # 확인 전에는 이 줄이 실패해서 아무 것도 실행되지 않는다(fail-closed).
-        uses: actions/create-github-app-token@TODO-VERIFY-SHA # TODO: vX.Y.Z
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.GH_SETTINGS_APP_ID }}
           private-key: ${{ secrets.GH_SETTINGS_APP_PRIVATE_KEY }}
@@ -90,17 +97,11 @@ jobs:
             carelog-be
             carelog-fe
             finance-harness-fe
-          # plan은 읽기만 한다. 권한 이름은 action README 기준. TODO(verify).
+          # plan은 읽기만 한다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다.
+          # Variables(Actions 변수) 권한 입력은 이 버전에 없다. 변수를 읽으려면 docs/runbooks/github-repo-settings.md 7번을 본다.
           permission-administration: read
           permission-environments: read
           permission-contents: read
-      - name: Verify approval environment protection (fail-closed, first check)
-        # 이 단계는 environment 설정을 확인하는 대신 보호가 없으면 막을 뿐이다. 승인자가 누구인지는 확인하지 못한다.
-        # GITHUB_TOKEN에는 environments·administration 권한이 없어서 App 토큰으로 확인한다(그래서 토큰 발급 바로 뒤에 둔다).
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPO: ${{ github.repository }}
-        run: bash .github/scripts/check_dev_github_settings_environment.sh
       - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
         # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
