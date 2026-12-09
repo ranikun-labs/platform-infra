@@ -28,7 +28,8 @@ variable "repositories" {
   }
 
   default = {
-    # 수동 1단계 이후 상태(Owner 작업 세션 관찰값): 기본 브랜치 dev, dev 존재, dev ruleset 켬.
+    # 목표 상태(2단계: 작업 세션이 dev 브랜치를 만들고 기본 브랜치를 dev로 바꾼 뒤). 아직 관찰하지 않았다.
+    # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번). 이 값과 plan이 다르면 승인하지 않는다.
     # ruleset 이름은 dev-protection이다. 실제 ruleset ID는 dev_ruleset_ids로 import한다(추정하지 않는다).
     "finance-harness-be" = {
       default_branch      = "dev"
@@ -45,7 +46,8 @@ variable "repositories" {
         "dev-finance-auto-release" = ["dev"]
       }
     }
-    # 수동 1단계 이후 상태: 기본 브랜치 dev, dev 존재, dev ruleset 켬(필수 상태 체크 없음).
+    # 목표 상태(2단계: 작업 세션이 dev 브랜치를 만들고 기본 브랜치를 dev로 바꾼 뒤). 아직 관찰하지 않았다(필수 상태 체크 없음).
+    # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번).
     "platform-services" = {
       default_branch      = "dev"
       dev_branch_exists   = true
