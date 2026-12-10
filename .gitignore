@@ -11,3 +11,4 @@
 !environments/dev/platform/dev-pinned.tfvars
 crash.log
 crash.*.log
+__pycache__/

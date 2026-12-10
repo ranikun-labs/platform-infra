@@ -12,6 +12,16 @@ locals {
     ]) : item.key => item
   }
 
+  # 추가 ruleset 중 기존 ID가 있는 것만 import한다. 현재 ruleset_id를 가진 저장소는 없다.
+  # 이 경로는 generic 기능이라 남겨 둔다(빈 맵이면 import가 0개다). 키 형식은 모듈 extra_rulesets와 같다.
+  extra_ruleset_imports = {
+    for item in flatten([
+      for repo, cfg in var.repositories : [
+        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, id = rs.ruleset_id } if rs.ruleset_id != null
+      ]
+    ]) : item.key => item
+  }
+
   # 모듈의 deployment_policies와 같은 키 형식("저장소/environment/브랜치"). 모듈 local은 루트에서 읽을 수 없어 같은 식을 여기 둔다.
   desired_deployment_policies = {
     for item in flatten([
@@ -55,4 +65,11 @@ import {
   for_each = var.dev_ruleset_ids
   to       = module.repo_settings.github_repository_ruleset.dev[each.key]
   id       = "${each.key}:${each.value}"
+}
+
+# 추가 ruleset: 입력에 기존 ruleset_id가 있는 것만 가져온다. ID가 없는 것은 apply 때 새로 만든다.
+import {
+  for_each = local.extra_ruleset_imports
+  to       = module.repo_settings.github_repository_ruleset.extra[each.key]
+  id       = "${each.value.repo}:${each.value.id}"
 }

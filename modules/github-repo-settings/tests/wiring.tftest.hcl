@@ -141,3 +141,40 @@ run "policies_given_ids_create_exact_instances" {
     error_message = "ID를 주지 않은 정책(publish/dev)은 만들면 안 된다."
   }
 }
+
+# dev_ruleset_create(RPL-499): ID 없이도 명시한 저장소만 ruleset과 dev 브랜치를 새로 만든다. 기본 브랜치는 main 그대로다.
+run "ruleset_create_flag_creates_without_id" {
+  command = plan
+
+  variables {
+    repositories = {
+      "finance-harness-docs" = {
+        default_branch      = "main"
+        dev_branch_exists   = false
+        create_dev_branch   = true
+        dev_ruleset_enabled = true
+        dev_ruleset_create  = true
+      }
+      "carelog-fe" = {
+        default_branch      = "main"
+        dev_branch_exists   = true
+        dev_ruleset_enabled = true
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.dev) == 1 && contains(keys(github_repository_ruleset.dev), "finance-harness-docs")
+    error_message = "dev_ruleset_create를 켠 저장소만 ID 없이 ruleset이 만들어져야 한다."
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 2
+    error_message = "create_dev_branch 저장소와 기존 dev 저장소 모두 dev 브랜치 리소스 대상이어야 한다."
+  }
+
+  assert {
+    condition     = github_branch_default.this["finance-harness-docs"].branch == "main"
+    error_message = "신규 전환 저장소의 기본 브랜치는 main이어야 한다."
+  }
+}

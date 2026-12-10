@@ -9,17 +9,29 @@ variable "github_token" {
 }
 
 variable "repositories" {
-  description = "관리 대상 저장소 5개의 현재 상태."
+  description = "관리 대상 저장소의 현재·목표 상태."
   type = map(object({
     default_branch         = string
     dev_branch_exists      = bool
     create_dev_branch      = optional(bool, false)
     dev_source_branch      = optional(string, "main")
     dev_ruleset_enabled    = optional(bool, false)
+    dev_ruleset_create     = optional(bool, false)
     required_status_checks = optional(list(string), [])
     environments           = optional(list(string), [])
     # environment 이름 -> 배포 허용 브랜치 목록(배포 브랜치 정책). 키는 environments에 있어야 한다.
     environment_branches = optional(map(list(string)), {})
+    # 추가 branch ruleset(모듈과 같은 형식). 키는 ruleset 이름, ruleset_id가 있으면 import한다.
+    extra_rulesets = optional(map(object({
+      ruleset_id             = optional(number)
+      include                = list(string)
+      exclude                = optional(list(string), [])
+      deletion               = optional(bool, true)
+      non_fast_forward       = optional(bool, true)
+      update                 = optional(bool, false)
+      pull_request           = optional(object({ required_approving_review_count = optional(number, 0), allowed_merge_methods = list(string) }))
+      required_status_checks = optional(list(string), [])
+    })), {})
   }))
 
   validation {
@@ -32,7 +44,9 @@ variable "repositories" {
     # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번). 이 값과 plan이 다르면 승인하지 않는다.
     # ruleset 이름은 dev-protection이다. 실제 ruleset ID는 dev_ruleset_ids로 import한다(추정하지 않는다).
     "finance-harness-be" = {
-      default_branch      = "dev"
+      default_branch = "dev"
+      # RPL-499: 기존 dev ruleset 29070602의 필수 체크 "test"가 dev ref 생성 자체를 막는다(GH013, bypass 0개).
+      # 그래서 Terraform이 만들지 않는다. Owner가 apply 전에 main HEAD에서 dev를 만든 뒤(런북 15번) import한다.
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = true
@@ -92,6 +106,58 @@ variable "repositories" {
       dev_ruleset_enabled    = false
       required_status_checks = []
       environments           = []
+    }
+    # RPL-499: 문서·아키텍처 저장소를 작업 브랜치 -> dev 흐름으로 전환한다. 문서 5개는 기본 브랜치를 main으로 둔다(변경 없음). react-product-foundation은 코드 저장소라 dev로 전환한다(Owner 결정).
+    # dev 브랜치는 main에서 새로 만들고, dev-protection ruleset도 새로 만든다(기존 ruleset ID 없음). 공개 저장소라 ruleset이 가능하다.
+    # 필수 상태 체크는 비워 둔다(기존 main용 knowledge-check 등은 dev에 맞는지 확인되지 않았다. 후속 TODO).
+    "harness-foundation-docs" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "finance-harness-docs" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "finance-harness-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "carelog-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "shared-ai-architecture" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    "react-product-foundation" = {
+      default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = true
+      dev_ruleset_create  = true
+    }
+    # design-system: dev는 2026-12-10 cicd 세션이 main HEAD에서 만들었다(import만). 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 ruleset은 끈다.
+    "design-system" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = false
     }
   }
 }
