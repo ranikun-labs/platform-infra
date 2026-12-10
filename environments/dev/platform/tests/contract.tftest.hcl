@@ -1589,3 +1589,158 @@ run "u10_lambda_logs_scoped_to_own_log_group" {
     error_message = "Each role's log statement must allow only CreateLogStream and PutLogEvents on its own /aws/lambda/<function>:* group."
   }
 }
+
+# M-20 (RPL-448, revoke-retry.tf): 15-minute retry trigger. Everything is gated by revoke_retry_enabled (default false).
+run "revoke_retry_off_by_default_creates_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_scheduler_schedule.revoke_retry) == 0 && length(aws_lambda_function.snapshot_revoke) == 0 && length(aws_iam_role.revoke_retry_scheduler) == 0 && length(aws_iam_role_policy.revoke_retry_scheduler) == 0
+    error_message = "With revoke_retry_enabled = false (default), no schedule, Lambda function, scheduler role or scheduler policy may be planned."
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.revoke_retry_errors) == 0 && length(aws_cloudwatch_metric_alarm.revoke_retry_scheduler_failed) == 0 && length(aws_cloudwatch_metric_alarm.revoke_retry_missed) == 0
+    error_message = "With revoke_retry_enabled = false (default), no M-20 alarm may be planned."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.name] == ["pending-revoke-index"] && !strcontains(output.u10_lambda_policy_json["oauth"], "revoke-retry-index") && output.revoke_retry_function_arn == null
+    error_message = "With revoke_retry_enabled = false: only pending-revoke-index may exist, the OAuth policy must not name revoke-retry-index, and no function ARN may be output (DEV stays No changes)."
+  }
+}
+
+run "revoke_retry_enabled_creates_schedule_every_15_minutes" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled        = { oauth = true, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  assert {
+    condition     = length(aws_scheduler_schedule.revoke_retry) == 1 && aws_scheduler_schedule.revoke_retry[0].schedule_expression == "rate(15 minutes)" && aws_scheduler_schedule.revoke_retry[0].flexible_time_window[0].mode == "OFF"
+    error_message = "Enabled: exactly one EventBridge Scheduler schedule, rate(15 minutes), flexible window OFF."
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule.revoke_retry[0].target[0].retry_policy[0].maximum_event_age_in_seconds == 900
+    error_message = "Enabled: the schedule event age must be 900 seconds (not longer than the 15-minute period)."
+  }
+
+  assert {
+    condition     = aws_lambda_function.snapshot_revoke[0].function_name == "dev-platform-snapshot-revoke" && aws_lambda_function.snapshot_revoke[0].handler == "snapshot_revoke.handler" && aws_lambda_function.snapshot_revoke[0].runtime == "python3.12"
+    error_message = "Enabled: the snapshot_revoke function must use the dev-platform-snapshot-revoke name and the stub handler."
+  }
+
+  assert {
+    condition     = contains(keys(output.u10_lambda_role_arns), "snapshot_revoke") && contains(keys(output.u10_lambda_role_arns), "oauth")
+    error_message = "Enabled: the schedule function must run on the existing snapshot_revoke U-10 role, not a new role."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.name if g.name == "revoke-retry-index"] == ["revoke-retry-index"] && [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.hash_key if g.name == "revoke-retry-index"][0] == "pendingRevoke" && [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.range_key if g.name == "revoke-retry-index"][0] == "revokedAt" && [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.projection_type if g.name == "revoke-retry-index"][0] == "KEYS_ONLY"
+    error_message = "Enabled: revoke-retry-index on snapshot-session-revocation, hash pendingRevoke, range revokedAt, KEYS_ONLY (sparse, same shape as pending-revoke-index)."
+  }
+}
+
+# Scheduler role may invoke exactly one function (the snapshot_revoke ARN). No boundary: dev-platform-lambda would deny InvokeFunction.
+run "revoke_retry_scheduler_role_can_only_invoke_that_function" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled        = { oauth = true, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.revoke_retry_scheduler[0].policy).Statement == jsondecode(output.revoke_retry_scheduler_policy_json).Statement && length(jsondecode(aws_iam_role_policy.revoke_retry_scheduler[0].policy).Statement) == 1
+    error_message = "Scheduler role policy must be a single statement, identical to the reviewed policy output."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.revoke_retry_scheduler[0].policy).Statement[0].Action == ["lambda:InvokeFunction"] && jsondecode(aws_iam_role_policy.revoke_retry_scheduler[0].policy).Statement[0].Resource == ["arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-snapshot-revoke"]
+    error_message = "Scheduler role may only lambda:InvokeFunction on the snapshot_revoke function ARN."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.revoke_retry_scheduler[0].assume_role_policy).Statement[0].Principal.Service == ["scheduler.amazonaws.com"] && aws_iam_role.revoke_retry_scheduler[0].permissions_boundary == null
+    error_message = "Scheduler role must trust only scheduler.amazonaws.com and carry no permissions boundary (the Lambda boundary would deny InvokeFunction)."
+  }
+}
+
+# OAuth role: Query on revoke-retry-index ARN only. snapshot_revoke stays UpdateItem only (U-10 test, §9.6.1).
+run "revoke_retry_oauth_query_limited_to_index_arn" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled        = { oauth = true, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s if s.Sid == "RevokeRetryIndexQuery"]) == 1 && [for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Action if s.Sid == "RevokeRetryIndexQuery"][0] == ["dynamodb:Query"] && [for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Resource if s.Sid == "RevokeRetryIndexQuery"][0] == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-snapshot-session-revocation/index/revoke-retry-index"]
+    error_message = "OAuth role: one RevokeRetryIndexQuery statement, dynamodb:Query only, on the revoke-retry-index ARN only."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : !contains(s.Action, "dynamodb:Query") || alltrue([for r in s.Resource : contains(["grantId-index", "uid-index", "userCode-index", "revoke-retry-index"], element(split("/", r), length(split("/", r)) - 1))])])
+    error_message = "Every OAuth Query must target one of the approved index ARNs (oauth-state grantId/uid/userCode and revoke-retry-index)."
+  }
+
+  assert {
+    condition     = !contains(flatten([for s in jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement : s.Action]), "dynamodb:Query") && !contains(flatten([for s in jsondecode(output.u10_lambda_policy_json["mcp_resource"]).Statement : s.Action]), "dynamodb:Query")
+    error_message = "snapshot_revoke and mcp_resource must not gain Query. The retry index is granted to OAuth only."
+  }
+}
+
+run "revoke_retry_alarms_exist" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled        = { oauth = true, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.revoke_retry_errors[0].namespace == "AWS/Lambda" && aws_cloudwatch_metric_alarm.revoke_retry_errors[0].metric_name == "Errors" && aws_cloudwatch_metric_alarm.revoke_retry_errors[0].threshold == 0 && aws_cloudwatch_metric_alarm.revoke_retry_errors[0].comparison_operator == "GreaterThanThreshold"
+    error_message = "Errors alarm: AWS/Lambda Errors > 0."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.revoke_retry_scheduler_failed[0].namespace == "AWS/Scheduler" && aws_cloudwatch_metric_alarm.revoke_retry_scheduler_failed[0].metric_name == "InvocationsFailedToBeSentToTargetCount" && aws_cloudwatch_metric_alarm.revoke_retry_scheduler_failed[0].threshold == 0
+    error_message = "Scheduler alarm: AWS/Scheduler InvocationsFailedToBeSentToTargetCount > 0."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.revoke_retry_missed[0].metric_name == "Invocations" && aws_cloudwatch_metric_alarm.revoke_retry_missed[0].evaluation_periods == 3 && aws_cloudwatch_metric_alarm.revoke_retry_missed[0].period == 900 && aws_cloudwatch_metric_alarm.revoke_retry_missed[0].threshold == 1 && aws_cloudwatch_metric_alarm.revoke_retry_missed[0].treat_missing_data == "breaching"
+    error_message = "Missed-schedule alarm: Lambda Invocations < 1 over 3 x 15 minutes, missing data counts as breaching."
+  }
+}
+
+run "revoke_retry_requires_snapshot_revoke_switch" {
+  command = plan
+
+  variables {
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  expect_failures = [var.revoke_retry_enabled]
+}
+
+# Missing boundary: the M-20 validation and the existing U-10 role precondition both fail. Both are expected.
+run "revoke_retry_requires_permissions_boundary" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled = { oauth = false, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    revoke_retry_enabled     = true
+  }
+
+  expect_failures = [var.revoke_retry_enabled, aws_iam_role.u10_lambda]
+}

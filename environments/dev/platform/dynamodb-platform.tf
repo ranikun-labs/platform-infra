@@ -185,6 +185,22 @@ resource "aws_dynamodb_table" "snapshot_session_revocation" {
     }
   }
 
+  # M-20 (RPL-448, revoke-retry.tf). Off by default, so the current plan adds no index. Same key shape as
+  # pending-revoke-index (sparse: pendingRevoke exists only while PENDING). Review the duplication before enabling.
+  dynamic "global_secondary_index" {
+    for_each = var.revoke_retry_enabled ? [1] : []
+    content {
+      name            = "revoke-retry-index"
+      hash_key        = "pendingRevoke"
+      range_key       = "revokedAt"
+      projection_type = "KEYS_ONLY"
+      on_demand_throughput {
+        max_read_request_units  = local.platform_on_demand_max.read
+        max_write_request_units = local.platform_on_demand_max.write
+      }
+    }
+  }
+
   ttl {
     attribute_name = "ttl"
     enabled        = true

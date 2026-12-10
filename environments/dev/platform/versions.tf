@@ -5,6 +5,11 @@ terraform {
       source  = "hashicorp/aws"
       version = ">= 5.80, < 7.0"
     }
+    # M-20 (revoke-retry.tf): archive_file packages the stub handler. Created only when revoke_retry_enabled is true.
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.7"
+    }
   }
   backend "s3" {
     key          = "dev/platform/terraform.tfstate"
