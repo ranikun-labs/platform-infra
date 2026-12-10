@@ -45,12 +45,14 @@ locals {
         Resource = [local.core_pending_revoke_index_arn]
       },
       {
-        # ttl is cleanup-only (§17.2). Core must never write it. Enforced by the dynamodb:Attributes key.
-        # Limitation: this blocks writes whose request names ttl; it cannot prove the value is correct.
-        Sid       = "DenyTtlAttributeWrites"
+        # account-status has no TTL by contract (§17.2.a), so Core must never write ttl there.
+        # identity-handoff (PutItem, §17.2.b) and snapshot-session-revocation (PENDING->DONE, §17.2.d) DO write ttl,
+        # so they are intentionally not covered by this Deny.
+        # Limitation: dynamodb:Attributes only blocks writes that name ttl; it cannot check the value.
+        Sid       = "DenyTtlAttributeWritesAccountStatus"
         Effect    = "Deny"
         Action    = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
-        Resource  = [local.core_account_status_arn, local.core_identity_handoff_arn, local.core_snapshot_revocation_arn]
+        Resource  = [local.core_account_status_arn]
         Condition = { "ForAnyValue:StringEquals" = { "dynamodb:Attributes" = ["ttl"] } }
       },
     ]

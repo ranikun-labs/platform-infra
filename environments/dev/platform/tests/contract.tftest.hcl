@@ -1137,9 +1137,21 @@ run "core_dynamodb_policy_matches_section_17" {
     error_message = "Core must not be allowed DeleteItem, Scan, batch, transaction, ConditionCheckItem or PartiQL actions."
   }
 
+  # ttl Deny covers only account-status (§17.2.a: no ttl there). identity-handoff (§17.2.b) and
+  # snapshot-session-revocation (§17.2.d) write ttl by contract, so they must not be under any ttl Deny.
   assert {
-    condition     = anytrue([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Deny" && contains(s.Action, "dynamodb:UpdateItem") && try(s.Condition["ForAnyValue:StringEquals"]["dynamodb:Attributes"], []) == ["ttl"]])
-    error_message = "Core must have a Deny on ttl writes (dynamodb:Attributes = ttl) for PutItem and UpdateItem. Limitation: attribute-name condition only."
+    condition     = length([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s if s.Effect == "Deny" && try(s.Condition["ForAnyValue:StringEquals"]["dynamodb:Attributes"], []) == ["ttl"]]) == 1
+    error_message = "Exactly one ttl Deny statement must exist (dynamodb:Attributes = ttl)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Resource if s.Effect == "Deny" && try(s.Condition["ForAnyValue:StringEquals"]["dynamodb:Attributes"], []) == ["ttl"]][0]) == 1 && endswith([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Resource if s.Effect == "Deny" && try(s.Condition["ForAnyValue:StringEquals"]["dynamodb:Attributes"], []) == ["ttl"]][0][0], ":table/dev-platform-account-status")
+    error_message = "The ttl Deny must cover only the account-status table ARN (§17.2.a)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect != "Deny" || !anytrue([for r in s.Resource : strcontains(r, "identity-handoff") || strcontains(r, "snapshot-session-revocation")])])
+    error_message = "No Deny may cover identity-handoff or snapshot-session-revocation: both write ttl by contract (§17.2.b, §17.2.d)."
   }
 }
 
