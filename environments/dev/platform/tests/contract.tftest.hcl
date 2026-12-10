@@ -1097,3 +1097,48 @@ run "idle_scale_to_zero_rejects_runtime_java_tool_options" {
 
   expect_failures = [var.gateway_runtime]
 }
+
+# U-10 (§17.3, §17.7 T3·T4·T6·T7): Core task role DynamoDB allow-list. Plan-only, no AWS calls.
+# Deny cases are checked as "absent from every Allow statement" (IAM is allow-list; an unlisted action is denied).
+run "core_dynamodb_policy_matches_section_17" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_policy.core_task_boundary.path == "/dev-boundary/"
+    error_message = "Core boundary must live under /dev-boundary/."
+  }
+
+  assert {
+    condition     = alltrue([for a in flatten([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Allow" ? s.Action : []]) : contains(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"], a)])
+    error_message = "Core Allow actions must be exactly the §17.3 set (GetItem, PutItem, UpdateItem, Query on the index)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s if s.Effect == "Allow" && anytrue([for r in s.Resource : strcontains(r, "oauth-state")])]) == 0
+    error_message = "Core must have no Allow statement on oauth-state (§17.3, T3)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect != "Allow" || !anytrue([for r in s.Resource : strcontains(r, "identity-handoff")]) || s.Action == ["dynamodb:PutItem"]])
+    error_message = "Core on identity-handoff must be PutItem only (T2, T4). Query, GetItem, UpdateItem, DeleteItem are denied."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect != "Allow" || !contains(s.Action, "dynamodb:Query") || alltrue([for r in s.Resource : endswith(r, "/index/pending-revoke-index")])])
+    error_message = "Core Query is allowed only on pending-revoke-index (T5, T6, T7)."
+  }
+
+  assert {
+    condition = alltrue([for a in [
+      "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
+      "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems",
+      "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction",
+    ] : !contains(flatten([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Allow" ? s.Action : []]), a)])
+    error_message = "Core must not be allowed DeleteItem, Scan, batch, transaction, ConditionCheckItem or PartiQL actions."
+  }
+
+  assert {
+    condition     = anytrue([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Deny" && contains(s.Action, "dynamodb:UpdateItem") && try(s.Condition["ForAnyValue:StringEquals"]["dynamodb:Attributes"], []) == ["ttl"]])
+    error_message = "Core must have a Deny on ttl writes (dynamodb:Attributes = ttl) for PutItem and UpdateItem. Limitation: attribute-name condition only."
+  }
+}
