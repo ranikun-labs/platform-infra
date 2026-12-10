@@ -9,10 +9,10 @@
 variable "u10_lambda_roles_enabled" {
   description = "Per-role switches for the U-10 Lambda execution roles (§17.3): oauth, mcp_resource, snapshot_revoke, snapshot_read. Keep all false until the Lambda PR is approved. All false plans nothing."
   type = object({
-    oauth           = bool
-    mcp_resource    = bool
-    snapshot_revoke = bool
-    snapshot_read   = bool
+    oauth           = optional(bool, false)
+    mcp_resource    = optional(bool, false)
+    snapshot_revoke = optional(bool, false)
+    snapshot_read   = optional(bool, false)
   })
   default = {
     oauth           = false

@@ -13,7 +13,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 | carelog migrate 실행 역할 (`dev-carelog-migrate-execution`, RPL-387) | 해당 없음 (신규) | `dev-carelog-migrate-execution` (실행 역할 상한) |
 
 - 이 정책들은 이전에 IaC 밖에서 수동으로 만들어졌다. 그래서 문서 변경이 git 리뷰를 거치지 않았고 drift가 보이지 않았다.
-- 이 root는 import 블록으로 기존 정책 8개를 가져온다. 리소스를 새로 만들지 않는다.
+- 이 root는 import 블록으로 기존 정책 8개를 가져온다(새로 만들지 않는다). U-10 상한 정책 2개(아래 절)는 새로 만든다.
 - `prevent_destroy = true`다. 정책을 지우면 그 경계를 쓰는 릴리즈 역할이 깨진다.
 
 ## U-10 Lambda 권한 경계 (신규 생성)

@@ -1320,6 +1320,29 @@ run "u10_lambda_oauth_and_mcp_only" {
   }
 }
 
+# Partial object: omitted switches default to false (optional(bool, false)). Only oauth and mcp_resource are given.
+run "u10_lambda_partial_switch_object_defaults_false" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled = {
+      oauth        = true
+      mcp_resource = true
+    }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = toset(keys(aws_iam_role.u10_lambda)) == toset(["oauth", "mcp_resource"]) && toset(keys(aws_iam_role_policy.u10_lambda)) == toset(["oauth", "mcp_resource"]) && toset(keys(aws_cloudwatch_log_group.u10_lambda)) == toset(["oauth", "mcp_resource"])
+    error_message = "Omitted switches must default to false: only oauth and mcp_resource may get a role, policy and log group."
+  }
+
+  assert {
+    condition     = var.u10_lambda_roles_enabled.snapshot_revoke == false && var.u10_lambda_roles_enabled.snapshot_read == false
+    error_message = "Omitted snapshot_revoke and snapshot_read must resolve to false."
+  }
+}
+
 # Flag on: trust is lambda.amazonaws.com only, every role carries the dev-platform-lambda boundary.
 run "u10_lambda_roles_trust_and_boundary" {
   command = plan
