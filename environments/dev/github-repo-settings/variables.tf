@@ -34,9 +34,10 @@ variable "repositories" {
     # ruleset 이름은 dev-protection이다. 실제 ruleset ID는 dev_ruleset_ids로 import한다(추정하지 않는다).
     "finance-harness-be" = {
       default_branch = "dev"
-      # RPL-499: 2026-12-09 live 조회로 dev 브랜치가 아직 없음을 확인했다(기본 브랜치 main). Terraform이 main에서 dev를 만든다.
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      # RPL-499: 기존 dev ruleset 29070602의 필수 체크 "test"가 dev ref 생성 자체를 막는다(GH013, bypass 0개).
+      # 그래서 Terraform이 만들지 않는다. Owner가 apply 전에 main HEAD에서 dev를 만든 뒤(런북 15번) import한다.
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       # TODO: 체크 이름 "test"는 dev-release-pr-ci.yml의 job id 기준이다. 첫 PR에서 체크 이름을 다시 확인한다.
       required_status_checks = ["test"]
@@ -100,45 +101,52 @@ variable "repositories" {
     # 필수 상태 체크는 비워 둔다(기존 main용 knowledge-check 등은 dev에 맞는지 확인되지 않았다. 후속 TODO).
     "harness-foundation-docs" = {
       default_branch      = "main"
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
     }
     "finance-harness-docs" = {
       default_branch      = "main"
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
     }
     "finance-harness-architecture" = {
       default_branch      = "main"
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
     }
     "carelog-architecture" = {
       default_branch      = "main"
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
     }
     "shared-ai-architecture" = {
       default_branch      = "main"
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
     }
     "react-product-foundation" = {
       default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
-      dev_branch_exists   = false
-      create_dev_branch   = true
+      dev_branch_exists   = true
+      create_dev_branch   = false
       dev_ruleset_enabled = true
       dev_ruleset_create  = true
+    }
+    # design-system: dev는 2026-12-10 cicd 세션이 main HEAD에서 만들었다(import만). 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 ruleset은 끈다.
+    "design-system" = {
+      default_branch      = "main"
+      dev_branch_exists   = true
+      create_dev_branch   = false
+      dev_ruleset_enabled = false
     }
   }
 }

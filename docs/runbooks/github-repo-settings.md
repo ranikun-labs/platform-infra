@@ -228,3 +228,8 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - 앱 설치 범위: 토큰 발급 대상 저장소 목록이 11개로 늘었다. Owner가 App 설치 범위에 신규 6개를 추가하기 전에는 plan·apply의 토큰 발급이 실패한다(fail-closed).
 - 권한 확대(Owner 결정 2026-12-09): apply 토큰의 contents를 write로 올렸다. dev 브랜치 생성(git ref 생성)에 필요하다. plan은 읽기 그대로다. Owner는 App 설치 권한에 Contents RW를 주고 신규 6개를 설치 범위에 더해야 한다. 그 전에는 토큰 발급이 실패해 아무것도 바뀌지 않는다(fail-closed).
 - apply 전 확인: finance-harness-be의 `FINANCE_DEV_AUTO_RELEASE_ENABLED` 등 자동 배포 변수가 false 또는 미설정인지 본다. dev 브랜치가 생기는 push가 `dev-release.yml`을 트리거할 수 있다(게이트가 fail-closed지만 값은 미확인).
+- 범위 정합화(2026-12-10, Owner "진행"):
+  - cicd 세션이 dev 브랜치를 main HEAD에서 직접 만들었다(git push). 대상: harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation, design-system. Terraform은 이 브랜치를 import만 한다(`dev_branch_exists = true`, `create_dev_branch = false`).
+  - finance-harness-be: 기존 dev ruleset 29070602의 필수 체크 "test"가 dev ref 생성 자체를 막는다(GH013, bypass 없음). Owner가 apply 전에 ruleset을 잠시 끄거나(enforcement disabled) 우회를 넣고 main HEAD에서 dev를 만든 뒤 원래대로 되돌린다. 그 전에는 plan을 실행하지 않는다(기본 브랜치 dev 전환이 실패한다).
+  - design-system을 추가했다(기본 브랜치 main 유지, ruleset 끔). 비공개 저장소라 무료 플랜에서 ruleset API가 403이다.
+  - 권한 축소: 브랜치를 Terraform이 만들지 않으므로 apply 토큰의 contents를 다시 읽기로 돌렸다. App에 Contents 쓰기는 필요 없다. 토큰 대상 저장소는 12개다.
