@@ -27,7 +27,11 @@ on:
         default: false
         type: boolean
       db_applied_sha:
-        description: Commit up to which DB migrations are confirmed applied (caller passes the repository variable DB_APPLIED_SHA_<SERVICE>, updated by an operator after running migrations). Used only when migration_path_regex is set. Empty, all-zero or unreachable skips the deploy.
+        description: Commit up to which DB migrations are confirmed applied (caller passes the repository variable DB_APPLIED_SHA_<SERVICE>, updated by an operator after running migrations). Used only when migration_path_regex is set and db_applied_sha_ssm_parameter is empty. Empty, all-zero or unreachable skips the deploy.
+        default: ''
+        type: string
+      db_applied_sha_ssm_parameter:
+        description: Name of the SSM String parameter that holds the confirmed applied DB SHA (RPL-387, preferred over the repository variable). Read with the deployer role in the deploy job. When set, db_applied_sha is ignored. A read failure, a placeholder, an empty, all-zero or non-SHA value fails the deploy (fail-closed). Used only when migration_path_regex is set. Empty keeps db_applied_sha.
         default: ''
         type: string
       migration_path_regex:
@@ -136,6 +140,7 @@ jobs:
           DEPLOY_REF: ${{ inputs.deploy_ref }}
           REQUIRE_CURRENT_DEV_TIP: ${{ inputs.require_current_dev_tip }}
           DB_APPLIED_SHA: ${{ inputs.db_applied_sha }}
+          DB_APPLIED_SHA_SSM_PARAMETER: ${{ inputs.db_applied_sha_ssm_parameter }}
           MIGRATION_PATH_REGEX: ${{ inputs.migration_path_regex }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -172,10 +177,18 @@ jobs:
           # migrations. Every skip keeps the base unchanged, so later pushes keep skipping until an operator confirms.
           if [[ -n "$MIGRATION_PATH_REGEX" ]]; then
             zero_sha=0000000000000000000000000000000000000000
+            applied_sha="$DB_APPLIED_SHA"
+            if [[ -n "$DB_APPLIED_SHA_SSM_PARAMETER" ]]; then
+              # SSM is the single source (RPL-387). Fail-closed: a read error, a placeholder or any non-SHA value blocks
+              # the deploy. It does not skip, because the operator seed is missing and must be fixed first.
+              [[ "$DB_APPLIED_SHA_SSM_PARAMETER" =~ ^/[A-Za-z0-9_./-]+$ ]] || { echo "Deploy blocked: db_applied_sha_ssm_parameter has an invalid format" >&2; exit 1; }
+              applied_sha=$(aws ssm get-parameter --name "$DB_APPLIED_SHA_SSM_PARAMETER" --query 'Parameter.Value' --output text) || { echo "Deploy blocked: unable to read the applied DB SHA from SSM parameter $DB_APPLIED_SHA_SSM_PARAMETER" >&2; exit 1; }
+              [[ "$applied_sha" =~ ^[0-9a-f]{40}$ && "$applied_sha" != "$zero_sha" ]] || { echo "Deploy blocked: the applied DB SHA in SSM is a placeholder, empty, all-zero or not a full commit SHA; seed it after the migration is verified" >&2; exit 1; }
+            fi
             applied_known=false
             # Must exist AND be an ancestor of test_sha. Mere existence is not enough: after a history rewrite or from
             # another branch, the object can exist while the diff base is not on this commit's history.
-            if [[ "$DB_APPLIED_SHA" =~ ^[0-9a-f]{40}$ && "$DB_APPLIED_SHA" != "$zero_sha" ]] && git cat-file -e "${DB_APPLIED_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$DB_APPLIED_SHA" "$TEST_SHA" 2>/dev/null; then
+            if [[ "$applied_sha" =~ ^[0-9a-f]{40}$ && "$applied_sha" != "$zero_sha" ]] && git cat-file -e "${applied_sha}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$applied_sha" "$TEST_SHA" 2>/dev/null; then
               applied_known=true
             fi
             if [[ "$applied_known" != true ]]; then
@@ -184,7 +197,7 @@ jobs:
               emit_mode skipped
               exit 0
             fi
-            changed=$(git diff --name-only --no-renames "$DB_APPLIED_SHA" "$TEST_SHA")
+            changed=$(git diff --name-only --no-renames "$applied_sha" "$TEST_SHA")
             rc=0
             grep -E -- "$MIGRATION_PATH_REGEX" >/dev/null <<<"$changed" || rc=$?
             (( rc <= 1 )) || { echo "Deploy blocked: migration_path_regex is not a valid extended regular expression" >&2; exit 1; }

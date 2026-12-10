@@ -163,3 +163,42 @@ run "migrate_task_contract" {
     error_message = "Migrate task must keep Flyway validate-on-migrate=true, clean-disabled=true and out-of-order=false."
   }
 }
+
+# RPL-387 W1: one SSM parameter for the applied migration SHA. Terraform owns the name and type only; the value is
+# ignored after create (lifecycle), so no real SHA is ever in Terraform state or code.
+run "db_applied_sha_parameter_contract" {
+  command = plan
+  assert {
+    condition     = aws_ssm_parameter.db_applied_sha.name == "/ranikun/dev/carelog/db-applied-sha"
+    error_message = "The applied-SHA parameter name must be /ranikun/dev/carelog/db-applied-sha."
+  }
+  assert {
+    condition     = aws_ssm_parameter.db_applied_sha.type == "String"
+    error_message = "The applied-SHA parameter must be a String (not SecureString)."
+  }
+  assert {
+    condition     = aws_ssm_parameter.db_applied_sha.value == "PLACEHOLDER-SEED-REQUIRED" && !can(regex("^[0-9a-f]{40}$", aws_ssm_parameter.db_applied_sha.value))
+    error_message = "The seeded value must be a non-SHA placeholder. A real SHA must never be committed."
+  }
+}
+
+# The grant is the carelog deployer role only, GetParameter and PutParameter, on exactly the parameter ARN.
+run "db_applied_sha_deployer_grant_contract" {
+  command = plan
+  assert {
+    condition     = aws_iam_role_policy.deployer_db_applied_sha.role == "ranikun-carelog-dev-api-github-deployer"
+    error_message = "The applied-SHA grant must attach to the carelog deployer role only."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deployer_db_applied_sha.statement : s.actions])) == toset(["ssm:GetParameter", "ssm:PutParameter"])
+    error_message = "The deployer grant must allow exactly ssm:GetParameter and ssm:PutParameter."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deployer_db_applied_sha.statement : s.resources])) == toset(["arn:aws:ssm:us-east-1:123456789012:parameter/ranikun/dev/carelog/db-applied-sha"])
+    error_message = "The deployer grant must be scoped to exactly the carelog applied-SHA parameter ARN (no wildcard)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deployer_db_applied_sha.statement) == 1
+    error_message = "The deployer grant must be a single statement."
+  }
+}
