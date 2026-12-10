@@ -84,7 +84,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
   - 둘 중 하나라도 있으면: platform-infra를 Claude App 설치에서 제거하거나, Owner가 위험을 명시적으로 수락하고 그 결정을 기록한다.
 - 잔여 위험: 승인자가 Owner 한 명이므로, Owner 계정이 침해되면 승인 경계도 함께 무너진다. self-review를 끄는 것은 이 위험을 줄이지 않는다(검토자가 1명이면 어차피 같은 사람이다).
 - 단기 토큰: 각 job이 `actions/create-github-app-token`으로 설치 토큰을 새로 만든다. 장기 개인키는 plan 파일과 state에 들어가지 않는다.
-  - 토큰은 `repositories`로 12개 저장소에만 범위를 좁힌다(RPL-499 전에는 5개). plan job은 읽기, apply job은 쓰기 권한을 받는다.
+  - 토큰은 `repositories`로 13개 저장소에만 범위를 좁힌다(RPL-499 전에는 5개). plan job은 읽기, apply job은 쓰기 권한을 받는다.
   - `github_token` 변수는 `ephemeral = true`다. 저장된 plan을 apply할 때 새 토큰을 넣어도 충돌하지 않는다(Terraform 1.10+).
 - AWS 인증(F2): S3 state를 읽고 쓰려면 AWS 역할이 필요하다. 이 PR은 전용 OIDC 역할을 코드로 추가했다(Owner 결정 2026-12-08).
   - 역할: `ranikun-dev-github-settings-state`. 신뢰는 `dev-github-settings` environment의 sub 하나뿐이다(immutable ID 형식, 기존 CI 역할과 같은 패턴).
@@ -103,12 +103,12 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
    - 권한(Repository permissions): Administration RW, Contents R, Metadata R, Actions R. 이 넷만 둔다(Contents 쓰기는 주지 않는다. dev 브랜치는 Terraform 밖에서 만들고 import만 한다)(Environments, Variables, Deployments는 주지 않는다).
      - environment와 배포 브랜치 정책 endpoint는 Administration 권한이 필요하다. Environments 권한은 environment secret·variable용이라 필요 없다.
      - Actions 읽기는 provider가 environment와 배포 브랜치 정책을 읽을 때 쓴다(7번).
-   - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소. RPL-499부터는 15번의 신규 7개(문서 5곳, react-product-foundation, design-system)를 더한 12개
+   - 설치 대상: finance-harness-be, platform-services, carelog-be, carelog-fe, finance-harness-fe 5개 저장소. RPL-499부터는 15번의 신규 7개(문서 5곳, react-product-foundation, design-system)를 더하고 oh-my-ai를 더한 13개
    - Variables 권한은 필요 없다(이 코드는 Actions 변수를 관리하지 않는다).
    - 확인(RPL-402): App이 `platform-infra`에 설치되어 있지 않은지 확인한다. 설치 목록에 `platform-infra`가 없어야 한다.
      - 이유: App 권한(Administration RW 등)은 App 단위다. 이 저장소 범위를 막는 것은 설치 범위뿐이다. 설치되어 있으면 CI가 이 environment의 보호 규칙을 스스로 바꿀 수 있다.
      - 참고: 보호 검사 스크립트는 `github.token`으로 읽으므로 이 App 설치 여부와 무관하다. 이 항목은 쓰기 경계를 위한 것이다.
-     - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(12개 저장소만 선택, RPL-499 전에는 5개).
+     - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(13개 저장소만 선택, RPL-499 전에는 5개).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)
 5. bootstrap root(`environments/dev/github-terraform-apply`)를 Owner가 plan과 apply한다. 이 apply는 IAM 변경이므로 별도 승인이다. 생성된 역할 ARN을 3번 변수에 넣는다.
@@ -183,7 +183,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ## 11. 운영 규칙
 
-- 이 12개 저장소의 기본 브랜치, dev 브랜치, environment, dev ruleset을 GitHub 화면에서 직접 바꾸지 않는다.
+- 이 13개 저장소의 기본 브랜치, dev 브랜치, environment, dev ruleset을 GitHub 화면에서 직접 바꾸지 않는다.
   바꿔야 하면 이 코드를 PR로 고친 뒤 apply한다. 화면에서 바꾸면 다음 plan에서 드리프트로 보인다.
 - environment의 `environments` 목록에서 항목을 빼지 않는다. 환경 삭제는 그 환경의 secrets·variables까지 지운다. `prevent_destroy`로 막혀 있다.
 - apply는 main에서만 실행한다.
@@ -228,14 +228,14 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - dev-protection ruleset: 문서 5곳과 react-product-foundation에 새로 만든다(`dev_ruleset_create`, 기존 ID 없음). 내용은 PR 필수, 승인 0건(`var.dev_required_approvals` 기본값 0), 필수 체크 없음, 우회 없음이다. design-system은 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 만들지 않는다.
 - apply 전 확인: 문서 6곳(문서 5곳과 react-product-foundation)에 이름이 `dev-protection`인 ruleset이 이미 있으면 create가 충돌한다. 2026-12-10 조회 결과 기존 ruleset은 `knowledge-check required`뿐이었다(이름이 달라 충돌 없음). apply 직전에 다시 확인한다.
 - 제외: platform-infra. 이 저장소는 main push가 DEV 인프라 apply와 이 설정 apply의 기준이고, 배포 environment가 main 전용이며, App 설치 대상에서 제외하는 것이 쓰기 경계다(4번, 5번 2번 항목). 제외 제안은 PR 본문에 있다.
-- 앱 설치 범위: 토큰 발급 대상 저장소 목록이 12개로 늘었다. Owner가 App 설치 범위에 신규 7개를 추가하기 전에는 plan·apply의 토큰 발급이 실패한다(fail-closed).
+- 앱 설치 범위: 토큰 발급 대상 저장소 목록이 13개로 늘었다(oh-my-ai 포함). Owner가 App 설치 범위에 신규 7개를 추가하기 전에는 plan·apply의 토큰 발급이 실패한다(fail-closed).
 - 권한 이력: 2026-12-09에 apply 토큰의 contents를 write로 올렸다가(Terraform이 브랜치를 만들 계획), 2026-12-10에 브랜치를 Terraform 밖에서 만들기로 바꾸면서 read로 되돌렸다. 현재 App에 Contents 쓰기 권한은 필요 없다.
 - apply 전 확인: finance-harness-be의 `FINANCE_DEV_AUTO_RELEASE_ENABLED` 등 자동 배포 변수가 false 또는 미설정인지 본다. dev 브랜치가 생기는 push가 `dev-release.yml`을 트리거할 수 있다(게이트가 fail-closed지만 값은 미확인).
 - 범위 정합화(2026-12-10, Owner "진행"):
   - cicd 세션이 dev 브랜치를 main HEAD에서 직접 만들었다(git push). 대상: harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation, design-system. Terraform은 이 브랜치를 import만 한다(`dev_branch_exists = true`, `create_dev_branch = false`).
   - finance-harness-be: 기존 dev ruleset 29070602의 필수 체크 "test"가 dev ref 생성 자체를 막는다(GH013, bypass 없음). Owner가 apply 전에 ruleset을 잠시 끄거나(enforcement disabled) 우회를 넣고 main HEAD에서 dev를 만든 뒤 원래대로 되돌린다. 그 전에는 plan을 실행하지 않는다(기본 브랜치 dev 전환이 실패한다).
   - design-system을 추가했다(기본 브랜치 main 유지, ruleset 끔). 비공개 저장소라 무료 플랜에서 ruleset API가 403이다.
-  - 권한 축소: 브랜치를 Terraform이 만들지 않으므로 apply 토큰의 contents를 다시 읽기로 돌렸다. App에 Contents 쓰기는 필요 없다. 토큰 대상 저장소는 12개다.
+  - 권한 축소: 브랜치를 Terraform이 만들지 않으므로 apply 토큰의 contents를 다시 읽기로 돌렸다. App에 Contents 쓰기는 필요 없다. 토큰 대상 저장소는 13개다(oh-my-ai 포함).
 
 ## 16. oh-my-ai 브랜치 보호 (RPL-499, RPL-393 comment 11415)
 
@@ -311,8 +311,18 @@ gh api repos/ranikun-labs/oh-my-ai/rulesets --jq '.[] | "\(.name) \(.enforcement
 
 0. 전제: GitHub App 설치 범위에 `oh-my-ai`를 추가한다(아래 차단 항목 1).
 1. protect-master 대상을 master로 고정한다(위 (a)~(c)). 점검 1이 `일치`인지 본다.
-2. main을 승인된 SHA에서 만들고 dev를 같은 SHA에 맞춘다.
-   - 이 시점에는 protect-dev가 아직 없다. 그래서 dev를 force push로 옮겨도 막히지 않는다.
+2. dev 재정렬과 main 생성. 별도 Owner 승인이 필요하다. protect-dev가 없는 이 시점에만 한다.
+   - (a) 승인 기록에 이전 dev SHA(`<previous>`)와 목표 SHA(`<target>`)를 정확히 적는다. 목표 SHA는 이 런북에 고정하지 않는다. Owner 승인에서 받는다.
+   - (b) 실행 전 확인. 하나라도 다르면 중단하고 Owner에게 다시 확인한다.
+     - 백업 ref가 이전 dev SHA를 가리키는지 본다: `git ls-remote origin claude/affectionate-darwin-cmqwsu-dev-backup-20261210 chore/archive-dev-20261202`
+     - 현재 dev가 이전 dev SHA인지 본다: `git ls-remote origin refs/heads/dev`
+     - 목표 SHA의 필수 체크(`All scripts/test-* on Node 22`, `validate-source`)가 success인지 본다: `gh api repos/ranikun-labs/oh-my-ai/commits/<target>/check-runs --jq '.check_runs[] | {name, conclusion}'`
+   - (c) dev와 master는 공통 조상이 없다(`git merge-base`가 빈 결과). 그래서 dev의 고유 변경은 이 재정렬로 옮겨지지 않는다. 옮기는 일은 RPL-499 하위 작업으로 따로 추적한다. `--allow-unrelated-histories`로 병합하지 않는다.
+   - (d) dev를 목표 SHA로 옮긴다. lease로 이전 SHA를 확인한다: `git push --force-with-lease=dev:<previous> origin <target>:refs/heads/dev`. protect-dev(3단계)를 만들기 전에 해야 한다. 만든 뒤에는 ruleset이 force push를 막는다.
+   - (e) main을 새 ref로 만든다(force 없음): `git push origin <target>:refs/heads/main`
+   - (f) 검증: `git ls-remote origin refs/heads/dev refs/heads/main`에서 두 ref가 모두 목표 SHA인지 본다.
+     - 롤백(dev): `git push --force-with-lease=dev:<target> origin <previous>:refs/heads/dev`. 이전 SHA는 백업 ref에서 확인한다. 3단계 전에만 된다. 3단계 뒤에는 protect-dev가 막으므로 ruleset 일시 중지를 별도 승인해야 한다.
+     - 롤백(main): main은 새로 만든 ref라 삭제가 필요하다. 별도 Owner 승인으로 한다.
    - 기본 브랜치는 아직 master다. 이 단계에서 바꾸지 않는다.
 3. Terraform apply로 protect-main·protect-dev를 만든다. import는 없다.
    - plan에 생성 2개 외의 변경(특히 `oh-my-ai/protect-master`)이 있으면 중단한다.
