@@ -1,0 +1,218 @@
+# U-10 Lambda 4종의 최소 DynamoDB 권한 (design: platform-v2-auth-contract.md §17.3, §17.2.a–d, §9.6.1).
+# Roles only. No Lambda functions are created here, and nothing is deployed by this file.
+# All four roles are gated behind enable_u10_lambda_roles (default false), so the current DEV plan creates nothing.
+# Each role is a separate function role (§9.6.6, O-14). Allow-list only: anything not listed is implicitly denied.
+# Table and index ARNs are built from the Terraform-created table names, so nothing is hand-typed (§17.1).
+
+variable "enable_u10_lambda_roles" {
+  description = "Create the four U-10 Lambda execution roles (§17.3). Keep false until the Lambda PR is approved. With false the plan creates nothing."
+  type        = bool
+  default     = false
+}
+
+variable "lambda_permissions_boundary_arn" {
+  description = "ARN of /dev-boundary/dev-platform-lambda, created in environments/dev/release-boundaries. Required when enable_u10_lambda_roles is true. Null keeps the plan empty."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.lambda_permissions_boundary_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/dev-platform-lambda$", var.lambda_permissions_boundary_arn))
+    error_message = "lambda_permissions_boundary_arn must be null or the dev-platform-lambda boundary ARN under /dev-boundary/."
+  }
+}
+
+locals {
+  # Function names are placeholders. Naming is not defined in §17, and the Lambda PR must use the same names,
+  # because the log group path /aws/lambda/<name> is derived from them (see open questions in the PR).
+  u10_lambda_functions = {
+    oauth           = "${local.platform_table_env}-platform-oauth"
+    mcp_resource    = "${local.platform_table_env}-platform-mcp-resource"
+    snapshot_revoke = "${local.platform_table_env}-platform-snapshot-revoke"
+    snapshot_read   = "${local.platform_table_env}-platform-snapshot-read"
+  }
+
+  u10_ddb_arn_prefix = "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table"
+
+  u10_account_status_arn      = "${local.u10_ddb_arn_prefix}/${aws_dynamodb_table.account_status.name}"
+  u10_identity_handoff_arn    = "${local.u10_ddb_arn_prefix}/${aws_dynamodb_table.identity_handoff.name}"
+  u10_oauth_state_arn         = "${local.u10_ddb_arn_prefix}/${aws_dynamodb_table.oauth_state.name}"
+  u10_snapshot_revocation_arn = "${local.u10_ddb_arn_prefix}/${aws_dynamodb_table.snapshot_session_revocation.name}"
+  u10_oauth_state_index_arns  = [for n in ["grantId-index", "uid-index", "userCode-index"] : "${local.u10_oauth_state_arn}/index/${n}"]
+
+  u10_lambda_assume_role_json = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "LambdaAssume"
+      Effect    = "Allow"
+      Action    = ["sts:AssumeRole"]
+      Principal = { Service = ["lambda.amazonaws.com"] }
+    }]
+  })
+
+  # Own log group only: /aws/lambda/<function>. Only stream create and event write. No CreateLogGroup (see open questions).
+  u10_log_group_arn = { for k, fn in local.u10_lambda_functions : k => "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:/aws/lambda/${fn}:*" }
+
+  u10_lambda_policies = {
+    # OAuth Lambda (§17.3): account-status read, handoff consume only, oauth-state token/grant access, index Query.
+    oauth = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "OwnLogGroupWrite"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = [local.u10_log_group_arn.oauth]
+        },
+        {
+          # ConsistentRead is an app rule (no IAM key for it). PutItem and all writes are denied.
+          Sid      = "AccountStatusGetOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = [local.u10_account_status_arn]
+        },
+        {
+          # §17.2.b: one conditional UpdateItem consumes the nonce. ReturnValues must be ALL_NEW (returns accountId).
+          # No GetItem and no PutItem (Core writes nonces).
+          Sid       = "IdentityHandoffConsumeOnly"
+          Effect    = "Allow"
+          Action    = ["dynamodb:UpdateItem"]
+          Resource  = [local.u10_identity_handoff_arn]
+          Condition = { StringEquals = { "dynamodb:ReturnValues" = ["ALL_NEW"] } }
+        },
+        {
+          # §17.3: token, code, session, interaction and grant records. DeleteItem is for token-row cleanup only.
+          # ConditionCheckItem is for the grant check inside a transaction (T11).
+          Sid      = "OauthStateRecordAccess"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
+          Resource = [local.u10_oauth_state_arn]
+        },
+        {
+          # §17.3: Query on the three indexes. Verification never uses them (§4.7), but the matrix allows them (T12).
+          Sid      = "OauthStateIndexQuery"
+          Effect   = "Allow"
+          Action   = ["dynamodb:Query"]
+          Resource = local.u10_oauth_state_index_arns
+        },
+        {
+          # Narrowing beyond the matrix (contract §17.3 says IAM cannot block Grant deletes). Grant# rows are never
+          # deleted (§17.2.c, PR #415), so IAM denies DeleteItem on them. The table-level Allow above still covers token rows.
+          Sid       = "DenyGrantRecordDelete"
+          Effect    = "Deny"
+          Action    = ["dynamodb:DeleteItem"]
+          Resource  = [local.u10_oauth_state_arn]
+          Condition = { "ForAnyValue:StringLike" = { "dynamodb:LeadingKeys" = ["Grant#*"] } }
+        },
+      ]
+    }
+
+    # MCP resource Lambda (§17.3, §4.7): read only. oauth-state reads limited to AccessToken# and Grant# keys.
+    mcp_resource = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "OwnLogGroupWrite"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = [local.u10_log_group_arn.mcp_resource]
+        },
+        {
+          Sid      = "AccountStatusGetOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = [local.u10_account_status_arn]
+        },
+        {
+          Sid       = "OauthStateGetAccessTokenAndGrantKeys"
+          Effect    = "Allow"
+          Action    = ["dynamodb:GetItem"]
+          Resource  = [local.u10_oauth_state_arn]
+          Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["AccessToken#*", "Grant#*"] } }
+        },
+      ]
+    }
+
+    # Revoke Lambda (§17.2.d, §9.6.1, O-14): one UpdateItem on the revocation table. Attribute and ReturnValues
+    # conditions from §17.2.d. ttl is not in the attribute list, so it cannot be written.
+    snapshot_revoke = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "OwnLogGroupWrite"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = [local.u10_log_group_arn.snapshot_revoke]
+        },
+        {
+          Sid      = "SnapshotRevocationUpdateOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:UpdateItem"]
+          Resource = [local.u10_snapshot_revocation_arn]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "sid", "revokedAt", "serverRevokeState", "pendingRevoke"] }
+            StringEquals                = { "dynamodb:ReturnValues" = ["NONE"] }
+          }
+        },
+      ]
+    }
+
+    # Snapshot read Lambda (§17.3): GetItem only. account-status returns only revokedAfter (N2, M-19, MUST).
+    snapshot_read = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "OwnLogGroupWrite"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = [local.u10_log_group_arn.snapshot_read]
+        },
+        {
+          Sid       = "AccountStatusGetRevokedAfterOnly"
+          Effect    = "Allow"
+          Action    = ["dynamodb:GetItem"]
+          Resource  = [local.u10_account_status_arn]
+          Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["revokedAfter"] } }
+        },
+        {
+          Sid      = "SnapshotRevocationGetOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = [local.u10_snapshot_revocation_arn]
+        },
+      ]
+    }
+  }
+}
+
+# Roles are created only when enable_u10_lambda_roles is true. The precondition makes a missing boundary fail
+# the plan, instead of silently creating a role without a boundary.
+resource "aws_iam_role" "u10_lambda" {
+  for_each             = var.enable_u10_lambda_roles ? local.u10_lambda_functions : {}
+  name                 = "${each.value}-exec"
+  assume_role_policy   = local.u10_lambda_assume_role_json
+  permissions_boundary = var.lambda_permissions_boundary_arn
+  tags                 = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.lambda_permissions_boundary_arn != null
+      error_message = "lambda_permissions_boundary_arn is required when enable_u10_lambda_roles is true."
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "u10_lambda" {
+  for_each = var.enable_u10_lambda_roles ? local.u10_lambda_functions : {}
+  name     = "${each.value}-dynamodb"
+  role     = aws_iam_role.u10_lambda[each.key].name
+  policy   = jsonencode(local.u10_lambda_policies[each.key])
+}
+
+output "u10_lambda_policy_json" {
+  description = "Inline identity policies for the four U-10 Lambda roles, keyed oauth, mcp_resource, snapshot_revoke, snapshot_read. Not secrets. Reviewed in plan and tests."
+  value       = { for k, p in local.u10_lambda_policies : k => jsonencode(p) }
+}
+
+output "u10_lambda_role_arns" {
+  description = "ARNs of the U-10 Lambda roles. Empty map while enable_u10_lambda_roles is false."
+  value       = { for k, r in aws_iam_role.u10_lambda : k => r.arn }
+}

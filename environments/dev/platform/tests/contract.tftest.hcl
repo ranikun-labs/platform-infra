@@ -1269,3 +1269,195 @@ run "core_task_boundary_arn_must_be_platform_boundary" {
   }
   expect_failures = [var.core_task_permissions_boundary_arn]
 }
+
+# U-10 Lambda roles (§17.3). Flag default false: the plan must create no role and no policy.
+run "u10_lambda_roles_off_by_default_create_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_role.u10_lambda) == 0 && length(aws_iam_role_policy.u10_lambda) == 0
+    error_message = "With enable_u10_lambda_roles = false (default) no Lambda role or role policy may be planned (DEV stays No changes)."
+  }
+
+  assert {
+    condition     = length(output.u10_lambda_role_arns) == 0 && length(output.u10_lambda_policy_json) == 4
+    error_message = "Flag off: no role ARNs, but the four policy documents must still be computed for review."
+  }
+}
+
+# Flag on: trust is lambda.amazonaws.com only, every role carries the dev-platform-lambda boundary.
+run "u10_lambda_roles_trust_and_boundary" {
+  command = plan
+
+  variables {
+    enable_u10_lambda_roles         = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = length(aws_iam_role.u10_lambda) == 4 && length(aws_iam_role_policy.u10_lambda) == 4
+    error_message = "Flag on: exactly four roles and four inline policies (oauth, mcp_resource, snapshot_revoke, snapshot_read)."
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_iam_role.u10_lambda : r.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"])
+    error_message = "Every U-10 Lambda role must carry the dev-platform-lambda permissions boundary."
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_iam_role.u10_lambda : length(jsondecode(r.assume_role_policy).Statement) == 1 && jsondecode(r.assume_role_policy).Statement[0].Principal == { Service = ["lambda.amazonaws.com"] } && jsondecode(r.assume_role_policy).Statement[0].Action == ["sts:AssumeRole"]])
+    error_message = "Trust must be exactly sts:AssumeRole for lambda.amazonaws.com (one statement, no other principal)."
+  }
+
+  assert {
+    condition     = alltrue([for k, r in aws_iam_role.u10_lambda : r.name == "${local.u10_lambda_functions[k]}-exec"])
+    error_message = "Role names must be <function>-exec, derived from the function names."
+  }
+}
+
+# Flag on without a boundary must fail the plan (no role without a boundary).
+run "u10_lambda_boundary_required_when_enabled" {
+  command = plan
+
+  variables {
+    enable_u10_lambda_roles         = true
+    lambda_permissions_boundary_arn = null
+  }
+
+  expect_failures = [aws_iam_role.u10_lambda]
+}
+
+run "u10_lambda_boundary_must_be_dev_platform_lambda" {
+  command = plan
+
+  variables {
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/other-boundary"
+  }
+
+  expect_failures = [var.lambda_permissions_boundary_arn]
+}
+
+# Allowed actions per role. Compares the distinct DynamoDB Allow actions with the exact §17.3 set.
+run "u10_lambda_allowed_dynamodb_actions_match_section_17_3" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(distinct([for a in flatten([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Effect == "Allow" ? s.Action : []]) : a if startswith(a, "dynamodb:")]))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]))
+    error_message = "OAuth Lambda Allow actions must be exactly the §17.3 set (GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem on oauth-state; Query on indexes; UpdateItem on handoff; GetItem on account-status)."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct([for a in flatten([for s in jsondecode(output.u10_lambda_policy_json["mcp_resource"]).Statement : s.Effect == "Allow" ? s.Action : []]) : a if startswith(a, "dynamodb:")]))) == jsonencode(["dynamodb:GetItem"])
+    error_message = "MCP resource Lambda: GetItem only (§17.3)."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct([for a in flatten([for s in jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement : s.Effect == "Allow" ? s.Action : []]) : a if startswith(a, "dynamodb:")]))) == jsonencode(["dynamodb:UpdateItem"])
+    error_message = "Revoke Lambda: UpdateItem only, one statement on the revocation table (§17.3, T16)."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct([for a in flatten([for s in jsondecode(output.u10_lambda_policy_json["snapshot_read"]).Statement : s.Effect == "Allow" ? s.Action : []]) : a if startswith(a, "dynamodb:")]))) == jsonencode(["dynamodb:GetItem"])
+    error_message = "Snapshot read Lambda: GetItem only (§17.3, T18, T19)."
+  }
+}
+
+# Denies: no Scan, batch, transaction or PartiQL in any role. DeleteItem only on the OAuth role.
+run "u10_lambda_denies_scan_batch_transaction_partiql_and_delete" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for a in ["dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction"] : !contains(flatten([for s in jsondecode(p).Statement : s.Effect == "Allow" ? s.Action : []]), a)])])
+    error_message = "No U-10 Lambda role may be allowed Scan, batch, transaction or PartiQL actions (§17.3)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : k == "oauth" || !contains(flatten([for s in jsondecode(p).Statement : s.Effect == "Allow" ? s.Action : []]), "dynamodb:DeleteItem")])
+    error_message = "DeleteItem is allowed only to the OAuth Lambda (token cleanup, §17.3). MCP, revoke and snapshot-read must not have it."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s if s.Effect == "Deny" && contains(s.Action, "dynamodb:DeleteItem") && try(s.Condition["ForAnyValue:StringLike"]["dynamodb:LeadingKeys"], []) == ["Grant#*"]]) == 1
+    error_message = "OAuth role must carry an explicit Deny on DeleteItem for Grant# keys (grant rows are never deleted, §17.2.c)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for s in jsondecode(p).Statement : s.Effect == "Allow" || contains(s.Action, "dynamodb:DeleteItem")])])
+    error_message = "Only the Grant# DeleteItem Deny is a Deny statement. No other Deny may be listed for DeleteItem."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for s in jsondecode(p).Statement : s.Effect == "Allow" ? !contains(s.Action, "dynamodb:Query") || alltrue([for r in s.Resource : strcontains(r, "/index/")]) : true])])
+    error_message = "Query is allowed only on index ARNs (§17.3). No Query on a base table."
+  }
+}
+
+# Resource scoping: no wildcard DynamoDB resource, and each role touches only the tables §17.3 names.
+run "u10_lambda_resources_scoped_no_wildcard_tables" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for s in jsondecode(p).Statement : alltrue([for r in s.Resource : !(strcontains(r, "dynamodb") && strcontains(r, "*"))])])])
+    error_message = "No DynamoDB resource may contain a wildcard (no wildcard tables or indexes)."
+  }
+
+  assert {
+    condition     = !strcontains(output.u10_lambda_policy_json["oauth"], "snapshot-session-revocation") && !strcontains(output.u10_lambda_policy_json["mcp_resource"], "snapshot-session-revocation") && !strcontains(output.u10_lambda_policy_json["snapshot_read"], "oauth-state") && !strcontains(output.u10_lambda_policy_json["snapshot_read"], "identity-handoff")
+    error_message = "OAuth must not touch the revocation table (§17.3). Snapshot read must not touch oauth-state or identity-handoff."
+  }
+
+  assert {
+    condition     = !strcontains(output.u10_lambda_policy_json["mcp_resource"], "identity-handoff") && !strcontains(output.u10_lambda_policy_json["snapshot_revoke"], "account-status") && !strcontains(output.u10_lambda_policy_json["snapshot_revoke"], "oauth-state") && !strcontains(output.u10_lambda_policy_json["snapshot_revoke"], "identity-handoff")
+    error_message = "MCP must not touch identity-handoff. Revoke must touch only snapshot-session-revocation (§9.6.1, T17)."
+  }
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["oauth"]).Statement[2].Condition.StringEquals["dynamodb:ReturnValues"] == ["ALL_NEW"]
+    error_message = "OAuth consume UpdateItem must use ReturnValues ALL_NEW (§17.2.b, accountId)."
+  }
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["mcp_resource"]).Statement[2].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["AccessToken#*", "Grant#*"]
+    error_message = "MCP oauth-state GetItem must be limited to AccessToken# and Grant# keys (§17.3)."
+  }
+}
+
+# Revoke role: UpdateItem with the §17.2.d attribute and ReturnValues conditions. ttl must not be in the list.
+run "u10_lambda_revoke_conditions_match_section_17_2d" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"])) == jsonencode(sort(["accountId", "sid", "revokedAt", "serverRevokeState", "pendingRevoke"]))
+    error_message = "Revoke UpdateItem attributes must be exactly accountId, sid, revokedAt, serverRevokeState, pendingRevoke (ttl excluded, §17.2.d)."
+  }
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement[1].Condition.StringEquals["dynamodb:ReturnValues"] == ["NONE"]
+    error_message = "Revoke UpdateItem must require ReturnValues NONE (§17.2.d)."
+  }
+
+  assert {
+    condition     = !contains(jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], "ttl")
+    error_message = "ttl must never be writable by the revoke role (§17.2.d)."
+  }
+}
+
+# Snapshot read: account-status reads only revokedAfter (N2, M-19, MUST).
+run "u10_lambda_snapshot_read_limited_to_revoked_after" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["snapshot_read"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] == ["revokedAfter"]
+    error_message = "Snapshot read account-status GetItem must be limited to the revokedAfter attribute (N2, M-19)."
+  }
+}
+
+# CloudWatch Logs: each role writes only to its own /aws/lambda/<function> log group.
+run "u10_lambda_logs_scoped_to_own_log_group" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for k, fn in local.u10_lambda_functions : jsondecode(output.u10_lambda_policy_json[k]).Statement[0].Resource == ["arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/${fn}:*"] && jsondecode(output.u10_lambda_policy_json[k]).Statement[0].Action == ["logs:CreateLogStream", "logs:PutLogEvents"]])
+    error_message = "Each role's log statement must allow only CreateLogStream and PutLogEvents on its own /aws/lambda/<function>:* group."
+  }
+}
