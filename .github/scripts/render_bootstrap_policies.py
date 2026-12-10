@@ -34,10 +34,10 @@ DOCUMENTS = {
     "ci_boundary": "ci_boundary",
 }
 
-# Values are config only (no secrets). They match the defaults and the account already in committed files.
+# Values are config only (no secrets). The account is a placeholder so committed fixtures never carry a real account id.
 VARS = {
-    "aws_account_id": "124495093425",
-    "github_oidc_provider_arn": "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com",
+    "aws_account_id": "123456789012",
+    "github_oidc_provider_arn": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
 }
 
 SCRATCH_PROVIDER = """\
