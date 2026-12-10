@@ -146,7 +146,6 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
     }
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
@@ -233,6 +232,57 @@ run "dev_dual_auth_enabled_plans_with_secret_arns" {
   assert {
     condition     = output.core_container_environment["PLATFORM_IDENTITY_DATASOURCE_INITIALIZATION_FAIL_TIMEOUT"] == "60000" && output.core_container_environment["SPRING_FLYWAY_CONNECT_RETRIES"] == "5"
     error_message = "DEV dual-auth Core must wait for Aurora resume: Hikari 60s and Flyway connect retries 5 (RPL-437)."
+  }
+}
+
+# RPL-512: the carelog-rag route was removed from the Gateway, so its URI is no longer a required key.
+# A gateway_runtime.environment without it must pass the dual-auth precondition and must not emit the key.
+run "dev_dual_auth_passes_without_retired_rag_uri" {
+  command = plan
+  variables {
+    carelog_enrollment_origin            = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin                = "https://dev-carelog.dev.internal:8443"
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
+    core_truststore = {
+      trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
+    }
+    gateway_runtime = merge(var.gateway_runtime, {
+      environment = {
+        PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
+        PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
+        PLATFORM_GATEWAY_REDIS_PORT       = "6379"
+        PLATFORM_GATEWAY_REDIS_KEY_PREFIX = "platform:gateway:"
+      }
+      secrets = {
+        PLATFORM_GATEWAY_INTERNAL_SECRET         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/gateway-internal-AbCdEf"
+        PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      }
+    })
+    core_runtime = merge(var.core_runtime, {
+      environment = {
+        PLATFORM_IDENTITY_REDIS_HOST     = "platform-valkey.dev.internal"
+        PLATFORM_IDENTITY_REDIS_PORT     = "6379"
+        PLATFORM_IDENTITY_DATASOURCE_URL = "jdbc:postgresql://platform-db.dev.internal:5432/platform"
+      }
+      secrets = {
+        PLATFORM_IDENTITY_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-user-AbCdEf"
+        PLATFORM_IDENTITY_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-password-AbCdEf"
+        PLATFORM_IDENTITY_JWT_SECRET_KEY      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-jwt-AbCdEf"
+      }
+    })
+    dev_dual_auth = {
+      enabled                            = true
+      redis_tls_enabled                  = false
+      jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+      carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+      product_claims_secret_arn          = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf"
+    }
+  }
+  assert {
+    condition     = !contains(keys(output.gateway_container_environment), "PLATFORM_GATEWAY_CARELOG_RAG_URI") && output.gateway_container_environment["PLATFORM_GATEWAY_CARELOG_BE_URI"] == "http://dev-carelog.dev.internal:8080"
+    error_message = "Without the retired RAG URI the Gateway must plan with no RAG key and keep the Carelog backend URI."
   }
 }
 
@@ -337,7 +387,6 @@ run "dev_dual_auth_requires_core_truststore" {
   variables {
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
@@ -383,7 +432,6 @@ run "dev_dual_auth_requires_claims_origin" {
     }
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
@@ -872,7 +920,6 @@ run "carelog_registration_origin_accepts_explicit_port_in_range" {
     carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:8443", "https://carelog-fe-dev.ranikunlabs.workers.dev:65535"]
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
@@ -923,7 +970,6 @@ run "carelog_registration_origin_rejects_port_65536" {
     carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:65536"]
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
@@ -970,7 +1016,6 @@ run "carelog_registration_origin_rejects_port_zero" {
     carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev:0"]
     gateway_runtime = merge(var.gateway_runtime, {
       environment = {
-        PLATFORM_GATEWAY_CARELOG_RAG_URI  = "http://carelog-rag.dev.internal:8080"
         PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
         PLATFORM_GATEWAY_REDIS_HOST       = "platform-valkey.dev.internal"
         PLATFORM_GATEWAY_REDIS_PORT       = "6379"
