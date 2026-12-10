@@ -1801,3 +1801,35 @@ run "revoke_retry_requires_permissions_boundary" {
 
   expect_failures = [var.revoke_retry_enabled, aws_iam_role.u10_lambda]
 }
+
+# MAJOR-1 (Delta review): the retry role's UpdateItem must carry the same attribute, Null and ReturnValues conditions
+# as snapshot_revoke. ttl is never writable. Compared against the live snapshot_revoke policy, not a copied list.
+run "revoke_retry_update_conditions_match_snapshot_revoke" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled        = { oauth = true, mcp_resource = false, snapshot_revoke = true, snapshot_read = false }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    revoke_retry_enabled            = true
+  }
+
+  assert {
+    condition     = length(length(try([for s in jsondecode(output.revoke_retry_role_policy_json).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "RevocationTableUpdateOnly"][0], [])) > 0 ? setsubtract(toset(try([for s in jsondecode(output.revoke_retry_role_policy_json).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "RevocationTableUpdateOnly"][0], [])), toset(try([for s in jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "SnapshotRevocationUpdateOnly"][0], []))) : toset(["missing"])) == 0
+    error_message = "Retry role attribute list must exist and be equal to or a subset of the snapshot_revoke list (accountId, sid, revokedAt, serverRevokeState, pendingRevoke)."
+  }
+
+  assert {
+    condition     = !contains(try([for s in jsondecode(output.revoke_retry_role_policy_json).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "RevocationTableUpdateOnly"][0], []), "ttl")
+    error_message = "Retry role attribute list must not contain ttl (§17.2.d: ttl is never writable by the revoke path)."
+  }
+
+  assert {
+    condition     = try([for s in jsondecode(output.revoke_retry_role_policy_json).Statement : s.Condition.Null["dynamodb:Attributes"] if s.Sid == "RevocationTableUpdateOnly"][0], "") == "false"
+    error_message = "Retry role UpdateItem must carry Null dynamodb:Attributes = false (an absent projection must not vacuously pass ForAllValues)."
+  }
+
+  assert {
+    condition     = try([for s in jsondecode(output.revoke_retry_role_policy_json).Statement : s.Condition.StringEquals["dynamodb:ReturnValues"] if s.Sid == "RevocationTableUpdateOnly"][0], []) == ["NONE"]
+    error_message = "Retry role UpdateItem must require dynamodb:ReturnValues = NONE."
+  }
+}

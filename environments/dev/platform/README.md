@@ -40,4 +40,6 @@ Operational notes for idle scale-to-zero:
 - **OWNER_GATE: O-7 (retry interval and count) is unresolved.** The design gives no value. It says only "입력 근거 없음" (no basis): `platform-v2-auth-contract.md:860`, with references at lines 531, 584, and 623. The 15-minute period, 2 retry attempts, and 900-second event age are placeholders.
 - **OWNER_GATE: alarm notification.** `revoke_retry_alarm_topic_arn` (default `null`) takes an existing approved operations SNS topic. No topic or subscription is created here. With `null`, the alarms have no actions and only show in the console.
 - **OWNER_GATE: O-10 concurrency.** The reserved concurrency of 2 is provisional.
+- **Known limitation (not a bug): the scheduler role has no permissions boundary.** `dev-platform-lambda` allow-lists only DynamoDB and log actions, so attaching it would deny `lambda:InvokeFunction`. The scheduler role's identity policy is limited to that one function ARN.
+- The retry role's UpdateItem carries the same attribute, Null and ReturnValues conditions as `snapshot_revoke`, and never `ttl`.
 - Verify before enabling: the `ScheduleGroup` dimension on the `AWS/Scheduler` metric (an assumption in the code), the boundary's Query and UpdateItem on the table, and a real `terraform plan` showing no changes with the switch off (NOT_RUN in this change).

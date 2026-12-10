@@ -4,7 +4,7 @@
 # Off by default: revoke_retry_enabled = false plans nothing. Keep it false until the real handler is approved.
 #
 # Pieces when enabled:
-#   1. Dedicated retry role dev-platform-revoke-retry-exec, with the dev-platform-lambda boundary. It may Query
+#   1. Dedicated retry role dev-platform-snapshot-revoke-retry-exec, with the dev-platform-lambda boundary. It may Query
 #      pending-revoke-index only and UpdateItem the snapshot-session-revocation table only. Own log group write only.
 #   2. Stub Lambda dev-platform-revoke-retry, running on that role.
 #   3. EventBridge Scheduler rate(15 minutes) invokes the stub. The scheduler role may invoke that one ARN.
@@ -73,10 +73,16 @@ locals {
         Resource = [local.revoke_retry_pending_index_arn]
       },
       {
+        # Same three conditions as snapshot_revoke (lambda-dynamodb-iam.tf, §17.2.d). ttl is never in the list.
         Sid      = "RevocationTableUpdateOnly"
         Effect   = "Allow"
         Action   = ["dynamodb:UpdateItem"]
         Resource = [local.u10_snapshot_revocation_arn]
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "sid", "revokedAt", "serverRevokeState", "pendingRevoke"] }
+          Null                        = { "dynamodb:Attributes" = "false" }
+          StringEquals                = { "dynamodb:ReturnValues" = ["NONE"] }
+        }
       },
     ]
   }
@@ -92,7 +98,9 @@ locals {
     }]
   })
 
-  # Scheduler role: invoke exactly the retry function. No boundary: dev-platform-lambda would deny InvokeFunction.
+  # Scheduler role: invoke exactly the retry function.
+  # KNOWN LIMITATION (MINOR-1, Delta review): no permissions boundary on purpose. dev-platform-lambda allow-lists only
+  # DynamoDB and log actions, so attaching it would deny lambda:InvokeFunction. Its identity policy is already one ARN.
   revoke_retry_scheduler_policy = {
     Version = "2012-10-17"
     Statement = [{
