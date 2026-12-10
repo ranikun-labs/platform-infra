@@ -2,7 +2,7 @@
 
 ## 무엇을 관리하나
 
-DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정책 8개와, carelog migrate 실행 역할(`dev-carelog-migrate-execution`)의 상한 정책 1개(RPL-387, 신규 생성)를 Terraform으로 관리한다. 대상은 `/dev-boundary/` 경로의 정책이다.
+DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정책 8개와, carelog migrate 실행 역할(`dev-carelog-migrate-execution`)의 상한 정책 1개(RPL-387, 신규 생성), Core task 상한(`dev-platform-core-task`, U-10), Lambda 상한(`dev-platform-lambda`, U-10)을 Terraform으로 관리한다. 대상은 `/dev-boundary/` 경로의 정책이다.
 
 | 서비스 | publish | deploy |
 | --- | --- | --- |
@@ -15,6 +15,15 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 - 이 정책들은 이전에 IaC 밖에서 수동으로 만들어졌다. 그래서 문서 변경이 git 리뷰를 거치지 않았고 drift가 보이지 않았다.
 - 이 root는 import 블록으로 기존 정책 8개를 가져온다. 리소스를 새로 만들지 않는다.
 - `prevent_destroy = true`다. 정책을 지우면 그 경계를 쓰는 릴리즈 역할이 깨진다.
+
+## U-10 Lambda 권한 경계 (신규 생성)
+
+`dev-platform-lambda` 정책(`/dev-boundary/`)은 U-10 Lambda 실행 역할 4종(`environments/dev/platform`의 `u10_lambda_roles_enabled`)의 상한이다. 새로 만들며 import하지 않는다.
+
+- DynamoDB: `dev-platform-*` 테이블 4개와 그 인덱스에 대한 item 액션 6개(GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem, Query).
+- CloudWatch Logs: `/aws/lambda/dev-platform-*:*`에 대한 CreateLogStream, PutLogEvents만. CreateLogGroup은 없다(로그 그룹은 platform root가 만든다).
+- 출력 `lambda_boundary_arn`을 platform root의 `lambda_permissions_boundary_arn`에 넣는다. 이 root를 apply한 뒤 별도 단계로 한다.
+- 실제 권한은 역할 inline 정책과 상한의 교집합이다. 상한은 허용 범위만 정하고, 역할별 세부 제한(예: Grant# 행 삭제 금지)은 inline 정책이 맡는다.
 
 ## 적용 방법 (관리자 로컬 전용)
 

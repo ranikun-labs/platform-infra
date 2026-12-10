@@ -1,17 +1,29 @@
 # U-10 Lambda 4종의 최소 DynamoDB 권한 (design: platform-v2-auth-contract.md §17.3, §17.2.a–d, §9.6.1).
-# Roles only. No Lambda functions are created here, and nothing is deployed by this file.
-# All four roles are gated behind enable_u10_lambda_roles (default false), so the current DEV plan creates nothing.
+# Roles and their log groups only. No Lambda functions are created here, and nothing is deployed by this file.
+# Each role is gated behind its own flag in u10_lambda_roles_enabled (all default false), so the current DEV plan creates
+# nothing. Intended order: oauth and mcp_resource first, then snapshot_revoke and snapshot_read.
 # Each role is a separate function role (§9.6.6, O-14). Allow-list only: anything not listed is implicitly denied.
 # Table and index ARNs are built from the Terraform-created table names, so nothing is hand-typed (§17.1).
 
-variable "enable_u10_lambda_roles" {
-  description = "Create the four U-10 Lambda execution roles (§17.3). Keep false until the Lambda PR is approved. With false the plan creates nothing."
-  type        = bool
-  default     = false
+# Per-role switches (§17.3). A role enabled here gets its execution role, inline policy and /aws/lambda/<function> log group.
+variable "u10_lambda_roles_enabled" {
+  description = "Per-role switches for the U-10 Lambda execution roles (§17.3): oauth, mcp_resource, snapshot_revoke, snapshot_read. Keep all false until the Lambda PR is approved. All false plans nothing."
+  type = object({
+    oauth           = bool
+    mcp_resource    = bool
+    snapshot_revoke = bool
+    snapshot_read   = bool
+  })
+  default = {
+    oauth           = false
+    mcp_resource    = false
+    snapshot_revoke = false
+    snapshot_read   = false
+  }
 }
 
 variable "lambda_permissions_boundary_arn" {
-  description = "ARN of /dev-boundary/dev-platform-lambda, created in environments/dev/release-boundaries. Required when enable_u10_lambda_roles is true. Null keeps the plan empty."
+  description = "ARN of /dev-boundary/dev-platform-lambda, created in environments/dev/release-boundaries. Required when any u10_lambda_roles_enabled entry is true. Null keeps the plan empty."
   type        = string
   default     = null
   validation {
@@ -29,6 +41,9 @@ locals {
     snapshot_revoke = "${local.platform_table_env}-platform-snapshot-revoke"
     snapshot_read   = "${local.platform_table_env}-platform-snapshot-read"
   }
+
+  # Only the enabled roles. Roles, inline policies and log groups all iterate over this map.
+  u10_enabled_functions = { for k, fn in local.u10_lambda_functions : k => fn if var.u10_lambda_roles_enabled[k] }
 
   u10_ddb_arn_prefix = "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table"
 
@@ -194,10 +209,10 @@ locals {
   }
 }
 
-# Roles are created only when enable_u10_lambda_roles is true. The precondition makes a missing boundary fail
-# the plan, instead of silently creating a role without a boundary.
+# Roles are created only for enabled roles. The precondition makes a missing boundary fail the plan, instead of
+# silently creating a role without a boundary.
 resource "aws_iam_role" "u10_lambda" {
-  for_each             = var.enable_u10_lambda_roles ? local.u10_lambda_functions : {}
+  for_each             = local.u10_enabled_functions
   name                 = "${each.value}-exec"
   assume_role_policy   = local.u10_lambda_assume_role_json
   permissions_boundary = var.lambda_permissions_boundary_arn
@@ -206,16 +221,25 @@ resource "aws_iam_role" "u10_lambda" {
   lifecycle {
     precondition {
       condition     = var.lambda_permissions_boundary_arn != null
-      error_message = "lambda_permissions_boundary_arn is required when enable_u10_lambda_roles is true."
+      error_message = "lambda_permissions_boundary_arn is required when an u10_lambda_roles_enabled entry is true."
     }
   }
 }
 
 resource "aws_iam_role_policy" "u10_lambda" {
-  for_each = var.enable_u10_lambda_roles ? local.u10_lambda_functions : {}
+  for_each = local.u10_enabled_functions
   name     = "${each.value}-dynamodb"
   role     = aws_iam_role.u10_lambda[each.key].name
   policy   = jsonencode(local.u10_lambda_policies[each.key])
+}
+
+# Created by Terraform, not by the function. The Lambda execution role has no logs:CreateLogGroup (see
+# u10_log_group_arn), so without this group the first invocation could not create it. 14 days is the DEV retention.
+resource "aws_cloudwatch_log_group" "u10_lambda" {
+  for_each          = local.u10_enabled_functions
+  name              = "/aws/lambda/${each.value}"
+  retention_in_days = 14
+  tags              = var.tags
 }
 
 output "u10_lambda_policy_json" {
@@ -224,6 +248,6 @@ output "u10_lambda_policy_json" {
 }
 
 output "u10_lambda_role_arns" {
-  description = "ARNs of the U-10 Lambda roles. Empty map while enable_u10_lambda_roles is false."
+  description = "ARNs of the enabled U-10 Lambda roles. Empty map while every u10_lambda_roles_enabled entry is false."
   value       = { for k, r in aws_iam_role.u10_lambda : k => r.arn }
 }

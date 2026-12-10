@@ -302,6 +302,41 @@ resource "aws_iam_policy" "core_task" {
   }
 }
 
+# ---- Lambda permissions boundary (U-10). Ceiling for the four U-10 Lambda execution roles (platform root, §17.3).
+# Created here (not imported). The platform root references it by ARN only (variable lambda_permissions_boundary_arn).
+# Each role's identity policy is narrower than this ceiling. Log writes are capped to /aws/lambda/dev-platform-* only.
+# No CreateLogGroup: the platform root creates each log group (14-day retention) before its function exists.
+
+locals {
+  lambda_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "LambdaDynamoDbItemCeiling"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem", "dynamodb:Query"]
+        Resource = flatten([for arn in values(local.platform_table_arns) : [arn, "${arn}/index/*"]])
+      },
+      {
+        Sid      = "LambdaOwnLogGroupsWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:${local.region}:${local.acct}:log-group:/aws/lambda/dev-platform-*:*"]
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "lambda" {
+  name   = "dev-platform-lambda"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.lambda_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
 # Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
 
