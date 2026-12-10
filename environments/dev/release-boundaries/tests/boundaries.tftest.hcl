@@ -3,6 +3,9 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111122223333", arn = "arn:aws:sts::111122223333:assumed-role/test/test", id = "111122223333", user_id = "test" }
+  }
 }
 
 variables {
@@ -332,5 +335,94 @@ run "migrate_execution_boundary_contract" {
   assert {
     condition     = length(data.aws_iam_policy_document.migrate_execution.statement) == 4 && alltrue([for s in data.aws_iam_policy_document.migrate_execution.statement : !contains(s.resources, "*") || (length(s.actions) == 1 && contains(s.actions, "ecr:GetAuthorizationToken"))])
     error_message = "Only ecr:GetAuthorizationToken may be paired with resource \"*\" in the migrate execution boundary."
+  }
+}
+
+# U-10 Core task boundary (Owner decision 2026-12-10). Ceiling = Core DynamoDB item actions on the 4 platform tables.
+run "core_task_boundary_ceiling" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_policy.core_task.path == "/dev-boundary/" && aws_iam_policy.core_task.name == "dev-platform-core-task"
+    error_message = "Core task boundary must be /dev-boundary/dev-platform-core-task."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.core_task.policy).Statement : s.Action])))) == jsonencode(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"])
+    error_message = "Core boundary actions must be exactly GetItem, PutItem, UpdateItem, Query (item actions only)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.core_task.policy).Statement : s.Effect == "Allow"])
+    error_message = "The Core boundary is a pure ceiling: Allow statements only, no Deny."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.core_task.policy).Statement : alltrue([for r in s.Resource : strcontains(r, ":table/dev-platform-")])])
+    error_message = "Every Core boundary resource must be a dev-platform-<name> table or its index."
+  }
+
+  assert {
+    condition     = alltrue([for n in ["account-status", "identity-handoff", "oauth-state", "snapshot-session-revocation"] : anytrue([for s in jsondecode(aws_iam_policy.core_task.policy).Statement : anytrue([for r in s.Resource : endswith(r, ":table/dev-platform-${n}")])])])
+    error_message = "All four platform tables must be in the Core boundary ceiling."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(aws_iam_policy.core_task.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:DeleteItem" || a == "dynamodb:Scan" || a == "dynamodb:BatchGetItem" || a == "dynamodb:BatchWriteItem" || a == "dynamodb:TransactWriteItems" || a == "dynamodb:ExecuteStatement"])])
+    error_message = "Core boundary must not include DeleteItem, Scan, batch, transaction or PartiQL actions."
   }
 }
