@@ -12,3 +12,8 @@ output "release_boundary_arns" {
     }
   }
 }
+
+output "core_task_boundary_arn" {
+  description = "ARN of the Core ECS task permissions boundary (U-10). Set as core_task_permissions_boundary_arn in the platform root (dev) after this root is applied."
+  value       = aws_iam_policy.core_task.arn
+}

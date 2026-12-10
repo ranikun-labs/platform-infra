@@ -237,3 +237,14 @@ variable "core_preserve" {
     error_message = "Permissions boundaries must be IAM policy ARNs."
   }
 }
+
+# Core task permissions boundary (U-10). Created by environments/dev/release-boundaries (apply that root first) and
+# passed here by ARN only. No default: a missing value must fail the plan, not silently drop the boundary.
+variable "core_task_permissions_boundary_arn" {
+  description = "ARN of /dev-boundary/dev-platform-core-task from environments/dev/release-boundaries (output core_task_boundary_arn)."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/dev-platform-core-task$", var.core_task_permissions_boundary_arn))
+    error_message = "core_task_permissions_boundary_arn must be the dev-platform-core-task boundary ARN under /dev-boundary/."
+  }
+}

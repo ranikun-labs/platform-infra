@@ -165,7 +165,7 @@ module "core" {
   app_depends_on                        = local.core_truststore_on ? [{ container_name = local.core_trust_init_name, condition = "SUCCESS" }] : []
   tags                                  = var.tags
   execution_permissions_boundary_arn    = var.core_preserve.execution_permissions_boundary_arn
-  task_permissions_boundary_arn         = aws_iam_policy.core_task_boundary.arn
+  task_permissions_boundary_arn         = var.core_task_permissions_boundary_arn
   assume_role_source_conditions         = var.core_preserve.assume_role_source_conditions
   service_discovery_custom_health_check = var.core_preserve.service_discovery_custom_health_check
 }

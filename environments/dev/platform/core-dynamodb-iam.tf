@@ -1,5 +1,5 @@
-# Core ECS task role: DynamoDB permissions (design: platform-v2-auth-contract.md §17.3, U-10).
-# The same JSON is used as the inline identity policy (app_policy_json) and as the permissions boundary ceiling.
+# Core ECS task role: DynamoDB identity policy (design: platform-v2-auth-contract.md §17.3, U-10).
+# Used as the inline identity policy (app_policy_json). The permissions boundary ceiling is in release-boundaries.
 # Allow-list only: any action or table not listed here is implicitly denied (no oauth-state access, no Scan,
 # no Delete, no Query on the base tables, no PartiQL/batch/transaction actions).
 # Table ARNs are built from the Terraform-created table names, so nothing is hand-typed (§17.1).
@@ -61,11 +61,9 @@ locals {
   core_dynamodb_policy_json = jsonencode(local.core_dynamodb_policy)
 }
 
-# Core-only permissions boundary (path /dev-boundary/). Ceiling = exactly the identity policy above.
-# Replaces the Deny-* boundary on the Core task role; the old boundary ARN in core_preserve is no longer used.
-resource "aws_iam_policy" "core_task_boundary" {
-  name        = "dev-platform-core-task-boundary"
-  path        = "/dev-boundary/"
-  description = "Permissions boundary ceiling for the DEV Core task role (DynamoDB §17.3 only)."
-  policy      = local.core_dynamodb_policy_json
+# The Core task permissions boundary is NOT managed here. It lives in environments/dev/release-boundaries (admin-only root)
+# and is passed in as core_task_permissions_boundary_arn (variables.tf). Only the identity policy is defined in this root.
+output "core_dynamodb_identity_policy_json" {
+  description = "Inline identity policy for the Core task role (U-10). Reviewed in plan and tests; not a secret."
+  value       = local.core_dynamodb_policy_json
 }
