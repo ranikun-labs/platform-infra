@@ -1142,3 +1142,94 @@ run "core_dynamodb_policy_matches_section_17" {
     error_message = "Core must have a Deny on ttl writes (dynamodb:Attributes = ttl) for PutItem and UpdateItem. Limitation: attribute-name condition only."
   }
 }
+
+# U-10 follow-up (a36f702 §17.2.a–d): table keys, GSIs, protection, PITR, TTL, and per-table Core action sets.
+run "dynamodb_tables_match_section_17_2" {
+  command = plan
+
+  assert {
+    condition     = aws_dynamodb_table.account_status.hash_key == "accountId" && aws_dynamodb_table.account_status.range_key == null && length(aws_dynamodb_table.account_status.global_secondary_index) == 0
+    error_message = "account-status: PK accountId, no sort key, no GSI (§17.2.a)."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.account_status.ttl) == 0
+    error_message = "account-status must have no TTL (§17.2.a)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.identity_handoff.hash_key == "nonceHash" && aws_dynamodb_table.identity_handoff.range_key == null && length(aws_dynamodb_table.identity_handoff.global_secondary_index) == 0
+    error_message = "identity-handoff: PK nonceHash, no sort key, no GSI (§17.2.b)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.oauth_state.hash_key == "pk" && aws_dynamodb_table.oauth_state.range_key == null
+    error_message = "oauth-state: PK pk (S), no sort key (§17.2.c)."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.projection_type if g.name == "grantId-index"][0] == "KEYS_ONLY" && [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.hash_key if g.name == "grantId-index"][0] == "grantId"
+    error_message = "oauth-state grantId-index: hash grantId, KEYS_ONLY (§17.2.c)."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.projection_type if g.name == "uid-index"][0] == "ALL" && [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.hash_key if g.name == "uid-index"][0] == "uid"
+    error_message = "oauth-state uid-index: hash uid, projection ALL (§17.2.c; findByUid returns index results directly)."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.projection_type if g.name == "userCode-index"][0] == "ALL" && [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.hash_key if g.name == "userCode-index"][0] == "userCode"
+    error_message = "oauth-state userCode-index: hash userCode, projection ALL (§17.2.c)."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.hash_key if g.name == "pending-revoke-index"][0] == "pendingRevoke" && [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.range_key if g.name == "pending-revoke-index"][0] == "revokedAt" && [for g in aws_dynamodb_table.snapshot_session_revocation.global_secondary_index : g.projection_type if g.name == "pending-revoke-index"][0] == "KEYS_ONLY"
+    error_message = "pending-revoke-index: hash pendingRevoke (S), range revokedAt (N), KEYS_ONLY (§17.2.d)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.snapshot_session_revocation.hash_key == "accountId" && aws_dynamodb_table.snapshot_session_revocation.range_key == "sid"
+    error_message = "snapshot-session-revocation: PK accountId, SK sid (§17.2.d)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.account_status.deletion_protection_enabled && aws_dynamodb_table.snapshot_session_revocation.deletion_protection_enabled && aws_dynamodb_table.oauth_state.deletion_protection_enabled
+    error_message = "Deletion protection must be on for account-status, snapshot-session-revocation and oauth-state (§17.2 공통)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.account_status.point_in_time_recovery[0].enabled && aws_dynamodb_table.oauth_state.point_in_time_recovery[0].enabled && aws_dynamodb_table.snapshot_session_revocation.point_in_time_recovery[0].enabled && aws_dynamodb_table.identity_handoff.point_in_time_recovery[0].enabled == false
+    error_message = "PITR on for account-status, oauth-state, snapshot-session-revocation; off only on identity-handoff (§17.5)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.identity_handoff.ttl[0].attribute_name == "ttl" && aws_dynamodb_table.oauth_state.ttl[0].attribute_name == "ttl" && aws_dynamodb_table.snapshot_session_revocation.ttl[0].attribute_name == "ttl"
+    error_message = "TTL attribute must be ttl on identity-handoff, oauth-state and snapshot-session-revocation."
+  }
+
+  assert {
+    condition     = alltrue([for t in [aws_dynamodb_table.account_status, aws_dynamodb_table.identity_handoff, aws_dynamodb_table.oauth_state, aws_dynamodb_table.snapshot_session_revocation] : t.billing_mode == "PAY_PER_REQUEST"])
+    error_message = "All four tables must be PAY_PER_REQUEST (§17.2 공통)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.account_status.name == "dev-platform-account-status" && aws_dynamodb_table.identity_handoff.name == "dev-platform-identity-handoff" && aws_dynamodb_table.oauth_state.name == "dev-platform-oauth-state" && aws_dynamodb_table.snapshot_session_revocation.name == "dev-platform-snapshot-session-revocation"
+    error_message = "Table names must be dev-platform-<name> (§17.1)."
+  }
+
+  # Per-table Core action sets (§17.3). Each set is distinct; Query is checked separately (index only).
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Allow" && anytrue([for r in s.Resource : strcontains(r, "account-status")]) ? s.Action : []])))) == jsonencode(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"])
+    error_message = "Core on account-status must be exactly GetItem, PutItem, UpdateItem (T1, T7)."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Allow" && anytrue([for r in s.Resource : strcontains(r, "identity-handoff")]) ? s.Action : []])))) == jsonencode(["dynamodb:PutItem"])
+    error_message = "Core on identity-handoff must be exactly PutItem (T2, T4)."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.core_task_boundary.policy).Statement : s.Effect == "Allow" && anytrue([for r in s.Resource : strcontains(r, "snapshot-session-revocation")]) ? s.Action : []])))) == jsonencode(["dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"])
+    error_message = "Core on snapshot-session-revocation must be GetItem, UpdateItem, and Query on the index (T5)."
+  }
+}
