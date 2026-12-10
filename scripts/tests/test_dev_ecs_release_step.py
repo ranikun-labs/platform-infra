@@ -115,6 +115,14 @@ elif args[:2] == ["ecs", "register-task-definition"]:
     src = [a for a in args if a.startswith("file://")][0][len("file://"):]
     open(os.path.join(d, "registered.json"), "w").write(open(src).read())
     print(os.environ["FAKE_CANDIDATE"])
+elif args[:2] == ["ssm", "get-parameter"]:
+    p = os.path.join(d, "ssm.json")
+    if not os.path.exists(p):
+        sys.exit(1)
+    ssm = load("ssm.json")
+    if ssm.get("fail"):
+        sys.exit(254)
+    print(ssm["value"])
 elif args[:2] == ["ecs", "update-service"]:
     n = bump("update.count") + 1
     print(json.dumps({"service": {"deployments": [{"id": f"dep-{n}", "status": "PRIMARY"}]}}))
@@ -214,7 +222,7 @@ class ReleaseStepTest(unittest.TestCase):
 
     def test_new_inputs_are_optional_with_safe_defaults(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
-        for name in ("deploy_ref", "db_applied_sha", "migration_path_regex"):
+        for name in ("deploy_ref", "db_applied_sha", "db_applied_sha_ssm_parameter", "migration_path_regex"):
             self.assertRegex(wf, rf"      {name}:\n(?:        .*\n)*?        default: ''\n", name)
         self.assertNotRegex(wf, r"(?m)^      (deploy_ref|base_sha|migration_path_regex):\n        required: true")
 
@@ -222,7 +230,7 @@ class ReleaseStepTest(unittest.TestCase):
 
     def run_step(self, queue, *, tds=None, listing=(), test_sha=TEST_SHA, deploy_ref="", tip=TEST_SHA,
                  gh_fail=False, db_applied_sha="", regex="", repo=None, workload="core", after_restore=None,
-                 require_dev_tip=False, tip_late=None):
+                 require_dev_tip=False, tip_late=None, ssm_parameter="", ssm=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         bin_dir = tmp / "bin"
@@ -239,6 +247,8 @@ class ReleaseStepTest(unittest.TestCase):
         (fake / "tds.json").write_text(json.dumps({**default_tds, **(tds or {})}), encoding="utf-8")
         if after_restore is not None:
             (fake / "after_restore.json").write_text(json.dumps(after_restore), encoding="utf-8")
+        if ssm is not None:
+            (fake / "ssm.json").write_text(json.dumps(ssm), encoding="utf-8")
         script = tmp / "step.sh"
         script.write_text(step_text(), encoding="utf-8")
         output = fake / "output.txt"
@@ -252,6 +262,7 @@ class ReleaseStepTest(unittest.TestCase):
             "CLUSTER": CLUSTER, "SERVICE": SERVICE, "CONTAINER": CONTAINER, "FAMILY": FAMILY, "IMAGE": IMAGE,
             "TEST_SHA": test_sha, "DEPLOY_REF": deploy_ref, "DB_APPLIED_SHA": db_applied_sha, "MIGRATION_PATH_REGEX": regex,
             "FAKE_TIP_LATE": tip_late or "",
+            "DB_APPLIED_SHA_SSM_PARAMETER": ssm_parameter,
             "REQUIRE_CURRENT_DEV_TIP": "true" if require_dev_tip else "false",
         }
         proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
@@ -457,6 +468,84 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertNotEqual(r["rc"], 0)
         self.assertIn("migration_path_regex is not a valid extended regular expression", r["err"])
         self.assertEqual(r["calls"], "")
+
+    # SSM applied-SHA source (RPL-387 W4). SSM is the single source when db_applied_sha_ssm_parameter is set.
+
+    SSM_PARAM = "/ranikun/dev/carelog/db-applied-sha"
+
+    def test_ssm_happy_path_reads_sha_and_deploys(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, regex="^db/migration/",
+                          ssm_parameter=self.SSM_PARAM, ssm={"value": base}, listing=[BASE],
+                          tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+        self.assertIn(f"ssm get-parameter --name {self.SSM_PARAM}", r["calls"])
+
+    def test_ssm_applied_sha_behind_migration_change_skips_with_notice(self):
+        repo, base, test = self.migration_repo({"db/migration/V2__add_b.sql": "create table b(id int);\n"})
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, regex="^db/migration/",
+                          ssm_parameter=self.SSM_PARAM, ssm={"value": base})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
+        self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(self.writes(r["calls"]), [])
+
+    def test_ssm_source_wins_over_legacy_input(self):
+        # OTHER_SHA is not in the repository, so the legacy input alone would skip. The SSM value proves the gate.
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, db_applied_sha=OTHER_SHA,
+                          regex="^db/migration/", ssm_parameter=self.SSM_PARAM, ssm={"value": base},
+                          listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+
+    def test_ssm_read_failure_blocks_without_any_write(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, regex="^db/migration/",
+                          ssm_parameter=self.SSM_PARAM, ssm={"value": base, "fail": True})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("unable to read the applied DB SHA from SSM", r["err"])
+        self.assertEqual(self.writes(r["calls"]), [])
+        self.assertIsNone(r["mode"])
+
+    def test_ssm_placeholder_empty_zero_or_non_sha_blocks_fail_closed(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        for value in ("PLACEHOLDER-SEED-REQUIRED", "", ZERO_SHA, "abc123", base.upper()):
+            with self.subTest(value=value):
+                r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, regex="^db/migration/",
+                                  ssm_parameter=self.SSM_PARAM, ssm={"value": value})
+                self.assertNotEqual(r["rc"], 0)
+                self.assertIn("is a placeholder, empty, all-zero or not a full commit SHA", r["err"])
+                self.assertEqual(self.writes(r["calls"]), [])
+                self.assertIsNone(r["mode"])
+
+    def test_ssm_parameter_name_with_bad_characters_blocks_before_any_read(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, regex="^db/migration/",
+                          ssm_parameter="carelog;rm", ssm={"value": base})
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("db_applied_sha_ssm_parameter has an invalid format", r["err"])
+        self.assertNotIn("ssm get-parameter", r["calls"])
+
+    def test_ssm_not_read_when_migration_gate_is_off(self):
+        # The gate is the only consumer, so a broken parameter must not block a deploy that never reads it.
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], regex="", ssm_parameter=self.SSM_PARAM,
+                          ssm={"value": "", "fail": True}, listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+        self.assertNotIn("ssm get-parameter", r["calls"])
+
+    def test_legacy_input_path_is_unchanged_without_ssm_parameter(self):
+        repo, base, test = self.migration_repo({"src/app.txt": "feature\n"})
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], repo=repo, test_sha=test, db_applied_sha=base,
+                          regex="^db/migration/", listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+        self.assertNotIn("ssm get-parameter", r["calls"])
+        r2 = self.run_step([IDLE_ZERO], repo=repo, test_sha=test, db_applied_sha=OTHER_SHA, regex="^db/migration/")
+        self.assertEqual(r2["mode"], "skipped")
+        self.assertEqual(r2["calls"], "")
 
     # Codex review regressions (RPL-249 @d01ecb6)
 

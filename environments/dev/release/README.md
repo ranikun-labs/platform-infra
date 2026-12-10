@@ -23,6 +23,24 @@ After separate review/merge, plan each release root with confirmed values and ex
 
 DEV 배포 워크플로는 마이그레이션 게이트가 켜진 서비스(`migration_path_regex`)에서 **운영자가 확인한 마이그레이션 적용 SHA**와 배포 대상 SHA를 비교한다. 직전 push와 비교하지 않는다. 이 값을 관리하는 절차다.
 
+### Carelog: SSM 단일 소스 (RPL-387)
+
+Carelog DEV는 적용 SHA를 저장소 변수 대신 SSM String 파라미터 `/ranikun/dev/carelog/db-applied-sha` 한 곳에서 읽는다. 호출부는 `db_applied_sha_ssm_parameter`로 이 이름을 넘기고, 배포 job이 배포 역할(deployer)로 읽는다.
+
+- **생성**: `environments/dev/release/carelog`가 파라미터를 만든다. 값은 `PLACEHOLDER-SEED-REQUIRED`이고, Terraform은 값을 관리하지 않는다(`ignore_changes`). 실제 SHA를 코드나 state에 넣지 않는다.
+- **읽기 실패는 막힌다**: 읽기 실패, placeholder, 빈 값, 전부 0인 값, 40자리 SHA가 아닌 값이면 배포가 **실패(차단)** 한다. 건너뛰기(skip)가 아니다. 시드가 빠졌다는 신호이므로 고쳐야 한다.
+- **입력 우선순위**: `db_applied_sha_ssm_parameter`가 있으면 `db_applied_sha`는 무시한다. 없으면 기존 `db_applied_sha` 경로를 그대로 쓴다(core·finance 호출부 무변경).
+- **게이트가 꺼져 있으면 읽지 않는다**: `migration_path_regex`가 비었으면 파라미터를 읽지 않는다.
+- **시드(Owner 승인 필요)**: 마이그레이션을 실행하고 결과를 확인한 뒤에만 Owner가 자기 AWS 세션(관리자 권한)으로 실행한다. 배포 역할로 실행하지 않는다.
+  - `aws ssm put-parameter --name /ranikun/dev/carelog/db-applied-sha --type String --overwrite --value <검증된 40자리 SHA>`
+  - 값은 배포 브랜치의 조상(ancestor)이어야 한다. 아니면 워크플로가 건너뛴다.
+- **저장소 변수 제거 조건**: `DB_APPLIED_SHA_CARELOG`는 SSM 경로로 배포가 한 번 성공해 게이트를 통과한 **검증된 실행 뒤에만** 삭제한다. 그 전에는 두 값이 함께 남아 있어도 된다. 삭제 전 변수와 파라미터 값이 같은지 확인한다.
+- **보류(deferred)**: Flyway 이미지의 ECR 미러링은 이번 범위가 아니다. 현재 Flyway 이미지는 외부 레지스트리 digest로 고정돼 있다.
+
+### 공통 절차 (core·finance 등 저장소 변수 방식)
+
+1. **누가 갱신하는가**: 운영자 한 명만 갱신한다. 배포 파이프라인과 개발자는 갱신하지 않는다.
+
 1. **누가 갱신하는가**: 운영자 한 명만 갱신한다. 배포 파이프라인과 개발자는 갱신하지 않는다.
 2. **언제 갱신하는가**: 해당 SHA의 DB 마이그레이션을 실제로 실행해 결과를 확인한 뒤에만 갱신한다. 실행 전에 바꾸면 미적용 DDL이 배포될 수 있다.
 3. **어떤 값을 넣는가**: 마이그레이션을 실행한 커밋 SHA(40자리 전체 SHA)다. 배포 브랜치의 조상(ancestor)이어야 한다. 조상이 아니면 워크플로가 배포를 건너뛴다.

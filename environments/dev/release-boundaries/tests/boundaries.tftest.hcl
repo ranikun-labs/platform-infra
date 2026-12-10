@@ -426,3 +426,83 @@ run "core_task_boundary_ceiling" {
     error_message = "Core boundary must not include DeleteItem, Scan, batch, transaction or PartiQL actions."
   }
 }
+
+# RPL-387 W1: the carelog deploy boundary grants exactly ssm:GetParameter and ssm:PutParameter on one parameter ARN.
+# No other service's deploy document carries any ssm action. The carelog deploy document merges this statement set
+# through source_policy_documents, so the wiring is asserted by count.
+run "carelog_db_applied_sha_ssm_contract" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy_db_applied_sha.statement) == 1
+    error_message = "The carelog applied-SHA scope must be exactly one statement."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha.statement : s.actions])) == toset(["ssm:GetParameter", "ssm:PutParameter"])
+    error_message = "The applied-SHA scope must allow exactly ssm:GetParameter and ssm:PutParameter."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha.statement : s.resources])) == toset(["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/ranikun/dev/carelog/db-applied-sha"])
+    error_message = "The applied-SHA scope must name exactly the carelog db-applied-sha parameter ARN (no wildcard)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy_db_applied_sha.statement) == 1 && length(data.aws_iam_policy_document.deploy["carelog"].source_policy_documents) == 2
+    error_message = "The carelog deploy boundary must merge the migrate and applied-SHA statement sets (two source documents)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy["finance"].source_policy_documents) == 0 && length(data.aws_iam_policy_document.deploy["core"].source_policy_documents) == 0 && length(data.aws_iam_policy_document.deploy["gateway"].source_policy_documents) == 0
+    error_message = "Only the carelog deploy boundary may merge carelog-specific statement sets."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.deploy["finance"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0 && length([for s in data.aws_iam_policy_document.deploy["core"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0 && length([for s in data.aws_iam_policy_document.deploy["gateway"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0
+    error_message = "finance, core and gateway deploy boundaries must carry no ssm actions."
+  }
+}

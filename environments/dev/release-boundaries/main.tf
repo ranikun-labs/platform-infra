@@ -16,6 +16,8 @@
 #   * RPL-387 (carelog migrate): the carelog deploy document also carries the six statements of the migrate scope
 #     (deploy_migrate). They mirror environments/dev/release/carelog/migrate.tf deployer_migrate 1:1. Input:
 #     db_cluster_identifier (reviewed DEV value). Apply is an administrator step after the Owner approves.
+#   * RPL-387 W1: the carelog deploy document also carries ssm:GetParameter and ssm:PutParameter on the one applied-SHA
+#     parameter (deploy_db_applied_sha). Mirrors the grant in environments/dev/release/carelog/db_applied_sha.tf.
 #   * prevent_destroy on every policy: removing a boundary while a role still references it breaks the release role.
 #
 # Not in this root: the roles themselves (dev/release/<owner>), the GitHub OIDC provider, the CI role
@@ -79,7 +81,7 @@ data "aws_iam_policy_document" "publish" {
 data "aws_iam_policy_document" "deploy" {
   for_each = local.services
 
-  source_policy_documents = each.key == "carelog" ? [data.aws_iam_policy_document.deploy_migrate.json] : []
+  source_policy_documents = each.key == "carelog" ? [data.aws_iam_policy_document.deploy_migrate.json, data.aws_iam_policy_document.deploy_db_applied_sha.json] : []
 
   statement {
     actions   = ["ecs:DescribeServices"]
@@ -190,6 +192,19 @@ data "aws_iam_policy_document" "deploy_migrate" {
   statement {
     actions   = ["rds:DescribeDBClusterSnapshots"]
     resources = [local.migrate.db_snapshot_arn]
+  }
+}
+
+# ---- carelog applied-SHA parameter (RPL-387 W1). Only the carelog deploy boundary, GetParameter and PutParameter on this
+# one parameter. Mirrors environments/dev/release/carelog/db_applied_sha.tf (grant on the deployer role). Both must change.
+locals {
+  db_applied_sha_parameter_arn = "arn:aws:ssm:${local.region}:${local.acct}:parameter/ranikun/dev/carelog/db-applied-sha"
+}
+
+data "aws_iam_policy_document" "deploy_db_applied_sha" {
+  statement {
+    actions   = ["ssm:GetParameter", "ssm:PutParameter"]
+    resources = [local.db_applied_sha_parameter_arn]
   }
 }
 

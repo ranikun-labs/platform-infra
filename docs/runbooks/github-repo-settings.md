@@ -134,6 +134,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
   - 태그를 `git ls-remote`로 확인했고, `action.yml`에서 `permission-administration`, `permission-contents` 입력을 확인했다. `permission-environments`는 쓰지 않는다(environment 설정 endpoint에 필요 없음).
   - 권한: plan은 actions read·administration read·contents read, apply는 actions read·administration write·contents read.
 - 알려진 공백(known gap): Actions 변수(`DB_APPLIED_SHA_CORE`, `DB_APPLIED_SHA_FINANCE`)는 이 코드가 관리하지 않는다.
+  - Carelog DEV는 적용 SHA를 SSM 파라미터 `/ranikun/dev/carelog/db-applied-sha`에서 읽는다(RPL-387). `DB_APPLIED_SHA_CARELOG` 변수는 검증된 SSM 경로 배포 뒤에만 지운다. 시드와 절차는 `environments/dev/release/README.md`를 따른다.
   - 값은 Owner 작업 세션에서 한 번 설정했고, 마이그레이션 증거(적용한 커밋)가 있을 때만 바꾼다.
   - v3.4.0 토큰 action에는 Variables 권한 입력이 없어서 이 토큰으로 변수를 읽거나 쓸 수 없다.
   - 후속: 변수 권한 입력이 있는 action 버전이 확인되면 별도 PR로 관리 대상에 넣는다(import 블록 포함).
@@ -203,6 +204,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 | 배포 브랜치 정책 | finance `dev-finance-publish·deploy` main·dev, `dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` main·dev | Owner 수동 작업 세션 관찰값 | 코드 반영, ID는 Owner 보고서에서 import |
 | 배포 브랜치 정책 (carelog-be) | dev만 (Owner 작업 세션 관찰, 2026-12-09) | Owner 작업 세션 관찰값 | ID로 import: 67525311(publish), 67525314(deploy) |
 | Actions 변수(알려진 공백) | platform `DB_APPLIED_SHA_CORE`, finance `DB_APPLIED_SHA_FINANCE` | 마이그레이션 증거 값(Owner 작업 세션) | 코드에서 관리하지 않음. 변경은 근거 있는 리뷰 PR로만. 후속 PR에서 관리 편입 |
+| Actions 변수(carelog 전환 중) | carelog-be `DB_APPLIED_SHA_CARELOG` | SSM `/ranikun/dev/carelog/db-applied-sha`(Terraform 생성, 값은 Terraform 미관리)가 단일 소스 | SSM 경로 배포 검증 뒤에만 변수 삭제. 시드는 Owner 승인 후 수동 `put-parameter` (`environments/dev/release/README.md`) |
 | dev-protection ruleset | 아직 생성하지 않음. 코드 목표는 finance·platform on, 나머지 off | 코드 목표 | Terraform은 ruleset ID를 `dev_ruleset_ids`에 넣은 뒤에만 관리한다. 그 전까지 ruleset 리소스는 없다 |
 | state 버킷 KMS 키 | UNKNOWN | 이 세션에서 읽을 수 없음 | Owner 확인 |
 
