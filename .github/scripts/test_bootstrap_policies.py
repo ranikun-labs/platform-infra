@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 RENDERED = Path(__file__).resolve().parents[2] / "environments" / "dev" / "github-terraform-apply" / "tests" / "rendered"
-PROVIDER = "arn:aws:iam::124495093425:oidc-provider/token.actions.githubusercontent.com"
+PROVIDER = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
 PREFIX = "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:"
 EXPECTED_SUBS = sorted([PREFIX + "dev-infra-apply", PREFIX + "dev-plan"])
 
@@ -66,7 +66,7 @@ class CiRoleTrustTest(unittest.TestCase):
 
 
 SETTINGS_KEY = "dev/github-repo-settings/terraform.tfstate"
-SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-124495093425"
+SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-123456789012"
 SETTINGS_SUB = PREFIX + "dev-github-settings"
 
 
@@ -155,7 +155,7 @@ class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
 
 # ---- RPL-404: permissions boundary of the CI role --------------------------------------------------------------------
 # The boundary caps the CI role (AdministratorAccess ∩ boundary). Checked against the rendered document only.
-ACCOUNT = "124495093425"
+ACCOUNT = "123456789012"
 CI_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/ranikun-dev-terraform-ci"
 DEV_BOUNDARY_POLICIES = f"arn:aws:iam::{ACCOUNT}:policy/dev-boundary/*"
 CI_BOUNDARY_POLICIES = f"arn:aws:iam::{ACCOUNT}:policy/ci-boundary/*"  # RPL-404 MAJOR-3: the CI boundary path

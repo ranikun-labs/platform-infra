@@ -9,21 +9,21 @@
         "s3:GetObject"
       ],
       "Resource": [
-        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate.tflock",
-        "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate"
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/github-repo-settings/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/github-repo-settings/terraform.tfstate"
       ]
     },
     {
       "Sid": "DeleteOwnLockOnly",
       "Effect": "Allow",
       "Action": "s3:DeleteObject",
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425/dev/github-repo-settings/terraform.tfstate.tflock"
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/github-repo-settings/terraform.tfstate.tflock"
     },
     {
       "Sid": "ListOwnPrefixOnly",
       "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-124495093425",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-123456789012",
       "Condition": {
         "StringLike": {
           "s3:prefix": [

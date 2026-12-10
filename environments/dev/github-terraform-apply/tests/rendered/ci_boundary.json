@@ -20,8 +20,8 @@
         "iam:CreatePolicy"
       ],
       "Resource": [
-        "arn:aws:iam::124495093425:policy/dev-boundary/*",
-        "arn:aws:iam::124495093425:policy/ci-boundary/*"
+        "arn:aws:iam::123456789012:policy/dev-boundary/*",
+        "arn:aws:iam::123456789012:policy/ci-boundary/*"
       ]
     },
     {
@@ -36,7 +36,7 @@
         "iam:DeleteRolePermissionsBoundary",
         "iam:AttachRolePolicy"
       ],
-      "Resource": "arn:aws:iam::124495093425:role/ranikun-dev-terraform-ci"
+      "Resource": "arn:aws:iam::123456789012:role/ranikun-dev-terraform-ci"
     }
   ]
 }

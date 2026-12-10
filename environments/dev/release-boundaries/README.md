@@ -21,9 +21,9 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 관리자 계정, 이 root 디렉터리에서 실행한다. plan 파일은 레포 밖 scratch 경로에 둔다.
 
 1. 초기화 (S3 backend key `dev/release-boundaries/terraform.tfstate`):
-   `terraform init -input=false -backend-config='bucket=ranikun-dev-tfstate-124495093425' -backend-config='region=ap-northeast-2'`
+   `terraform init -input=false -backend-config='bucket=ranikun-dev-tfstate-<account-id>' -backend-config='region=ap-northeast-2'`
 2. 검토 계획 생성. 기대값: import 0(8개는 이미 state에 있음), add 1(migrate 실행 경계), change 0, destroy 0.
-   `terraform plan -input=false -var aws_account_id=<계정> -var db_cluster_identifier=dev-shared -out=<file>`
+   `terraform plan -input=false -var aws_account_id=<account-id> -var db_cluster_identifier=dev-shared -out=<file>`
    `db_cluster_identifier`는 기본값이 없어 빠지면 plan이 실패한다.
 3. Owner 승인 후에만 적용한다. import는 apply 때 실행된다.
    `terraform apply <file>`
