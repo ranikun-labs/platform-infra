@@ -264,6 +264,44 @@ resource "aws_iam_policy" "migrate_execution" {
   }
 }
 
+# ---- Core task permissions boundary (U-10, Owner decision 2026-12-10). Ceiling for the DEV Core ECS task role.
+# Created here (not imported), same pattern as migrate_execution. The platform root references it by ARN only
+# (variable core_task_permissions_boundary_arn). The role's identity policy lives in environments/dev/platform and is
+# narrower than this ceiling (for example oauth-state is allowed here but denied by the identity policy).
+# Table names are deterministic (dev-platform-<name>, design §17.1). Only item actions and the index Query are capped.
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  platform_table_names = ["account-status", "identity-handoff", "oauth-state", "snapshot-session-revocation"]
+  platform_table_arns = {
+    for n in local.platform_table_names : n => "arn:aws:dynamodb:${local.region}:${data.aws_caller_identity.current.account_id}:table/dev-platform-${n}"
+  }
+}
+
+# jsonencode (not aws_iam_policy_document) so the document is plan-known and testable without mocks.
+locals {
+  core_task_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "CoreDynamoDbItemCeiling"
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
+      Resource = flatten([for arn in values(local.platform_table_arns) : [arn, "${arn}/index/*"]])
+    }]
+  }
+}
+
+resource "aws_iam_policy" "core_task" {
+  name   = "dev-platform-core-task"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.core_task_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
 # Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
 

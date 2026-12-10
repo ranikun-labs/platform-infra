@@ -155,6 +155,7 @@ module "core" {
   secrets                               = local.core_container_secrets
   execution_secret_arns                 = local.core_container_execution
   execution_kms_key_arns                = var.core_runtime.execution_kms_key_arns
+  app_policy_json                       = local.core_dynamodb_policy_json
   health_check                          = var.core_runtime.health_check
   log_retention_days                    = var.core_runtime.log_retention_days
   volume_names                          = local.core_truststore_on ? toset([local.core_truststore_volume]) : toset([])
@@ -164,7 +165,7 @@ module "core" {
   app_depends_on                        = local.core_truststore_on ? [{ container_name = local.core_trust_init_name, condition = "SUCCESS" }] : []
   tags                                  = var.tags
   execution_permissions_boundary_arn    = var.core_preserve.execution_permissions_boundary_arn
-  task_permissions_boundary_arn         = var.core_preserve.task_permissions_boundary_arn
+  task_permissions_boundary_arn         = var.core_task_permissions_boundary_arn
   assume_role_source_conditions         = var.core_preserve.assume_role_source_conditions
   service_discovery_custom_health_check = var.core_preserve.service_discovery_custom_health_check
 }
