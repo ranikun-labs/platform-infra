@@ -435,49 +435,49 @@ run "carelog_db_applied_sha_ssm_contract" {
   override_resource {
     target = aws_iam_policy.publish["carelog"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["finance"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["core"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["gateway"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["carelog"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["finance"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["core"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["gateway"]
     values = {
-      arn = "arn:aws:iam::123456789012:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
     }
   }
 
@@ -504,5 +504,105 @@ run "carelog_db_applied_sha_ssm_contract" {
   assert {
     condition     = length([for s in data.aws_iam_policy_document.deploy["finance"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0 && length([for s in data.aws_iam_policy_document.deploy["core"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0 && length([for s in data.aws_iam_policy_document.deploy["gateway"].statement : s if anytrue([for a in s.actions : startswith(a, "ssm:")])]) == 0
     error_message = "finance, core and gateway deploy boundaries must carry no ssm actions."
+  }
+}
+
+# U-10 Lambda boundary ceiling: 6 item actions on the 4 platform tables (+ index Query), and log stream writes on
+# /aws/lambda/dev-platform-* only. No Scan, batch, transaction, PartiQL, log group creation, or Deny.
+run "lambda_boundary_ceiling" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_policy.lambda.path == "/dev-boundary/" && aws_iam_policy.lambda.name == "dev-platform-lambda"
+    error_message = "Lambda boundary must be /dev-boundary/dev-platform-lambda."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents"]))
+    error_message = "Lambda boundary actions must be exactly the 6 DynamoDB item actions and CreateLogStream, PutLogEvents."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Effect == "Allow"])
+    error_message = "The Lambda boundary is a pure ceiling: Allow statements only, no Deny."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_policy.lambda.policy).Statement) == 2
+    error_message = "Lambda boundary must have exactly two statements (DynamoDB ceiling, own log groups)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid != "LambdaDynamoDbItemCeiling" || alltrue([for r in s.Resource : strcontains(r, ":table/dev-platform-")])])
+    error_message = "Every DynamoDB resource in the Lambda boundary must be a dev-platform-<name> table or its index."
+  }
+
+  assert {
+    condition     = alltrue([for n in ["account-status", "identity-handoff", "oauth-state", "snapshot-session-revocation"] : anytrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : anytrue([for r in s.Resource : endswith(r, ":table/dev-platform-${n}")])])])
+    error_message = "All four platform tables must be in the Lambda boundary ceiling."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid != "LambdaOwnLogGroupsWrite" || (length(s.Resource) == 1 && s.Resource[0] == "arn:aws:logs:ap-northeast-2:123456789012:log-group:/aws/lambda/dev-platform-*:*")])
+    error_message = "Log writes must be capped to /aws/lambda/dev-platform-*:* only."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:Scan" || a == "dynamodb:BatchGetItem" || a == "dynamodb:BatchWriteItem" || a == "dynamodb:TransactWriteItems" || a == "dynamodb:TransactGetItems" || a == "dynamodb:ExecuteStatement" || a == "logs:CreateLogGroup" || a == "logs:*" || a == "dynamodb:*"])])
+    error_message = "Lambda boundary must not include Scan, batch, transaction, PartiQL, CreateLogGroup or wildcard actions."
   }
 }
