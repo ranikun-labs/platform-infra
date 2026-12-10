@@ -122,11 +122,15 @@ locals {
           Resource = [local.u10_account_status_arn]
         },
         {
-          Sid       = "OauthStateGetAccessTokenAndGrantKeys"
-          Effect    = "Allow"
-          Action    = ["dynamodb:GetItem"]
-          Resource  = [local.u10_oauth_state_arn]
-          Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["AccessToken#*", "Grant#*"] } }
+          Sid      = "OauthStateGetAccessTokenAndGrantKeys"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = [local.u10_oauth_state_arn]
+          # Null guard: an absent LeadingKeys key would make ForAllValues vacuously true (same reason as snapshot_read).
+          Condition = {
+            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["AccessToken#*", "Grant#*"] }
+            Null                      = { "dynamodb:LeadingKeys" = "false" }
+          }
         },
       ]
     }
@@ -149,6 +153,7 @@ locals {
           Resource = [local.u10_snapshot_revocation_arn]
           Condition = {
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "sid", "revokedAt", "serverRevokeState", "pendingRevoke"] }
+            Null                        = { "dynamodb:Attributes" = "false" }
             StringEquals                = { "dynamodb:ReturnValues" = ["NONE"] }
           }
         },
@@ -166,11 +171,17 @@ locals {
           Resource = [local.u10_log_group_arn.snapshot_read]
         },
         {
-          Sid       = "AccountStatusGetRevokedAfterOnly"
-          Effect    = "Allow"
-          Action    = ["dynamodb:GetItem"]
-          Resource  = [local.u10_account_status_arn]
-          Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["revokedAfter"] } }
+          # F1: a GetItem without ProjectionExpression has no dynamodb:Attributes key. ForAllValues over an absent key
+          # is vacuously true, so the Allow would grant a full-row read. Null = false forces a projection.
+          # accountId is the table hash key (dynamodb-platform.tf), so it is allowed in the projection next to revokedAfter.
+          Sid      = "AccountStatusGetRevokedAfterOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = [local.u10_account_status_arn]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "revokedAfter"] }
+            Null                        = { "dynamodb:Attributes" = "false" }
+          }
         },
         {
           Sid      = "SnapshotRevocationGetOnly"

@@ -1367,7 +1367,7 @@ run "u10_lambda_denies_scan_batch_transaction_partiql_and_delete" {
   command = plan
 
   assert {
-    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for a in ["dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction"] : !contains(flatten([for s in jsondecode(p).Statement : s.Effect == "Allow" ? s.Action : []]), a)])])
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : alltrue([for a in ["dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction", "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete"] : !contains(flatten([for s in jsondecode(p).Statement : s.Effect == "Allow" ? s.Action : []]), a)])])
     error_message = "No U-10 Lambda role may be allowed Scan, batch, transaction or PartiQL actions (§17.3)."
   }
 
@@ -1420,6 +1420,11 @@ run "u10_lambda_resources_scoped_no_wildcard_tables" {
     condition     = jsondecode(output.u10_lambda_policy_json["mcp_resource"]).Statement[2].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["AccessToken#*", "Grant#*"]
     error_message = "MCP oauth-state GetItem must be limited to AccessToken# and Grant# keys (§17.3)."
   }
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["mcp_resource"]).Statement[2].Condition.Null["dynamodb:LeadingKeys"] == "false"
+    error_message = "MCP oauth-state GetItem must require LeadingKeys to be present (Null = false), so the key filter cannot pass vacuously."
+  }
 }
 
 # Revoke role: UpdateItem with the §17.2.d attribute and ReturnValues conditions. ttl must not be in the list.
@@ -1437,6 +1442,11 @@ run "u10_lambda_revoke_conditions_match_section_17_2d" {
   }
 
   assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement[1].Condition.Null["dynamodb:Attributes"] == "false"
+    error_message = "Revoke UpdateItem must require dynamodb:Attributes to be present (Null = false), so the attribute allow-list cannot pass vacuously."
+  }
+
+  assert {
     condition     = !contains(jsondecode(output.u10_lambda_policy_json["snapshot_revoke"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], "ttl")
     error_message = "ttl must never be writable by the revoke role (§17.2.d)."
   }
@@ -1447,8 +1457,13 @@ run "u10_lambda_snapshot_read_limited_to_revoked_after" {
   command = plan
 
   assert {
-    condition     = jsondecode(output.u10_lambda_policy_json["snapshot_read"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] == ["revokedAfter"]
-    error_message = "Snapshot read account-status GetItem must be limited to the revokedAfter attribute (N2, M-19)."
+    condition     = jsonencode(sort(jsondecode(output.u10_lambda_policy_json["snapshot_read"]).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"])) == jsonencode(sort(["accountId", "revokedAfter"]))
+    error_message = "Snapshot read account-status GetItem must be limited to accountId and revokedAfter (N2, M-19, F1)."
+  }
+
+  assert {
+    condition     = jsondecode(output.u10_lambda_policy_json["snapshot_read"]).Statement[1].Condition.Null["dynamodb:Attributes"] == "false"
+    error_message = "Snapshot read account-status GetItem must require a projection (Null dynamodb:Attributes = false). Without it a full-row read is allowed (F1)."
   }
 }
 
