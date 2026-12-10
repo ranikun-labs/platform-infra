@@ -70,8 +70,7 @@ locals {
     # OAuth Lambda (§17.3): account-status read, handoff consume only, oauth-state token/grant access, index Query.
     oauth = {
       Version = "2012-10-17"
-      # concat: the M-20 retry-index Query statement (revoke-retry.tf) is appended only when revoke_retry_enabled is true.
-      Statement = concat([
+      Statement = [
         {
           Sid      = "OwnLogGroupWrite"
           Effect   = "Allow"
@@ -118,7 +117,7 @@ locals {
           Resource  = [local.u10_oauth_state_arn]
           Condition = { "ForAnyValue:StringLike" = { "dynamodb:LeadingKeys" = ["Grant#*"] } }
         },
-      ], local.revoke_retry_oauth_statement)
+      ]
     }
 
     # MCP resource Lambda (§17.3, §4.7): read only. oauth-state reads limited to AccessToken# and Grant# keys.

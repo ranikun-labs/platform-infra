@@ -31,3 +31,13 @@ Operational notes for idle scale-to-zero:
 - The plan action (`.github/actions/dev-terraform-plan`, called from the `plan` job in `dev-platform-plan.yml`) passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.
+
+## M-20 revoke retry (RPL-448) — STUB, OWNER_GATE, OFF by default
+
+- **Status: stub only.** `revoke_retry_enabled` (default `false`) creates a retry Lambda stub (`handler/revoke_retry.py`) that always fails on purpose. The real retry logic does not exist. Do not enable it while the stub is deployed.
+- When enabled, it creates: a dedicated retry role (boundary `dev-platform-lambda`; Query on `pending-revoke-index` only, UpdateItem on the revocation table only), a 15-minute EventBridge Scheduler, its scheduler role (invoke that one ARN), and three alarms. `snapshot_revoke` stays UpdateItem-only. The OAuth policy does not change.
+- No new GSI is added. The existing `pending-revoke-index` is reused.
+- **OWNER_GATE: O-7 (retry interval and count) is unresolved.** The design gives no value. It says only "입력 근거 없음" (no basis): `platform-v2-auth-contract.md:860`, with references at lines 531, 584, and 623. The 15-minute period, 2 retry attempts, and 900-second event age are placeholders.
+- **OWNER_GATE: alarm notification.** `revoke_retry_alarm_topic_arn` (default `null`) takes an existing approved operations SNS topic. No topic or subscription is created here. With `null`, the alarms have no actions and only show in the console.
+- **OWNER_GATE: O-10 concurrency.** The reserved concurrency of 2 is provisional.
+- Verify before enabling: the `ScheduleGroup` dimension on the `AWS/Scheduler` metric (an assumption in the code), the boundary's Query and UpdateItem on the table, and a real `terraform plan` showing no changes with the switch off (NOT_RUN in this change).
