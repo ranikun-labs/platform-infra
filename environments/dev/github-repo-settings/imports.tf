@@ -12,7 +12,7 @@ locals {
     ]) : item.key => item
   }
 
-  # 추가 ruleset 중 기존 ID가 있는 것만 import한다. 현재 ruleset_id를 가진 저장소는 없다.
+  # 추가 ruleset 중 기존 ID가 있는 것만 import한다. 현재 ruleset_id를 가진 항목은 없다(oh-my-ai protect-master는 Terraform 밖에서 관리, 런북 16번).
   # 이 경로는 generic 기능이라 남겨 둔다(빈 맵이면 import가 0개다). 키 형식은 모듈 extra_rulesets와 같다.
   extra_ruleset_imports = {
     for item in flatten([
