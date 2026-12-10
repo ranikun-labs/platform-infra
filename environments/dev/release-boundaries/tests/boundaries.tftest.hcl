@@ -4,7 +4,7 @@ mock_provider "aws" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
   mock_data "aws_caller_identity" {
-    defaults = { account_id = "124495093425", arn = "arn:aws:sts::124495093425:assumed-role/test/test", id = "124495093425", user_id = "test" }
+    defaults = { account_id = "111122223333", arn = "arn:aws:sts::111122223333:assumed-role/test/test", id = "111122223333", user_id = "test" }
   }
 }
 
@@ -344,55 +344,55 @@ run "core_task_boundary_ceiling" {
   override_resource {
     target = aws_iam_policy.publish["carelog"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["carelog"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["finance"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["finance"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["core"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["core"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.publish["gateway"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
     }
   }
   override_resource {
     target = aws_iam_policy.deploy["gateway"]
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
     }
   }
   override_resource {
     target = aws_iam_policy.migrate_execution
     values = {
-      arn = "arn:aws:iam::124495093425:policy/dev-boundary/dev-carelog-migrate-execution"
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
     }
   }
 

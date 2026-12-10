@@ -1151,7 +1151,7 @@ run "core_dynamodb_policy_matches_section_17" {
   }
 }
 
-# U-10 follow-up (a36f702 §17.2.a–d): table keys, GSIs, protection, PITR, TTL, and per-table Core action sets.
+# U-10 follow-up (0e692e3 §17.2.a–d): table keys, GSIs, protection, PITR, TTL, and per-table Core action sets.
 run "dynamodb_tables_match_section_17_2" {
   command = plan
 
