@@ -162,8 +162,9 @@ variable "repositories" {
     # RPL-499(RPL-393 comment 11415): oh-my-ai 브랜치 보호를 Terraform으로 옮긴다.
     # 기본 브랜치는 master 그대로다. 기본 브랜치를 dev로 바꾸는 일은 마지막 단계로 Owner가 따로 한다(런북 16번).
     # dev 브랜치는 이미 있다(2026-12-10 관찰). main은 없다(404). Terraform은 main을 만들지 않는다(Owner가 승인된 SHA에서 만든다).
-    # 추가 ruleset 3개: protect-master는 기존 ID를 import해 master를 읽기 전용으로 만든다(update 규칙). protect-main·protect-dev는 새로 만든다.
-    # 필수 상태 체크 2개는 기존 protect-master와 같다. 다른 체크가 필요하면 PR로 바꾼다.
+    # 추가 ruleset 2개: protect-main·protect-dev를 새로 만든다. 필수 상태 체크 2개는 master 보호와 같다. 다른 체크가 필요하면 PR로 바꾼다.
+    # protect-master는 여기 없다. provider 6.13.0이 require_extra_approval_for_unattributed_changes(true)를 지원하지 않아
+    # Terraform이 가져오거나 PUT하면 그 값이 사라진다. 그래서 수동(GitHub REST, Owner 승인)으로만 관리한다(런북 16번).
     "oh-my-ai" = {
       default_branch         = "master"
       dev_branch_exists      = true
@@ -172,13 +173,6 @@ variable "repositories" {
       required_status_checks = []
       environments           = []
       extra_rulesets = {
-        "protect-master" = {
-          ruleset_id             = 28459557
-          include                = ["refs/heads/master"]
-          update                 = true
-          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
-          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
-        }
         "protect-main" = {
           include                = ["refs/heads/main"]
           pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["merge"] }

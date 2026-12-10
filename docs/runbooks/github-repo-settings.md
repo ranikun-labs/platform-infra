@@ -239,32 +239,102 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ## 16. oh-my-ai 브랜치 보호 (RPL-499, RPL-393 comment 11415)
 
-- 목적: oh-my-ai의 master·main·dev 보호를 Terraform 코드로 옮긴다. 기본 브랜치를 dev로 바꾸는 날 master 보호가 빠지는 사고를 막는다.
-- 현재 상태(2026-12-10 관찰, 읽기 전용): 기본 브랜치 master, dev 브랜치 존재(SHA `38a0d9a8…`), main 없음(404), ruleset `protect-master`(ID 28459557) 1개.
-- 코드: 루트 `variables.tf`의 `oh-my-ai` 항목과 `extra_rulesets`, 모듈 `github_repository_ruleset.extra`. 기존 저장소의 plan은 바뀌지 않는다(테스트 `extra_rulesets.tftest.hcl`).
-- 추가 ruleset 3개:
-  - `protect-master`: 기존 ID import. 대상 `refs/heads/master`(기존 `~DEFAULT_BRANCH`에서 바꾼다. 기본 브랜치가 바뀌어도 master 보호가 따라가지 않게 한다). 규칙: deletion, non_fast_forward, update(push 차단), PR 승인 0, 병합 방식 rebase, 필수 체크 2개.
-  - `protect-main`: 새로 만든다. 대상 `refs/heads/main`. 규칙: deletion, non_fast_forward, PR 승인 0, 병합 방식 merge, 필수 체크 2개.
-  - `protect-dev`: 새로 만든다. 대상 `refs/heads/dev`. 규칙: deletion, non_fast_forward, PR 승인 0, 병합 방식 rebase, 필수 체크 2개.
-- 기본 브랜치는 이번 단계에서 바꾸지 않는다(`master` 유지). Terraform은 main 브랜치를 만들지 않는다.
+- 목적: oh-my-ai의 master·main·dev 보호가, 기본 브랜치를 dev로 바꾸는 날 빠지거나 다른 브랜치 규칙이 붙는 사고를 막는다.
+- 결론: `protect-master`는 Terraform에서 뺀다. provider 6.13.0은 `require_extra_approval_for_unattributed_changes`(현재 `true`) 필드를 지원하지 않는다. Terraform이 이 ruleset을 가져오거나 PUT하면 그 값이 사라질 수 있다.
+- 그래서 master 보호는 Owner 승인 아래 GitHub REST로 수동 관리한다. Terraform은 main·dev 보호만 관리한다.
+- 현재 상태(2026-12-10 관찰, 읽기 전용): 기본 브랜치 master, dev 브랜치 존재, main 없음(404), ruleset `protect-master`(ID 28459557) 1개, 대상 `~DEFAULT_BRANCH`.
 
-### 적용 순서 (Owner)
+### 관리 경계
 
-1. 전제 확인: GitHub App 설치 범위에 `oh-my-ai`를 추가한다. 빠지면 토큰 발급이 실패한다(fail-closed). 아래 "apply 전 차단 항목" 1번을 먼저 본다.
-2. ruleset 적용: apply 워크플로로 plan을 보고, import와 ruleset 변경만 있는지 확인한 뒤 승인한다.
-3. main 생성과 dev 정렬(Owner): 승인된 SHA에서 `main`을 만들고 `dev`를 그 SHA에 맞춘다.
-   - 주의: `protect-dev`의 non_fast_forward와 deletion 규칙 때문에 dev를 force push로 옮기지 못한다. 필요하면 `protect-dev`를 잠시 disabled로 바꾸고, 정렬 뒤 되돌린다(finance-harness-be와 같은 방식). 이 단계의 순서는 Owner가 확인한다.
-4. 검증: plan이 `No changes`인지 확인한다. master에 직접 push가 막히는지, main·dev PR이 필수 체크를 요구하는지 확인한다.
-5. 마지막: 기본 브랜치를 dev로 바꾼다(`default_branch = "dev"`를 PR로 바꾸고 apply). 이 단계는 1~4가 모두 끝난 뒤에만 한다.
+| ruleset | 대상 ref | 관리 주체 | 내용 |
+| --- | --- | --- | --- |
+| protect-master | `refs/heads/master` | 수동 (GitHub REST, Owner 승인) | Terraform 코드에 없다. 가져오기·PUT을 Terraform으로 하지 않는다. |
+| protect-main | `refs/heads/main` | Terraform | 새로 만든다. 병합 방식 merge, 필수 체크 2개. |
+| protect-dev | `refs/heads/dev` | Terraform | 새로 만든다. 병합 방식 rebase, 필수 체크 2개. |
 
-### apply 전 차단 항목 (Owner 결정 필요)
+- Terraform은 코드에 없는 ruleset을 건드리지 않는다. 그래서 protect-master 변경은 plan에 나타나지 않는다. 감시는 아래 드리프트 점검으로만 한다.
+- provider가 이 필드를 지원하게 되면: import 후 plan이 `No changes`인지 확인하고, 맞으면 Terraform으로 옮기고 이 절을 고친다.
 
-1. GitHub App 설치 범위에 `oh-my-ai`가 없으면 토큰 발급이 실패한다. 설치 범위를 먼저 넓힌다(13번째 저장소).
-2. provider 6.13.0은 `require_extra_approval_for_unattributed_changes`를 지원하지 않는다. 현재 protect-master는 이 값이 `true`다. ruleset을 PUT으로 고치는 순간 이 값이 빠질 수 있다(GitHub 기본값으로 되돌아간다). 승인 0의 보조 설정이지만 약해지는 것이다. Owner가 (a) 잃는 것을 수락하거나 (b) provider가 이 필드를 지원할 때까지 protect-master 적용을 미룬다 중에서 정한다. 추천: (b). 추정 금지, 적용 뒤 `gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557`로 값을 확인한다.
-3. `update` 규칙은 master로의 모든 push를 막는다(Owner 포함). oh-my-ai 워크플로 중 master로 push하는 자동화가 있는지 확인하지 않았다(UNKNOWN). 있으면 적용 전에 고친다.
-4. 필수 체크 이름 `All scripts/test-* on Node 22`, `validate-source`가 main·dev PR에서도 실행되는지 확인하지 않았다(UNKNOWN). 실행되지 않으면 main·dev PR이 영원히 대기한다.
+### 먼저 할 일: protect-master의 대상 ref를 master로 고정
+
+- 문제: 현재 protect-master는 `~DEFAULT_BRANCH`를 대상으로 한다. 기본 브랜치를 dev로 바꾸면 master 보호가 빠지고, dev가 master의 규칙(rebase 병합, 필수 체크, 승인 설정)을 받는다.
+- 해결: 기본 브랜치를 바꾸기 전에 대상을 `refs/heads/master`로 고정한다. 대상 필드만 바꾼다. 나머지 규칙·필드·`require_extra_approval_for_unattributed_changes`는 그대로 둔다.
+- 임시 파일은 저장소 밖에 둔다. 아래 `S`는 `S="$(mktemp -d)"`로 만든 디렉터리이고, 끝나면 지운다. 저장소에 커밋하지 않는다.
+
+(a) 현재 값을 저장한다.
+
+```
+gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557 > "$S/before.json"
+```
+
+(b) PUT 본문을 만든다. 읽기 전용 키만 빼고, include만 바꾼다.
+
+```
+jq -S 'del(.id,.node_id,.source,.source_type,.created_at,.updated_at,.current_user_can_bypass,._links)
+  | .conditions.ref_name.include = ["refs/heads/master"]' "$S/before.json" > "$S/put-master.json"
+```
+
+(c) PUT한 뒤 GET해서 이전 값과 비교한다. 차이는 include 한 줄뿐이어야 한다. 다르면 롤백한다.
+
+```
+gh api -X PUT repos/ranikun-labs/oh-my-ai/rulesets/28459557 --input "$S/put-master.json"
+gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557 > "$S/after.json"
+N='del(.id,.node_id,.source,.source_type,.created_at,.updated_at,.current_user_can_bypass,._links)'
+diff <(jq -S "$N" "$S/before.json") <(jq -S "$N" "$S/after.json")
+```
+
+- 롤백: `before.json`에서 같은 `del(...)`만 적용한 본문(include 변경 없음, 즉 `~DEFAULT_BRANCH` 유지)을 같은 PUT으로 보낸다. 그 뒤 GET과 diff로 이전 값과 같은지 확인한다.
+- 주의: (a)와 (c) 사이에 다른 사람이 ruleset을 바꾸면 diff에 그 변경도 나온다. 그 경우 PUT을 멈추고 Owner에게 확인한다.
+
+### 드리프트 점검 (읽기 전용, 각 단계 전후에 실행)
+
+- 점검 1, protect-master 기대값(대상 `refs/heads/master`, 활성, 추가 승인 설정 `true`):
+
+```
+gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557 | jq -e '
+  .target == "branch" and .enforcement == "active"
+  and .conditions.ref_name.include == ["refs/heads/master"]
+  and ([.. | objects | .require_extra_approval_for_unattributed_changes? | select(. != null)] | index(true) != null)' >/dev/null \
+  && echo "protect-master: 기대값 일치" || echo "protect-master: DRIFT"
+```
+
+- 점검 2, 저장소의 ruleset 목록과 활성 여부:
+
+```
+gh api repos/ranikun-labs/oh-my-ai/rulesets --jq '.[] | "\(.name) \(.enforcement)"'
+```
+
+- 1단계 전에는 점검 1이 `DRIFT`를 낸다(현재 대상이 `~DEFAULT_BRANCH`). 정상이다. 1단계 뒤에는 `일치`여야 한다.
+- 점검 1은 `update` 규칙 여부를 보지 않는다. master 쓰기 차단(아래 "나중 단계")을 켜면 점검에 `update` 확인을 추가한다.
+
+### 적용 순서 (Owner, 보호 공백 없이)
+
+0. 전제: GitHub App 설치 범위에 `oh-my-ai`를 추가한다(아래 차단 항목 1).
+1. protect-master 대상을 master로 고정한다(위 (a)~(c)). 점검 1이 `일치`인지 본다.
+2. main을 승인된 SHA에서 만들고 dev를 같은 SHA에 맞춘다.
+   - 이 시점에는 protect-dev가 아직 없다. 그래서 dev를 force push로 옮겨도 막히지 않는다.
+   - 기본 브랜치는 아직 master다. 이 단계에서 바꾸지 않는다.
+3. Terraform apply로 protect-main·protect-dev를 만든다. import는 없다.
+   - plan에 생성 2개 외의 변경(특히 `oh-my-ai/protect-master`)이 있으면 중단한다.
+   - protect-main·dev가 생기면 dev는 force push와 삭제가 막힌다. 정렬(2단계)은 이미 끝난 뒤다.
+4. 검증: 점검 1·2가 모두 정상이고 세 ruleset(master·main·dev)이 `active`인지 본다. main·dev PR이 필수 체크(`All scripts/test-* on Node 22`, `validate-source`)를 요구하는지 확인한다(차단 항목 4).
+5. 마지막: 기본 브랜치를 dev로 바꾼다. 1~4가 모두 끝난 뒤에만 한다. 기본 브랜치 변경은 `default_branch = "dev"` PR로 하고 apply한다. 이 시점에도 protect-master는 `refs/heads/master`를 그대로 가리킨다.
+
+### 나중 단계 (별도 Owner 승인): master 읽기 전용화
+
+- `update` 규칙을 master에 넣으면 master로의 모든 push가 막힌다(Owner 포함).
+- 전제: oh-my-ai의 워크플로와 릴리스 스크립트가 master로 push하거나 master에서 실행되는지 확인한다. 현재 확인하지 않았다(UNKNOWN). 확인 전에는 하지 않는다.
+- 방법: 위 (a)~(c)와 같다. 본문 `rules` 배열에 `{"type":"update"}`를 더한 뒤 PUT하고 GET과 diff로 확인한다. 롤백은 `before.json` 본문 PUT이다.
+
+### apply 전 차단 항목
+
+1. GitHub App 설치 범위에 `oh-my-ai`가 없으면 토큰 발급이 실패한다(fail-closed). 설치 범위를 먼저 넓힌다(13번째 저장소).
+2. 해결됨: provider 필드 문제는 protect-master를 Terraform 밖으로 빼서 피했다. 대신 수동 PUT에서 필드가 사라지는 일은 (c)의 diff로 막는다.
+3. `update` 규칙(나중 단계)은 master로의 push를 막는다. 자동화가 master로 push하는지 확인하지 않았다(UNKNOWN).
+4. 필수 체크 이름 `All scripts/test-* on Node 22`, `validate-source`가 main·dev PR에서 실행되는지 확인하지 않았다(UNKNOWN). 실행되지 않으면 main·dev PR이 영원히 대기한다.
 
 ### 제한
 
-- 이 섹션의 ruleset 본문은 Terraform plan의 값과 기존 ruleset을 비교해 확인한다. 적용 전 실제 plan 결과는 이 PR에서 확인하지 않았다(GitHub 호출 없는 mock 테스트만 실행).
-- `prevent_destroy`가 있어 항목을 코드에서 빼도 ruleset은 지워지지 않는다. 삭제는 별도 PR로 한다.
+- Terraform의 protect-main·protect-dev 본문은 mock 테스트(`extra_rulesets.tftest.hcl`)로만 확인했다. 실제 GitHub plan은 이 PR에서 확인하지 않았다.
+- Terraform 밖의 protect-master는 plan이 감시하지 않는다. 변경 감지는 드리프트 점검에만 의존한다(숨은 비용).
+- `prevent_destroy`가 있어 코드에서 항목을 빼도 ruleset은 지워지지 않는다. 삭제는 별도 PR로 한다.
