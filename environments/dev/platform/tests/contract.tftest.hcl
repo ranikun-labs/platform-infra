@@ -1270,18 +1270,53 @@ run "core_task_boundary_arn_must_be_platform_boundary" {
   expect_failures = [var.core_task_permissions_boundary_arn]
 }
 
-# U-10 Lambda roles (§17.3). Flag default false: the plan must create no role and no policy.
+# U-10 Lambda roles (§17.3). Per-role switches default false: the plan must create no role, policy or log group.
 run "u10_lambda_roles_off_by_default_create_nothing" {
   command = plan
 
   assert {
-    condition     = length(aws_iam_role.u10_lambda) == 0 && length(aws_iam_role_policy.u10_lambda) == 0
-    error_message = "With enable_u10_lambda_roles = false (default) no Lambda role or role policy may be planned (DEV stays No changes)."
+    condition     = length(aws_iam_role.u10_lambda) == 0 && length(aws_iam_role_policy.u10_lambda) == 0 && length(aws_cloudwatch_log_group.u10_lambda) == 0
+    error_message = "With every u10_lambda_roles_enabled entry false (default) no Lambda role, role policy or log group may be planned (DEV stays No changes)."
   }
 
   assert {
     condition     = length(output.u10_lambda_role_arns) == 0 && length(output.u10_lambda_policy_json) == 4
-    error_message = "Flag off: no role ARNs, but the four policy documents must still be computed for review."
+    error_message = "Switches off: no role ARNs, but the four policy documents must still be computed for review."
+  }
+}
+
+# OAuth and MCP first: exactly 2 roles, 2 inline policies, 2 log groups. Snapshot roles and their log groups absent.
+run "u10_lambda_oauth_and_mcp_only" {
+  command = plan
+
+  variables {
+    u10_lambda_roles_enabled = {
+      oauth           = true
+      mcp_resource    = true
+      snapshot_revoke = false
+      snapshot_read   = false
+    }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = length(aws_iam_role.u10_lambda) == 2 && length(aws_iam_role_policy.u10_lambda) == 2 && length(aws_cloudwatch_log_group.u10_lambda) == 2
+    error_message = "oauth + mcp_resource enabled: exactly 2 roles, 2 role policies and 2 log groups."
+  }
+
+  assert {
+    condition     = toset(keys(aws_iam_role.u10_lambda)) == toset(["oauth", "mcp_resource"]) && toset(keys(aws_cloudwatch_log_group.u10_lambda)) == toset(["oauth", "mcp_resource"])
+    error_message = "Enabled keys must be exactly oauth and mcp_resource (no snapshot_revoke or snapshot_read resources)."
+  }
+
+  assert {
+    condition     = toset(keys(aws_iam_role_policy.u10_lambda)) == toset(["oauth", "mcp_resource"])
+    error_message = "Inline policies must exist only for the enabled roles."
+  }
+
+  assert {
+    condition     = alltrue([for k, g in aws_cloudwatch_log_group.u10_lambda : g.name == "/aws/lambda/${local.u10_lambda_functions[k]}" && g.retention_in_days == 14])
+    error_message = "Each enabled log group must be /aws/lambda/<function> with 14-day retention."
   }
 }
 
@@ -1290,13 +1325,18 @@ run "u10_lambda_roles_trust_and_boundary" {
   command = plan
 
   variables {
-    enable_u10_lambda_roles         = true
+    u10_lambda_roles_enabled = {
+      oauth           = true
+      mcp_resource    = true
+      snapshot_revoke = true
+      snapshot_read   = true
+    }
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
   }
 
   assert {
-    condition     = length(aws_iam_role.u10_lambda) == 4 && length(aws_iam_role_policy.u10_lambda) == 4
-    error_message = "Flag on: exactly four roles and four inline policies (oauth, mcp_resource, snapshot_revoke, snapshot_read)."
+    condition     = length(aws_iam_role.u10_lambda) == 4 && length(aws_iam_role_policy.u10_lambda) == 4 && length(aws_cloudwatch_log_group.u10_lambda) == 4
+    error_message = "All four switches on: four roles, four inline policies, four log groups."
   }
 
   assert {
@@ -1315,12 +1355,17 @@ run "u10_lambda_roles_trust_and_boundary" {
   }
 }
 
-# Flag on without a boundary must fail the plan (no role without a boundary).
+# Enabled role without a boundary must fail the plan (no role without a boundary).
 run "u10_lambda_boundary_required_when_enabled" {
   command = plan
 
   variables {
-    enable_u10_lambda_roles         = true
+    u10_lambda_roles_enabled = {
+      oauth           = true
+      mcp_resource    = false
+      snapshot_revoke = false
+      snapshot_read   = false
+    }
     lambda_permissions_boundary_arn = null
   }
 
