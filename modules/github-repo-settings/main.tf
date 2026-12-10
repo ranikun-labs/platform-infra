@@ -147,3 +147,66 @@ resource "github_repository_environment_deployment_policy" "this" {
     prevent_destroy = true
   }
 }
+
+# ---- 추가 branch ruleset(RPL-393 oh-my-ai): 저장소마다 extra_rulesets 키 이름으로 하나씩 -------------
+# 키는 "저장소/ruleset 이름". ruleset_id가 없으면 새로 만들고, 있으면 루트 import 블록이 가져온다.
+# 기존 dev-protection과 달리 ignore_changes를 쓰지 않는다. 본문 전체가 코드 값과 같아야 plan이 0이 된다.
+# 제한: provider 6.13.0은 require_extra_approval_for_unattributed_changes를 지원하지 않는다(import된 기존 값이 PUT에서 빠질 수 있다).
+
+locals {
+  extra_rulesets = {
+    for item in flatten([
+      for repo, cfg in var.repositories : [
+        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, name = name, rs = rs }
+      ]
+    ]) : item.key => item
+  }
+}
+
+resource "github_repository_ruleset" "extra" {
+  for_each    = local.extra_rulesets
+  repository  = each.value.repo
+  name        = each.value.name
+  target      = "branch"
+  enforcement = "active"
+
+  # 기존 보호를 실수로 지우지 않도록 막는다. 저장소 설정에서 항목을 빼도 ruleset은 삭제되지 않는다(삭제는 별도 PR로).
+  lifecycle {
+    prevent_destroy = true
+  }
+
+  conditions {
+    ref_name {
+      include = each.value.rs.include
+      exclude = each.value.rs.exclude
+    }
+  }
+
+  rules {
+    deletion         = each.value.rs.deletion
+    non_fast_forward = each.value.rs.non_fast_forward
+
+    # update 규칙(속성, provider 6.13.0은 블록이 아니다): push를 막는다. master처럼 쓰기를 잠글 브랜치에만 켠다.
+    update = each.value.rs.update
+
+    dynamic "pull_request" {
+      for_each = each.value.rs.pull_request == null ? [] : [each.value.rs.pull_request]
+      content {
+        required_approving_review_count = pull_request.value.required_approving_review_count
+        allowed_merge_methods           = pull_request.value.allowed_merge_methods
+      }
+    }
+
+    dynamic "required_status_checks" {
+      for_each = length(each.value.rs.required_status_checks) > 0 ? [1] : []
+      content {
+        dynamic "required_check" {
+          for_each = each.value.rs.required_status_checks
+          content {
+            context = required_check.value
+          }
+        }
+      }
+    }
+  }
+}

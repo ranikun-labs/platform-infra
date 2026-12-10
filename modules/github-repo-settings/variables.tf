@@ -22,6 +22,24 @@ variable "repositories" {
     # environment 이름 -> 배포를 허용할 브랜치 이름 목록. 키는 environments에 있어야 한다.
     # 값은 environment 배포 브랜치 정책(branch pattern)만 관리한다. 다른 보호 설정은 건드리지 않는다.
     environment_branches = optional(map(list(string)), {})
+    # 저장소의 추가 branch ruleset(RPL-393 oh-my-ai). 키는 ruleset 이름이다.
+    # ruleset_id가 있으면 기존 ruleset을 import하고, 없으면 새로 만든다. 본문(rules)은 무시하지 않고 Terraform이 전부 관리한다.
+    # dev-protection(위 dev_ruleset_*)과 별개다. 기존 dev-protection 로직은 바꾸지 않는다.
+    extra_rulesets = optional(map(object({
+      ruleset_id       = optional(number)
+      include          = list(string)
+      exclude          = optional(list(string), [])
+      deletion         = optional(bool, true)
+      non_fast_forward = optional(bool, true)
+      # true면 update 규칙을 넣어 push를 막는다(update_allows_fetch_and_merge = false).
+      update = optional(bool, false)
+      # null이면 PR 규칙이 없다.
+      pull_request = optional(object({
+        required_approving_review_count = optional(number, 0)
+        allowed_merge_methods           = list(string)
+      }))
+      required_status_checks = optional(list(string), [])
+    })), {})
   }))
 
   validation {
@@ -42,6 +60,22 @@ variable "repositories" {
   validation {
     condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.environment_branches) : contains(v.environments, env)])])
     error_message = "environment_branches의 키는 같은 저장소의 environments 목록에 있어야 한다(없는 environment에 정책을 만들 수 없다)."
+  }
+
+  validation {
+    condition = alltrue([for k, v in var.repositories : alltrue([
+      for name, rs in v.extra_rulesets : length(rs.include) > 0
+    ])])
+    error_message = "extra_rulesets의 include는 최소 1개여야 한다(빈 include는 ruleset 대상이 없다)."
+  }
+
+  validation {
+    condition = alltrue([for k, v in var.repositories : alltrue([
+      for name, rs in v.extra_rulesets : rs.pull_request == null ? true : alltrue([
+        for m in rs.pull_request.allowed_merge_methods : contains(["merge", "squash", "rebase"], m)
+      ])
+    ])])
+    error_message = "extra_rulesets의 allowed_merge_methods 값은 merge, squash, rebase 중 하나여야 한다."
   }
 }
 
