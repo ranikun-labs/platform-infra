@@ -1,24 +1,24 @@
-# 추가 ruleset 배선 검증(RPL-499, oh-my-ai). mock provider라 GitHub를 호출하지 않는다.
-# 검사: oh-my-ai에는 protect-main·protect-dev 두 개만 있고 master를 대상으로 하지 않는지(master 보호는 Terraform 밖에서 관리, 런북 16번),
-#       대상 ref, 병합 방식, 필수 체크, 기존 저장소가 영향을 받지 않는지, generic ruleset_id 입력이 받아들여지는지.
-# import 블록은 루트에만 쓸 수 있어 여기서 검사하지 않는다(루트 validate와 런북이 확인한다).
+# 추가 ruleset 배선 검증(RPL-499 이후 generic 버전). mock provider라 GitHub를 호출하지 않는다.
+# 모든 저장소는 fixture다(실제 저장소 이름을 쓰지 않는다). 실제 저장소의 ruleset 값은 저장소별 후속 PR과 그 테스트가 검사한다.
+# 검사: 대상 ref가 정확한지, 병합 방식, 필수 체크, update 규칙 없음, 기존 저장소가 영향을 받지 않는지, ruleset_id 입력이 받아들여지는지, 잘못된 입력을 거부하는지.
+# import 블록은 루트에만 쓸 수 있어 여기서 검사하지 않는다(루트 validate가 확인한다).
 mock_provider "github" {}
 
 variables {
   repositories = {
-    "oh-my-ai" = {
-      default_branch    = "master"
+    "fixture-repo" = {
+      default_branch    = "main"
       dev_branch_exists = true
       extra_rulesets = {
         "protect-main" = {
           include                = ["refs/heads/main"]
           pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["merge"] }
-          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+          required_status_checks = ["fixture-check-a", "fixture-check-b"]
         }
         "protect-dev" = {
           include                = ["refs/heads/dev"]
           pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
-          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+          required_status_checks = ["fixture-check-a", "fixture-check-b"]
         }
       }
     }
@@ -37,33 +37,28 @@ variables {
   }
 }
 
-# 대상 ref: oh-my-ai의 추가 ruleset은 main과 dev 두 개뿐이고, 둘 다 master를 가리키지 않는다.
+# 대상 ref: fixture의 추가 ruleset은 main과 dev 두 개뿐이고, 각각 자기 ref만 가리킨다.
 run "targets_are_exact" {
   command = plan
 
   assert {
     condition     = length(github_repository_ruleset.extra) == 2
-    error_message = "oh-my-ai 추가 ruleset은 protect-main과 protect-dev 두 개여야 한다(protect-master는 Terraform 밖이다)."
+    error_message = "fixture-repo 추가 ruleset은 두 개여야 한다."
   }
 
   assert {
-    condition     = !contains(keys(github_repository_ruleset.extra), "oh-my-ai/protect-master")
-    error_message = "protect-master가 Terraform 코드에 있으면 안 된다(provider가 require_extra_approval_for_unattributed_changes를 지원하지 않는다)."
-  }
-
-  assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-main"].conditions[0].ref_name[0].include == tolist(["refs/heads/main"])
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-main"].conditions[0].ref_name[0].include == tolist(["refs/heads/main"])
     error_message = "protect-main은 refs/heads/main만 대상이어야 한다."
   }
 
   assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-dev"].conditions[0].ref_name[0].include == tolist(["refs/heads/dev"])
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-dev"].conditions[0].ref_name[0].include == tolist(["refs/heads/dev"])
     error_message = "protect-dev는 refs/heads/dev만 대상이어야 한다."
   }
 
   assert {
-    condition     = alltrue([for k, r in github_repository_ruleset.extra : !contains(r.conditions[0].ref_name[0].include, "refs/heads/master") && length(r.conditions[0].ref_name[0].exclude) == 0])
-    error_message = "oh-my-ai 추가 ruleset 어디에도 refs/heads/master가 없어야 한다(~DEFAULT_BRANCH 포함 금지)."
+    condition     = alltrue([for k, r in github_repository_ruleset.extra : length(r.conditions[0].ref_name[0].exclude) == 0])
+    error_message = "fixture 추가 ruleset에는 exclude가 없어야 한다(입력이 없으면 빈 목록이다)."
   }
 
   assert {
@@ -72,54 +67,48 @@ run "targets_are_exact" {
   }
 }
 
-# 병합 방식: main은 merge, dev는 rebase.
+# 병합 방식: 입력한 값이 그대로 본문에 들어간다.
 run "merge_methods_match" {
   command = plan
 
   assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-main"].rules[0].pull_request[0].allowed_merge_methods == tolist(["merge"])
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-main"].rules[0].pull_request[0].allowed_merge_methods == tolist(["merge"])
     error_message = "protect-main 병합 방식은 merge 하나여야 한다."
   }
 
   assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-dev"].rules[0].pull_request[0].allowed_merge_methods == tolist(["rebase"])
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-dev"].rules[0].pull_request[0].allowed_merge_methods == tolist(["rebase"])
     error_message = "protect-dev 병합 방식은 rebase 하나여야 한다."
   }
 }
 
-# 필수 상태 체크: main·dev ruleset 모두 같은 두 체크를 요구한다(이름이 정확해야 한다).
-# required_check는 set 타입이라 인덱스 대신 context 집합을 비교한다.
+# 필수 상태 체크: 입력한 체크 이름이 본문에 정확히 들어간다. required_check는 set 타입이라 context 집합을 비교한다.
 run "required_checks_are_exact" {
   command = plan
 
   assert {
-    condition     = alltrue([for k in ["oh-my-ai/protect-main", "oh-my-ai/protect-dev"] : length(github_repository_ruleset.extra[k].rules[0].required_status_checks[0].required_check) == 2])
-    error_message = "main·dev ruleset 모두 필수 체크가 정확히 2개여야 한다."
+    condition     = toset([for c in github_repository_ruleset.extra["fixture-repo/protect-main"].rules[0].required_status_checks[0].required_check : c.context]) == toset(["fixture-check-a", "fixture-check-b"])
+    error_message = "protect-main 필수 체크 이름이 입력과 같아야 한다."
   }
 
   assert {
-    condition     = toset([for c in github_repository_ruleset.extra["oh-my-ai/protect-main"].rules[0].required_status_checks[0].required_check : c.context]) == toset(["All scripts/test-* on Node 22", "validate-source"])
-    error_message = "protect-main 필수 체크 이름이 master 보호와 같은 두 개여야 한다."
-  }
-
-  assert {
-    condition     = toset([for c in github_repository_ruleset.extra["oh-my-ai/protect-dev"].rules[0].required_status_checks[0].required_check : c.context]) == toset(["All scripts/test-* on Node 22", "validate-source"])
-    error_message = "protect-dev 필수 체크가 master 보호와 같아야 한다."
+    condition     = toset([for c in github_repository_ruleset.extra["fixture-repo/protect-dev"].rules[0].required_status_checks[0].required_check : c.context]) == toset(["fixture-check-a", "fixture-check-b"])
+    error_message = "protect-dev 필수 체크가 입력과 같아야 한다."
   }
 }
 
-# update 규칙(push 차단)은 master에만 쓰는 옵션이다. master ruleset이 Terraform 밖에 있으므로, 여기 있는 main·dev에는 없어야 한다.
-run "no_update_rule_on_main_or_dev" {
+# update 규칙(push 차단)은 기본값이 꺼져 있고, deletion과 non_fast_forward는 기본값이 켜져 있다.
+run "default_rule_flags" {
   command = plan
 
   assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-main"].rules[0].update == false && github_repository_ruleset.extra["oh-my-ai/protect-dev"].rules[0].update == false
-    error_message = "update 규칙은 main·dev에 없어야 한다(릴리스 흐름이 막힌다)."
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-main"].rules[0].update == false && github_repository_ruleset.extra["fixture-repo/protect-dev"].rules[0].update == false
+    error_message = "update 규칙은 입력하지 않으면 꺼져 있어야 한다."
   }
 
   assert {
-    condition     = github_repository_ruleset.extra["oh-my-ai/protect-main"].rules[0].deletion == true && github_repository_ruleset.extra["oh-my-ai/protect-main"].rules[0].non_fast_forward == true && github_repository_ruleset.extra["oh-my-ai/protect-dev"].rules[0].deletion == true && github_repository_ruleset.extra["oh-my-ai/protect-dev"].rules[0].non_fast_forward == true
-    error_message = "protect-main과 protect-dev는 deletion과 non_fast_forward를 가져야 한다."
+    condition     = github_repository_ruleset.extra["fixture-repo/protect-main"].rules[0].deletion == true && github_repository_ruleset.extra["fixture-repo/protect-main"].rules[0].non_fast_forward == true && github_repository_ruleset.extra["fixture-repo/protect-dev"].rules[0].deletion == true && github_repository_ruleset.extra["fixture-repo/protect-dev"].rules[0].non_fast_forward == true
+    error_message = "기본값으로 deletion과 non_fast_forward가 켜져 있어야 한다."
   }
 }
 
@@ -138,8 +127,8 @@ run "existing_repos_unaffected" {
   }
 
   assert {
-    condition     = length(github_branch_default.this) == 2 && github_branch_default.this["oh-my-ai"].branch == "master"
-    error_message = "기본 브랜치는 저장소 수만큼 있고 oh-my-ai 기본 브랜치는 master여야 한다(1단계에서는 바꾸지 않는다)."
+    condition     = length(github_branch_default.this) == 2 && github_branch_default.this["fixture-repo"].branch == "main"
+    error_message = "기본 브랜치는 저장소 수만큼 있고 fixture 기본 브랜치는 입력값(main)과 같아야 한다."
   }
 }
 
@@ -176,8 +165,8 @@ run "empty_include_is_rejected" {
 
   variables {
     repositories = {
-      "oh-my-ai" = {
-        default_branch    = "master"
+      "fixture-repo" = {
+        default_branch    = "main"
         dev_branch_exists = true
         extra_rulesets = {
           "protect-bad" = {
@@ -198,8 +187,8 @@ run "unknown_merge_method_is_rejected" {
 
   variables {
     repositories = {
-      "oh-my-ai" = {
-        default_branch    = "master"
+      "fixture-repo" = {
+        default_branch    = "main"
         dev_branch_exists = true
         extra_rulesets = {
           "protect-bad" = {

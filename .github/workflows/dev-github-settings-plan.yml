@@ -77,7 +77,7 @@ jobs:
           terraform_version: 1.10.5
           terraform_wrapper: false
       - name: Verify approval environment protection (fail-closed, first check)
-        # 토큰 발급 전에 실행한다. App 토큰은 13개 대상 저장소에만 범위가 있고, platform-infra에는 설치되지 않는다.
+        # 토큰 발급 전에 실행한다. App 토큰은 12개 대상 저장소에만 범위가 있고, platform-infra에는 설치되지 않는다.
         # 그래서 GITHUB_TOKEN(github.token)으로 읽는다. job permissions의 actions: read가 필요하다.
         # REST 문서상 environment 조회와 배포 브랜치 정책 목록 조회는 Actions: read로 충분하다고 기대한다.
         # 첫 실제 실행에서 확인한다(UNKNOWN). 읽기가 막히면 이 step이 실패해 fail-closed로 멈춘다.
@@ -106,7 +106,6 @@ jobs:
             shared-ai-architecture
             react-product-foundation
             design-system
-            oh-my-ai
           # plan은 읽기만 한다. environment·배포 브랜치 정책 endpoint는 Administration 권한이 필요하다.
           # Environments 권한은 environment secret·variable용이라 쓰지 않는다. 권한 입력 이름은 v3.4.0 action.yml에서 확인했다.
           # Actions 변수는 이 PR에서 관리하지 않는다(runbook 7번).
