@@ -15,10 +15,10 @@ variable "gateway_runtime" {
   # Checked only with dev_dual_auth.enabled. Canonical PLATFORM_GATEWAY_* names only (names, never values).
   validation {
     condition = !var.dev_dual_auth.enabled || alltrue([for k in [
-      "PLATFORM_GATEWAY_CARELOG_RAG_URI", "PLATFORM_GATEWAY_CARELOG_BE_URI",
+      "PLATFORM_GATEWAY_CARELOG_BE_URI",
       "PLATFORM_GATEWAY_REDIS_HOST", "PLATFORM_GATEWAY_REDIS_PORT", "PLATFORM_GATEWAY_REDIS_KEY_PREFIX",
     ] : contains(keys(var.gateway_runtime.environment), k)])
-    error_message = "With dev_dual_auth enabled, gateway_runtime.environment must set PLATFORM_GATEWAY_CARELOG_RAG_URI, PLATFORM_GATEWAY_CARELOG_BE_URI, PLATFORM_GATEWAY_REDIS_HOST, PLATFORM_GATEWAY_REDIS_PORT and PLATFORM_GATEWAY_REDIS_KEY_PREFIX."
+    error_message = "With dev_dual_auth enabled, gateway_runtime.environment must set PLATFORM_GATEWAY_CARELOG_BE_URI, PLATFORM_GATEWAY_REDIS_HOST, PLATFORM_GATEWAY_REDIS_PORT and PLATFORM_GATEWAY_REDIS_KEY_PREFIX."
   }
   validation {
     condition = !var.dev_dual_auth.enabled || alltrue([for k in [
