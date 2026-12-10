@@ -316,14 +316,21 @@ gh api repos/ranikun-labs/oh-my-ai/rulesets --jq '.[] | "\(.name) \(.enforcement
    - (b) 실행 전 확인. 하나라도 다르면 중단하고 Owner에게 다시 확인한다.
      - 백업 ref가 이전 dev SHA를 가리키는지 본다: `git ls-remote origin claude/affectionate-darwin-cmqwsu-dev-backup-20261210 chore/archive-dev-20261202`
      - 현재 dev가 이전 dev SHA인지 본다: `git ls-remote origin refs/heads/dev`
-     - 목표 SHA의 필수 체크(`All scripts/test-* on Node 22`, `validate-source`)가 success인지 본다: `gh api repos/ranikun-labs/oh-my-ai/commits/<target>/check-runs --jq '.check_runs[] | {name, conclusion}'`
-   - (c) dev와 master는 공통 조상이 없다(`git merge-base`가 빈 결과). 그래서 dev의 고유 변경은 이 재정렬로 옮겨지지 않는다. 옮기는 일은 RPL-499 하위 작업으로 따로 추적한다. `--allow-unrelated-histories`로 병합하지 않는다.
-   - (d) dev를 목표 SHA로 옮긴다. lease로 이전 SHA를 확인한다: `git push --force-with-lease=dev:<previous> origin <target>:refs/heads/dev`. protect-dev(3단계)를 만들기 전에 해야 한다. 만든 뒤에는 ruleset이 force push를 막는다.
-   - (e) main을 새 ref로 만든다(force 없음): `git push origin <target>:refs/heads/main`
+     - 목표 SHA의 필수 체크가 success인지 본다. 같은 이름의 실행이 여러 개면 가장 최근 실행만 본다. 필수 이름은 `All scripts/test-* on Node 22`, `validate-source`다.
+       - 명령: `gh api "repos/ranikun-labs/oh-my-ai/commits/<target>/check-runs?per_page=100" --jq '.check_runs | group_by(.name) | map(max_by(.started_at) | {name, status, conclusion})'`
+       - `validate-source`는 pull_request 이벤트에서만 실행된다. 그래서 목표 커밋을 만든 PR에서 확인한다. 그 PR에 기록이 없으면 `UNKNOWN`으로 적고 Owner에게 알린다.
+   - (c) 이 재정렬은 dev에만 있는 커밋 38개를 dev에서 뺀다. 이 커밋들은 백업 ref에만 남는다. Owner는 승인 전에 이 38개를 옮길지(RPL-499 하위 작업) 버릴지 결정한다.
+     - 근거(2026-12-10, GitHub compare API): merge base `2ac322a6d7f009bce65032a72658485c3bbfa844`, dev는 master보다 38 커밋 앞서고 616 커밋 뒤처진 `diverged` 상태다.
+     - 재확인: `gh api repos/ranikun-labs/oh-my-ai/compare/master...dev --jq '{status,ahead_by,behind_by}'`
+     - 주의: 로컬 shallow clone에서 `git merge-base`를 돌리면 잘못된 결과(빈 값)가 나온다. 공통 조상 판단은 GitHub API로 한다.
+     - 이 절차는 dev를 master에 병합하지 않는다. `--allow-unrelated-histories`도 쓰지 않는다.
+   - (d) 먼저 `git fetch origin <target>`로 목표 객체를 로컬에 가져온다. SHA로 push하려면 객체가 로컬에 있어야 한다. 그다음 lease로 이전 SHA를 확인하며 dev를 옮긴다: `git push --force-with-lease=dev:<previous> origin <target>:refs/heads/dev`. protect-dev(3단계)를 만들기 전에 해야 한다. 만든 뒤에는 ruleset이 force push를 막는다.
+   - (e) `git fetch origin <target>` 후 main을 새 ref로 만든다(force 없음): `git push origin <target>:refs/heads/main`
    - (f) 검증: `git ls-remote origin refs/heads/dev refs/heads/main`에서 두 ref가 모두 목표 SHA인지 본다.
-     - 롤백(dev): `git push --force-with-lease=dev:<target> origin <previous>:refs/heads/dev`. 이전 SHA는 백업 ref에서 확인한다. 3단계 전에만 된다. 3단계 뒤에는 protect-dev가 막으므로 ruleset 일시 중지를 별도 승인해야 한다.
+     - 롤백(dev): `git fetch origin refs/heads/<백업 ref>`로 이전 SHA 객체를 가져온 뒤 `git push --force-with-lease=dev:<target> origin <previous>:refs/heads/dev`. 이전 SHA는 백업 ref에서 확인한다. 3단계 전에만 된다. 3단계 뒤에는 protect-dev가 막으므로 ruleset 일시 중지를 별도 승인해야 한다.
      - 롤백(main): main은 새로 만든 ref라 삭제가 필요하다. 별도 Owner 승인으로 한다.
    - 기본 브랜치는 아직 master다. 이 단계에서 바꾸지 않는다.
+   - 백업 ref `claude/affectionate-darwin-cmqwsu-dev-backup-20261210`과 `chore/archive-dev-20261202`는 38개 커밋 결정이 끝날 때까지 삭제하거나 옮기지 않는다. 이 둘이 롤백과 38개 복구의 유일한 출처다.
 3. Terraform apply로 protect-main·protect-dev를 만든다. import는 없다.
    - plan에 생성 2개 외의 변경(특히 `oh-my-ai/protect-master`)이 있으면 중단한다.
    - protect-main·dev가 생기면 dev는 force push와 삭제가 막힌다. 정렬(2단계)은 이미 끝난 뒤다.
