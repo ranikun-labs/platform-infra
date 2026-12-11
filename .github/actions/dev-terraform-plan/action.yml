@@ -17,7 +17,7 @@ inputs:
     description: DEV root directory name under environments/dev (shared or platform).
     required: true
   role_arn:
-    description: The DEV CI role ARN. The caller passes the repository variable DEV_TERRAFORM_CI_ROLE_ARN.
+    description: The DEV plan role ARN (read-only plan role). The caller passes the repository variable DEV_PLAN_ROLE_ARN.
     required: true
   tfvars_json:
     description: Reviewed tfvars JSON from the caller's dev-plan environment secret. Configuration values only.
@@ -58,7 +58,7 @@ runs:
       run: |
         set -euo pipefail
         case "$ROOT" in shared|platform) ;; *) echo "Unsupported root: $ROOT" >&2; exit 1 ;; esac
-        [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN' >&2; exit 1; }
+        [[ -n "$CI_ROLE_ARN" ]] || { echo 'Missing repository variable DEV_PLAN_ROLE_ARN' >&2; exit 1; }
         {
           echo 'AWS_REGION=ap-northeast-2'
           echo 'AWS_DEFAULT_REGION=ap-northeast-2'

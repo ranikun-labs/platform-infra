@@ -53,7 +53,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 **Switch order (each step is a separate Owner action):**
 
 1. Apply this root with `plan_role_split_enabled = false` (default). This creates the plan role. The admin trust is unchanged. Check that the plan shows only additions to the plan role and no change to `aws_iam_role.ci`.
-2. Set the GitHub repository variable `DEV_PLAN_ROLE_ARN` to the `plan_role_arn` output. Then a separate PR switches the `role_arn` of the plan jobs in `dev-platform-plan.yml` and `dev-shared-plan.yml` to `vars.DEV_PLAN_ROLE_ARN`. This PR does not change those workflows.
+2. Set the GitHub repository variable `DEV_PLAN_ROLE_ARN` to the `plan_role_arn` output. Then merge the workflow switch PR (RPL-499 PR-B). It changes the `role_arn` of the plan jobs in `dev-platform-plan.yml` and `dev-shared-plan.yml` to `vars.DEV_PLAN_ROLE_ARN`. Merge it only after this variable is set; otherwise the plan job fails at the role step.
 3. Live checks with the plan role. These are NOT_RUN in the writer PR. Run them after step 1, with credentials of the plan role only:
 
 | Check | Expected |
