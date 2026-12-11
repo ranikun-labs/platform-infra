@@ -66,6 +66,7 @@ class CiRoleTrustTest(unittest.TestCase):
 
 
 SETTINGS_KEY = "dev/github-repo-settings/terraform.tfstate"
+PLAN_PREFIX = "plans/github-settings/"  # platform-infra#68: approved settings plan files (Put and Get only)
 SETTINGS_BUCKET_ARN = "arn:aws:s3:::ranikun-dev-tfstate-123456789012"
 SETTINGS_SUB = PREFIX + "dev-github-settings"
 
@@ -141,16 +142,51 @@ class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
             self.assertTrue(prefix.startswith("dev/github-repo-settings"), prefix)
 
     def test_no_resource_is_a_wildcard_or_leaves_the_bucket(self):
+        # The two allowed wildcards: the state prefix (ListBucket condition) and the settings plan prefix (plans/github-settings/*).
+        allowed_wildcards = (
+            f"{SETTINGS_BUCKET_ARN}/dev/github-repo-settings/*",
+            f"{SETTINGS_BUCKET_ARN}/{PLAN_PREFIX}*",
+        )
         for st in self.doc["Statement"]:
             resources = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
             for resource in resources:
                 self.assertTrue(resource.startswith(SETTINGS_BUCKET_ARN), resource)
-                self.assertNotIn("*", resource.replace(f"{SETTINGS_BUCKET_ARN}/dev/github-repo-settings/*", ""), resource)
+                rest = resource
+                for wildcard in allowed_wildcards:
+                    rest = rest.replace(wildcard, "")
+                self.assertNotIn("*", rest, resource)
 
     def test_no_kms_or_iam_or_other_service_is_granted(self):
         text = json.dumps(self.doc)
         for forbidden in ("kms:", "iam:", "sts:", "ec2:", "ecs:", "rds:", "s3:*", "s3:Delete*", "s3:Put*"):
             self.assertNotIn(forbidden, text)
+
+    def test_settings_plan_statement_is_a_single_sid_limited_to_the_plans_prefix(self):
+        sids = [st["Sid"] for st in self.doc["Statement"]]
+        self.assertEqual(sids.count("GithubSettingsPlanObjects"), 1, sids)
+        self.assertEqual(sorted(sids), sorted(["StateObjectAndLock", "DeleteOwnLockOnly", "ListOwnPrefixOnly", "GithubSettingsPlanObjects"]))
+
+    def test_settings_plan_statement_grants_put_and_get_only_on_plans_github_settings(self):
+        st = self.statements["GithubSettingsPlanObjects"]
+        self.assertEqual(st["Effect"], "Allow")
+        self.assertEqual(sorted(as_list(st["Action"])), ["s3:GetObject", "s3:PutObject"])
+        self.assertEqual(as_list(st["Resource"]), [f"{SETTINGS_BUCKET_ARN}/{PLAN_PREFIX}*"])
+        # SSE-S3 bucket: no KMS and no SSE condition is added (the existing statements have none either).
+        self.assertNotIn("Condition", st)
+
+    def test_settings_plan_statement_has_no_delete_or_list_action(self):
+        st = self.statements["GithubSettingsPlanObjects"]
+        for action in as_list(st["Action"]):
+            self.assertNotIn(action, ("s3:DeleteObject", "s3:ListBucket"))
+            self.assertFalse(action.startswith(("s3:Delete", "s3:List")), action)
+
+    def test_plans_prefix_is_not_granted_by_any_other_statement(self):
+        for st in self.doc["Statement"]:
+            if st["Sid"] == "GithubSettingsPlanObjects":
+                continue
+            resources = as_list(st["Resource"])
+            for resource in resources:
+                self.assertNotIn(PLAN_PREFIX, resource, st["Sid"])
 
 
 # ---- RPL-404: permissions boundary of the CI role --------------------------------------------------------------------
