@@ -1,10 +1,13 @@
 name: DEV GitHub repo settings apply (manual, Owner approval)
 
 # 수동 실행만 한다(workflow_dispatch, main 전용).
-# 순서: plan job(승인 environment dev-github-settings) → 전체 plan을 Job Summary에 출력 → apply job(같은 environment 승인).
-# 승인자는 plan job의 Job Summary에서 전체 변경 목록을 본 뒤에만 apply를 승인한다. 기대하지 않은 변경이 있으면 승인하지 않는다.
-# plan 파일은 artifact로 넘기고, apply job에서 SHA-256을 확인한 뒤 그 파일만 적용한다(재계획 없음).
-# 장기 App 개인키는 plan 파일이나 artifact에 들어가지 않는다. 각 job이 승인 environment 안에서 단기 토큰을 새로 만든다.
+# 순서: plan job(승인 environment dev-github-settings) → 변경 주소·행위·개수만 Job Summary에 출력 → apply job(같은 environment 승인).
+# 공개 저장소라 전체 plan 원문은 로그·Job Summary·Artifact 어디에도 남기지 않는다.
+# 승인자는 plan job의 Job Summary에서 변경 주소와 행위를 본 뒤에만 apply를 승인한다. 기대하지 않은 변경이 있으면 승인하지 않는다.
+# plan 파일은 state 버킷의 plans/github-settings/ 아래에 둔다. job에는 key와 SHA-256만 넘긴다.
+# apply job은 그 key에서 내려받아 SHA-256을 확인한 뒤 그 파일만 적용한다(재계획 없음).
+# 장기 App 개인키는 plan 파일이나 S3에 들어가지 않는다. 각 job이 승인 environment 안에서 단기 토큰을 새로 만든다.
+# 선행 조건: state 역할(ranikun-dev-github-settings-state)에 plans/github-settings/* 권한이 있어야 한다(IAM root 별도 승인).
 
 on:
   workflow_dispatch:
@@ -26,10 +29,12 @@ jobs:
       group: dev-github-settings-plan
       cancel-in-progress: false
     outputs:
-      plan_sha256: ${{ steps.plan.outputs.sha256 }}
+      plan_sha256: ${{ steps.stage.outputs.sha256 }}
+      plan_key: ${{ steps.stage.outputs.key }}
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
+      STATE_BUCKET: ranikun-dev-tfstate-124495093425
     defaults:
       run:
         shell: bash
@@ -95,26 +100,40 @@ jobs:
             -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
             -backend-config='region=ap-northeast-2' \
             -backend-config='allowed_account_ids=["124495093425"]'
-      - name: Save plan file and print the full plan to the Job Summary
-        id: plan
+      - name: Save plan file and print only the change summary (addresses, actions, counts)
+        # 공개 저장소다. 전체 plan 원문(terraform show)은 로그와 Job Summary에 쓰지 않는다.
+        # 성공하면 주소·행위·개수만 Job Summary에 쓴다. 실패하면 오류 제목과 위치 줄만 로그에 남긴다.
         working-directory: environments/dev/github-repo-settings
         env:
           TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           plan_file="${RUNNER_TEMP}/reviewed.tfplan"
+          log="${RUNNER_TEMP}/plan.txt"
           status=0
-          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
-          if [[ "$status" -ne 0 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
+          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "$log" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            # 원문 로그는 출력하지 않는다. "│ Error:" 제목과 "on 파일 line N" 위치 줄만 남긴다(200자 제한).
+            sed -n -E 's/^│ *//p' "$log" | grep -E '^(Error: |on .* line [0-9]+)' | cut -c1-200 | head -n 20 >&2 || true
+            echo "Terraform plan failed (exit ${status}). Only error titles and locations are shown. The raw log is not printed." >&2
+            exit "$status"
+          fi
+          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json"
           {
-            echo '## Reviewed plan (승인 전 전체 확인. 민감값은 가려진다)'
-            echo '```'
-            terraform show -no-color "$plan_file"
-            echo '```'
+            echo '## Reviewed plan (승인 전 확인. 변경 주소·행위·개수만 표시한다)'
+            echo ''
+            echo '전체 plan 원문은 공개 로그에 쓰지 않는다. 승인 전 이 표의 주소와 행위를 확인한다.'
+            echo ''
+            jq -r '
+              [(.resource_changes // [])[] | select(.change.actions != ["no-op"] and .change.actions != ["read"])] as $c
+              | "| 주소 | 행위 |", "|---|---|",
+                ($c[] | "| `\(.address)` | \(.change.actions | join(" -> ")) |"),
+                "", "변경 \($c | length)개 (0개면 변경 없음)"
+            ' "${RUNNER_TEMP}/plan.json"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "sha256=$(sha256sum -- "$plan_file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Destroy gate on the saved plan (block)
-        # 삭제·교체가 있으면 실패해서 artifact를 올리지 않는다. plan.json은 RUNNER_TEMP에만 두고 artifact로 올리지 않는다.
+        # 삭제·교체가 있으면 실패해서 저장 단계에 가지 않는다. plan.json은 RUNNER_TEMP에만 두고 저장하지 않는다.
+        # 게이트 출력에서 리소스별 줄(주소와 속성 이름)은 로그에 남기지 않는다. 판정과 개수만 출력한다.
         working-directory: environments/dev/github-repo-settings
         env:
           DESTROY_POLICY: block
@@ -122,14 +141,24 @@ jobs:
         run: |
           set -euo pipefail
           terraform show -json "${RUNNER_TEMP}/reviewed.tfplan" > "${RUNNER_TEMP}/plan.json"
-          bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json"
-      - name: Upload reviewed plan
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dev-github-settings-plan
-          path: ${{ runner.temp }}/reviewed.tfplan
-          retention-days: 1
-          if-no-files-found: error
+          status=0
+          bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/gate.txt" 2>&1 || status=$?
+          grep -v ' | changed attributes: ' "${RUNNER_TEMP}/gate.txt" || true
+          exit "$status"
+      - name: Store the reviewed plan in the state bucket (plans/github-settings/; key and SHA-256 are the only outputs)
+        # 승인 전에 저장한다. apply job은 이 key를 받아 내려받고 SHA-256을 확인한 뒤에만 적용한다.
+        # 공개 Artifact를 쓰지 않는다. 파일 내용은 출력하지 않는다. 이 단계는 삭제 게이트를 통과한 plan만 도달한다.
+        id: stage
+        run: |
+          set -euo pipefail
+          plan="${RUNNER_TEMP}/reviewed.tfplan"
+          key="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"
+          digest=$(sha256sum -- "$plan")
+          digest=${digest%% *}
+          aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"
+          echo "sha256=${digest}" >> "$GITHUB_OUTPUT"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+          echo "Reviewed plan stored under plans/github-settings/ (key and digest are outputs; contents are not printed)."
 
   apply:
     name: Apply reviewed GitHub repo settings
@@ -150,6 +179,8 @@ jobs:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
       EXPECTED_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
+      EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
+      STATE_BUCKET: ranikun-dev-tfstate-124495093425
     defaults:
       run:
         shell: bash
@@ -208,15 +239,17 @@ jobs:
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: dev-github-settings-plan
-          path: ${{ runner.temp }}/reviewed
-      - name: Verify reviewed plan digest
+      - name: Download the reviewed plan from the state bucket and verify its SHA-256 (before any apply)
+        # key는 plan job이 쓴 값이다(plans/github-settings/<run>-<attempt>.tfplan만 허용). 다르면 멈춘다.
+        # 내려받은 파일의 SHA-256이 plan job의 출력과 다르면 적용하지 않는다.
         run: |
           set -euo pipefail
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest' >&2; exit 1; }
-          actual=$(sha256sum -- "${RUNNER_TEMP}/reviewed/reviewed.tfplan" | cut -d' ' -f1)
+          [[ "$EXPECTED_PLAN_KEY" =~ ^plans/github-settings/[0-9]+-[0-9]+\.tfplan$ ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
+          reviewed="${RUNNER_TEMP}/reviewed"
+          mkdir -p "$reviewed"
+          aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}" "$reviewed/reviewed.tfplan"
+          actual=$(sha256sum -- "$reviewed/reviewed.tfplan" | cut -d' ' -f1)
           [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match' >&2; exit 1; }
       - name: Init (backend only)
         working-directory: environments/dev/github-repo-settings

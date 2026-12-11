@@ -130,23 +130,40 @@ jobs:
             -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
             -backend-config='region=ap-northeast-2' \
             -backend-config='allowed_account_ids=["124495093425"]'
-      - name: Plan (no apply)
+      - name: Plan (no apply), then print the change summary only
+        # 공개 저장소다. 전체 plan 원문(terraform show)은 로그와 Job Summary에 쓰지 않는다.
+        # 성공하면 주소·행위·개수만 Job Summary에 쓴다. 실패하면 오류 제목과 위치 줄만 로그에 남긴다.
         working-directory: environments/dev/github-repo-settings
         env:
           TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
+          plan_file="${RUNNER_TEMP}/plan.tfplan"
+          log="${RUNNER_TEMP}/plan.txt"
           status=0
-          terraform plan -input=false -lock=true -no-color -out="${RUNNER_TEMP}/plan.tfplan" > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
-          if [[ "$status" -ne 0 ]]; then tail -n 80 "${RUNNER_TEMP}/plan.txt" >&2; exit "$status"; fi
+          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "$log" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            # 원문 로그는 출력하지 않는다. "│ Error:" 제목과 "on 파일 line N" 위치 줄만 남긴다(200자 제한).
+            sed -n -E 's/^│ *//p' "$log" | grep -E '^(Error: |on .* line [0-9]+)' | cut -c1-200 | head -n 20 >&2 || true
+            echo "Terraform plan failed (exit ${status}). Only error titles and locations are shown. The raw log is not printed." >&2
+            exit "$status"
+          fi
+          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json"
           {
-            echo '## GitHub repo settings plan (report only, 민감값은 Terraform이 가린다)'
-            echo '```'
-            terraform show -no-color "${RUNNER_TEMP}/plan.tfplan"
-            echo '```'
+            echo '## GitHub repo settings plan (report only)'
+            echo ''
+            echo '전체 plan 원문은 공개 로그에 쓰지 않는다. 아래는 변경 주소·행위·개수만이다.'
+            echo ''
+            jq -r '
+              [(.resource_changes // [])[] | select(.change.actions != ["no-op"] and .change.actions != ["read"])] as $c
+              | "| 주소 | 행위 |", "|---|---|",
+                ($c[] | "| `\(.address)` | \(.change.actions | join(" -> ")) |"),
+                "", "변경 \($c | length)개 (0개면 변경 없음)"
+            ' "${RUNNER_TEMP}/plan.json"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Destroy gate on the saved plan (block)
         # 삭제·교체가 있으면 실패한다. plan.json은 RUNNER_TEMP에만 두고 artifact로 올리지 않는다(값이 들어 있다).
+        # 게이트 출력에서 리소스별 줄(주소와 속성 이름)은 로그에 남기지 않는다. 판정과 개수만 출력한다.
         working-directory: environments/dev/github-repo-settings
         env:
           DESTROY_POLICY: block
@@ -154,4 +171,7 @@ jobs:
         run: |
           set -euo pipefail
           terraform show -json "${RUNNER_TEMP}/plan.tfplan" > "${RUNNER_TEMP}/plan.json"
-          bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json"
+          status=0
+          bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/gate.txt" 2>&1 || status=$?
+          grep -v ' | changed attributes: ' "${RUNNER_TEMP}/gate.txt" || true
+          exit "$status"

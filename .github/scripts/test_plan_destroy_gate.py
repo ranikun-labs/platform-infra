@@ -624,5 +624,73 @@ class RepositoryWideContractTest(unittest.TestCase):
             self.assertNotIn("lock=false", text, name)
 
 
+class GithubSettingsPublicLogTest(unittest.TestCase):
+    """The GitHub settings plan and apply run in a PUBLIC repository. Full plan text must not reach a log, the Job Summary,
+    or an Artifact. The reviewed plan moves through the state bucket by key, and the apply job checks its SHA-256 first."""
+
+    PLAN = WORKFLOWS / "dev-github-settings-plan.yml"
+    APPLY = WORKFLOWS / "dev-github-settings-apply.yml"
+
+    def setUp(self):
+        self.plan = read(self.PLAN)
+        self.apply = read(self.APPLY)
+
+    def test_no_full_plan_text_and_no_artifact_in_either_file(self):
+        for text in (self.plan, self.apply):
+            self.assertNotIn("terraform show -no-color", text)
+            self.assertNotIn("tail -n 80", text)
+            self.assertNotIn("upload-artifact", text)
+            self.assertNotIn("download-artifact", text)
+
+    def test_failure_prints_only_error_titles_and_locations(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("sed -n -E 's/^│ *//p'", text)
+            self.assertIn("grep -E '^(Error: |on .* line [0-9]+)'", text)
+            self.assertIn("cut -c1-200", text)
+
+    def test_destroy_gate_output_drops_resource_lines_from_the_log(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("grep -v ' | changed attributes: ' ", text)
+            self.assertIn("DESTROY_POLICY: block", text)
+
+    def test_summary_is_addresses_actions_and_counts_only(self):
+        for text in (self.plan, self.apply):
+            self.assertIn('"| `\\(.address)` | \\(.change.actions | join(" -> ")) |"', text)
+            self.assertIn('"변경 \\($c | length)개', text)
+
+    def test_stage_writes_only_under_the_settings_prefix_and_outputs_key_and_digest(self):
+        stage = jobs(self.apply)["plan"]
+        self.assertIn('key="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"', stage)
+        self.assertIn('aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"', stage)
+        self.assertIn("plan_sha256: ${{ steps.stage.outputs.sha256 }}", self.apply)
+        self.assertIn("plan_key: ${{ steps.stage.outputs.key }}", self.apply)
+        self.assertNotIn("plans/platform", self.apply)
+        self.assertNotIn("plans/shared", self.apply)
+
+    def test_stage_runs_after_the_destroy_gate(self):
+        stage = self.apply.index("- name: Store the reviewed plan in the state bucket")
+        gate = self.apply.index("- name: Destroy gate on the saved plan (block)")
+        self.assertLess(gate, stage)
+
+    def test_apply_fetches_by_key_and_checks_the_digest_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}", apply_job)
+        self.assertIn(r"^plans/github-settings/[0-9]+-[0-9]+\.tfplan$", apply_job)
+        self.assertIn('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}"', apply_job)
+        download = apply_job.index('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}"')
+        digest = apply_job.index("Reviewed plan digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file (no re-plan)")
+        self.assertLess(download, digest)
+        self.assertLess(digest, apply_step)
+
+    def test_approval_gates_and_concurrency_are_unchanged(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("environment: dev-github-settings", text)
+            self.assertIn("group: dev-github-settings-plan", text)
+        self.assertIn("if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}", self.apply)
+        self.assertIn("workflow_dispatch:", self.apply)
+        self.assertNotIn("pull_request", self.apply)
+
+
 if __name__ == "__main__":
     unittest.main()
