@@ -330,7 +330,7 @@ class PlanRolePolicyTest(unittest.TestCase):
         self.assertEqual(st["Action"], "s3:ListBucket")
         self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
         for prefix in st["Condition"]["StringLike"]["s3:prefix"]:
-            self.assertTrue(prefix.startswith(("dev/platform", "dev/shared")), prefix)
+            self.assertTrue(prefix.startswith(("dev/platform", "dev/shared", "env:/")), prefix)
 
 
 class PlanRoleEffectiveScopeTest(unittest.TestCase):
@@ -357,13 +357,14 @@ class PlanRoleEffectiveScopeTest(unittest.TestCase):
         self.assertEqual(as_list(st["Action"]), ["s3:ListBucket"])
         self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
         allowed = sorted(st["Condition"]["StringNotLike"]["s3:prefix"])
-        self.assertEqual(allowed, sorted(["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*"]))
+        self.assertEqual(allowed, sorted(["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]))
 
     def test_data_body_reads_are_denied(self):
         actions = set(as_list(self.statements["DenyDataBodyReads"]["Action"]))
         required = {
             "kms:Decrypt",
             "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+            "dynamodb:PartiQLSelect", "dynamodb:GetRecords",
             "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
             "ec2:GetPasswordData",
             "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
@@ -372,6 +373,9 @@ class PlanRoleEffectiveScopeTest(unittest.TestCase):
             "athena:GetQueryResults",
         }
         self.assertTrue(required.issubset(actions), required - actions)
+        # API names are not IAM actions and must not be listed (IAM uses PartiQLSelect for ExecuteStatement reads).
+        self.assertNotIn("dynamodb:ExecuteStatement", actions)
+        self.assertNotIn("dynamodb:BatchExecuteStatement", actions)
         self.assertEqual(self.statements["DenyDataBodyReads"]["Resource"], "*")
 
     def test_every_deny_has_a_single_resource_form(self):

@@ -245,7 +245,8 @@ resource "aws_iam_role_policy" "github_settings_state" {
 #   * Permissions: AWS managed ReadOnlyAccess, plus the inline policy below. ReadOnlyAccess contains s3:Get* and s3:List*
 #     on every bucket, so the inline Allow alone is NOT a limit. The effective limit is the explicit Deny statements:
 #       - s3:GetObject* on every object except the two state objects and their two .tflock objects (any bucket).
-#       - s3:ListBucket on the state bucket unless the prefix is dev/platform or dev/shared.
+#       - s3:ListBucket on the state bucket unless the prefix is dev/platform, dev/shared, or env:/ (the backend's
+#         workspace listing prefix; exact value, no wildcard).
 #       - state object PutObject and DeleteObject except the two .tflock objects and plans/ (state bucket).
 #   * Explicit Deny also: IAM writes and PassRole, sts:AssumeRole, secret and SSM value reads, and data-body reads
 #     (DynamoDB items, log events, SQS messages, Kinesis records, ECR image layers, EC2 password data, Athena results,
@@ -333,6 +334,7 @@ data "aws_iam_policy_document" "plan" {
     actions   = ["s3:PutObject"]
     resources = local.plan_file_arns
   }
+  # "env:/" is the S3 backend workspace listing prefix (Workspaces() calls ListObjectsV2 with it). Exact value only.
   statement {
     sid       = "ListOwnPrefixesOnly"
     actions   = ["s3:ListBucket"]
@@ -340,7 +342,7 @@ data "aws_iam_policy_document" "plan" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*"]
+      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]
     }
   }
 
@@ -382,7 +384,7 @@ data "aws_iam_policy_document" "plan" {
     condition {
       test     = "StringNotLike"
       variable = "s3:prefix"
-      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*"]
+      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]
     }
   }
   # Data-body reads. No plan root needs them (see the header of this block).
@@ -392,7 +394,7 @@ data "aws_iam_policy_document" "plan" {
     actions = [
       "kms:Decrypt",
       "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
-      "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement",
+      "dynamodb:PartiQLSelect", "dynamodb:GetRecords",
       "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
       "ec2:GetPasswordData",
       "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",

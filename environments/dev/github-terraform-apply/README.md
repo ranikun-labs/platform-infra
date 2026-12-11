@@ -35,7 +35,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
   - `s3:GetObject*` denied on every object (any bucket) except the state objects `dev/platform`, `dev/shared` and their `.tflock` objects.
   - `s3:ListBucket` on the state bucket denied unless the prefix is `dev/platform` or `dev/shared`. A request without a prefix is denied.
   - `s3:PutObject` and `s3:DeleteObject` denied on the state bucket except the two `.tflock` objects and `plans/`. The lock objects get Put and Delete through an Allow. `plans/` gets Put only.
-- Explicit Deny also covers: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:GetSecretValue`, `ssm:GetParameter*`, and data-body reads: `kms:Decrypt`, DynamoDB `GetItem`/`BatchGetItem`/`Query`/`Scan`/PartiQL, CloudWatch Logs `GetLogEvents`/`FilterLogEvents`/`StartQuery`/`GetQueryResults`, `ec2:GetPasswordData`, ECR `BatchGetImage`/`GetDownloadUrlForLayer`, `sqs:ReceiveMessage`, Kinesis `GetRecords`/`GetShardIterator`, `athena:GetQueryResults`.
+- Explicit Deny also covers: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:GetSecretValue`, `ssm:GetParameter*`, and data-body reads: `kms:Decrypt`, DynamoDB `GetItem`/`BatchGetItem`/`Query`/`Scan`/`PartiQLSelect`/`GetRecords` (Streams; `ExecuteStatement` is an API name, not an IAM action, so it is not listed), CloudWatch Logs `GetLogEvents`/`FilterLogEvents`/`StartQuery`/`GetQueryResults`, `ec2:GetPasswordData`, ECR `BatchGetImage`/`GetDownloadUrlForLayer`, `sqs:ReceiveMessage`, Kinesis `GetRecords`/`GetShardIterator`, `athena:GetQueryResults`.
 - Boundary: the same `ci_boundary`. It allows everything, so it only adds its policy-edit Deny. The inline Deny statements are the real limit.
 - Lock: the backend uses `use_lockfile = true`, so the lock is `<state key>.tflock`. There is no DynamoDB lock table. Checked in `environments/dev/{platform,shared}/versions.tf`.
 - Secrets and SSM: no resource or data source in the `platform` and `shared` roots or `modules/` reads a secret or SSM value. The Deny is unconditional and no read is narrowed.
@@ -46,6 +46,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 - `dev-plan` is still trusted by any job in that environment on a main push. A bad merge to `main` can read what the allowed set and `ReadOnlyAccess` expose. It cannot write. Mitigation: the `dev-plan` environment's required reviewer and branch policy.
 - `lambda:GetFunction` and `ecs:DescribeTaskDefinition` can expose environment variables. Refresh needs them, so they stay allowed. Check the task definitions and Lambda environments for plain-text secrets before the workflow switch.
+- The Deny list is enumerated, so actions not in it stay open. Known remaining gaps: `s3:ListBucket` on other buckets (key names exposed), `s3-object-lambda:GetObject`, `logs:StartLiveTail` (UNKNOWN: not verified whether ReadOnlyAccess grants it), `codecommit:GetFile`/`GetBlob`, `glacier:GetJobOutput`, `ec2:GetConsoleOutput`.
 - The new role can Put and Delete the `.tflock` that the apply job uses, so it could delete the lock of a running apply. Only the apply job should hold this lock. The Owner must not run a plan while an apply is in progress.
 
 **Switch order (each step is a separate Owner action):**
@@ -62,6 +63,8 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 | `s3:GetObject` on another root's state (for example `dev/finance/terraform.tfstate`) | Denied |
 | `s3:ListBucket` on the state bucket with no prefix, and with `dev/carelog/` | Denied |
 | `s3:ListBucket` with prefix `dev/platform/` | Allowed |
+| `s3:ListBucket` with prefix `env:/` (backend workspace listing, `Workspaces()`) | Allowed |
+| `dynamodb:PartiQLSelect` on any table | Denied |
 | `dynamodb:Scan` on any table | Denied |
 | `logs:GetLogEvents` on any log group | Denied |
 | `ec2:DescribeInstances` / `ecs:DescribeServices` (describe) | Allowed |

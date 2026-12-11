@@ -44,7 +44,8 @@
             "dev/platform",
             "dev/platform/*",
             "dev/shared",
-            "dev/shared/*"
+            "dev/shared/*",
+            "env:/"
           ]
         }
       }
@@ -116,7 +117,8 @@
             "dev/platform",
             "dev/platform/*",
             "dev/shared",
-            "dev/shared/*"
+            "dev/shared/*",
+            "env:/"
           ]
         }
       }
@@ -138,10 +140,10 @@
         "ec2:GetPasswordData",
         "dynamodb:Scan",
         "dynamodb:Query",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:GetRecords",
         "dynamodb:GetItem",
-        "dynamodb:ExecuteStatement",
         "dynamodb:BatchGetItem",
-        "dynamodb:BatchExecuteStatement",
         "athena:GetQueryResults"
       ],
       "Resource": "*"
