@@ -143,6 +143,7 @@ variable "repositories" {
       dev_ruleset_enabled = false
       dev_ruleset_create  = false
     }
+    # Owner 결정 대기(RPL-499): default_branch(dev/main)와 dev ruleset 여부. 결정 전 settings Apply 금지.
     "react-product-foundation" = {
       default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
       dev_branch_exists   = true
