@@ -230,6 +230,13 @@ data "aws_iam_policy_document" "github_settings_state" {
       values   = ["dev/github-repo-settings", "dev/github-repo-settings/*"]
     }
   }
+  # platform-infra#68: the approved settings plan file is stored under plans/github-settings/ (Put) and read back (Get).
+  # Put and Get only: no Delete and no List on this prefix. SSE-S3 bucket, so no KMS statement and no SSE condition.
+  statement {
+    sid       = "GithubSettingsPlanObjects"
+    actions   = ["s3:PutObject", "s3:GetObject"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}/plans/github-settings/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "github_settings_state" {
