@@ -12,6 +12,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 | --- | --- | --- | --- |
 | DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
 | DEV CI | `apply` job after approval (`dev-infra-apply`, main only) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
+| DEV plan-only (`ranikun-dev-terraform-plan`, RPL-499, DEV only) | `plan` job after the workflow switch (`dev-plan`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess, with explicit Deny on IAM writes, `sts:AssumeRole`, state writes, reads outside the state keys, data-body reads and secret/SSM values. Allowed: state read, lock write, `plans/` write |
 
 - `aud` = `sts.amazonaws.com`. Trust has no `ref` condition. The two `sub` values are one `StringEquals` list (OR), each exact, no wildcard, all for this repository only. Pull request runs and `workflow_dispatch` have no trusted subject, so they get no AWS credentials (2026-12-08 C안).
 - The `sub` carries immutable IDs in the form GitHub issues (owner 211108135, repository 1416285118). They are derived in `main.tf`, not taken as input.
@@ -23,6 +24,58 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the approval path.
 2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
 3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
+
+## Plan-only role (RPL-499, DEV only)
+
+**Why:** until now the `dev-plan` job (main push plan) got the admin role. The plan only needs read access, the state lock and the `plans/` upload. The plan-only role `ranikun-dev-terraform-plan` (`aws_iam_role.plan`) gives the plan job just that. It is DEV only. PROD is not covered.
+
+- Trust: the same OIDC provider (reused), `aud` `sts.amazonaws.com`, one subject `environment:dev-plan`.
+- Permissions: `ReadOnlyAccess` (AWS managed), plus an inline policy.
+- **The effective limit is the explicit Deny, not the Allow.** `ReadOnlyAccess` grants `s3:Get*` and `s3:List*` on every bucket, so the inline Allow for state alone limits nothing. The Deny statements close that:
+  - `s3:GetObject*` denied on every object (any bucket) except the state objects `dev/platform`, `dev/shared` and their `.tflock` objects.
+  - `s3:ListBucket` on the state bucket denied unless the prefix is `dev/platform` or `dev/shared`. A request without a prefix is denied.
+  - `s3:PutObject` and `s3:DeleteObject` denied on the state bucket except the two `.tflock` objects and `plans/`. The lock objects get Put and Delete through an Allow. `plans/` gets Put only.
+- Explicit Deny also covers: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:GetSecretValue`, `ssm:GetParameter*`, and data-body reads: `kms:Decrypt`, DynamoDB `GetItem`/`BatchGetItem`/`Query`/`Scan`/`PartiQLSelect`/`GetRecords` (Streams; `ExecuteStatement` is an API name, not an IAM action, so it is not listed), CloudWatch Logs `GetLogEvents`/`FilterLogEvents`/`StartQuery`/`GetQueryResults`, `ec2:GetPasswordData`, ECR `BatchGetImage`/`GetDownloadUrlForLayer`, `sqs:ReceiveMessage`, Kinesis `GetRecords`/`GetShardIterator`, `athena:GetQueryResults`.
+- Boundary: the same `ci_boundary`. It allows everything, so it only adds its policy-edit Deny. The inline Deny statements are the real limit.
+- Lock: the backend uses `use_lockfile = true`, so the lock is `<state key>.tflock`. There is no DynamoDB lock table. Checked in `environments/dev/{platform,shared}/versions.tf`.
+- Secrets and SSM: no resource or data source in the `platform` and `shared` roots or `modules/` reads a secret or SSM value. The Deny is unconditional and no read is narrowed.
+- Data-body reads: the data sources in `platform` and `shared` are `aws_caller_identity` and `aws_iam_policy_document` only. Checked by grep on 2026-12-11. The Denies do not break refresh of those roots, as far as code shows. Live plan is the real check.
+- KMS: the state bucket uses SSE-S3 (AES256). No KMS key is needed to read state, so `kms:Decrypt` is denied. The value comes from `s3api get-bucket-encryption` on 2026-12-11, as reported by the coordinator. This writer session made no AWS call, so it was not re-checked here.
+
+**Known limits (not removed by this change):**
+
+- `dev-plan` is still trusted by any job in that environment on a main push. A bad merge to `main` can read what the allowed set and `ReadOnlyAccess` expose. It cannot write. Mitigation: the `dev-plan` environment's required reviewer and branch policy.
+- `lambda:GetFunction` and `ecs:DescribeTaskDefinition` can expose environment variables. Refresh needs them, so they stay allowed. Check the task definitions and Lambda environments for plain-text secrets before the workflow switch.
+- The Deny list is enumerated, so actions not in it stay open. Known remaining gaps: `s3:ListBucket` on other buckets (key names exposed), `s3-object-lambda:GetObject`, `logs:StartLiveTail` (UNKNOWN: not verified whether ReadOnlyAccess grants it), `codecommit:GetFile`/`GetBlob`, `glacier:GetJobOutput`, `ec2:GetConsoleOutput`.
+- The new role can Put and Delete the `.tflock` that the apply job uses, so it could delete the lock of a running apply. Only the apply job should hold this lock. The Owner must not run a plan while an apply is in progress.
+
+**Switch order (each step is a separate Owner action):**
+
+1. Apply this root with `plan_role_split_enabled = false` (default). This creates the plan role. The admin trust is unchanged. Check that the plan shows only additions to the plan role and no change to `aws_iam_role.ci`.
+2. Set the GitHub repository variable `DEV_PLAN_ROLE_ARN` to the `plan_role_arn` output. Then a separate PR switches the `role_arn` of the plan jobs in `dev-platform-plan.yml` and `dev-shared-plan.yml` to `vars.DEV_PLAN_ROLE_ARN`. This PR does not change those workflows.
+3. Live checks with the plan role. These are NOT_RUN in the writer PR. Run them after step 1, with credentials of the plan role only:
+
+| Check | Expected |
+| --- | --- |
+| `iam:PutRolePolicy` on any role | Denied |
+| `s3:PutObject` on `dev/platform/terraform.tfstate` | Denied |
+| `sts:AssumeRole` on the admin role | Denied |
+| `s3:GetObject` on another root's state (for example `dev/finance/terraform.tfstate`) | Denied |
+| `s3:ListBucket` on the state bucket with no prefix, and with `dev/carelog/` | Denied |
+| `s3:ListBucket` with prefix `dev/platform/` | Allowed |
+| `s3:ListBucket` with prefix `env:/` (backend workspace listing, `Workspaces()`) | Allowed |
+| `dynamodb:PartiQLSelect` on any table | Denied |
+| `dynamodb:Scan` on any table | Denied |
+| `logs:GetLogEvents` on any log group | Denied |
+| `ec2:DescribeInstances` / `ecs:DescribeServices` (describe) | Allowed |
+| `s3:PutObject` on `<state key>.tflock` | Allowed |
+| `s3:DeleteObject` on `<state key>.tflock` | Allowed |
+| A main-push plan of `platform` and `shared` | Passes (refresh does not hit a Deny) |
+
+4. Run a main-push plan and confirm it passes with the plan role.
+5. Apply with `plan_role_split_enabled = true`. This removes `dev-plan` from the admin trust, so only `dev-infra-apply` can assume the admin role.
+
+**Rollback:** set `plan_role_split_enabled = false` and apply again. This restores the `dev-plan` trust on the admin role. Before step 5, the plan job still holds admin rights through the trust, so the split is what closes that path.
 
 ## IAM write cap (RPL-404)
 

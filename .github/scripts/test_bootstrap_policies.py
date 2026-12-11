@@ -237,5 +237,167 @@ class CiRoleBoundaryTest(unittest.TestCase):
             self.assertNotIn("Condition", st, st["Sid"])
 
 
+# ---- RPL-499: DEV plan-only role. Checked against the rendered trust and inline policy, no AWS call. ----------------
+PLAN_SUB = PREFIX + "dev-plan"
+PLAN_BUCKET_ARN = SETTINGS_BUCKET_ARN
+PLAN_STATE_KEYS = ["dev/platform/terraform.tfstate", "dev/shared/terraform.tfstate"]
+PLAN_LOCKS = [f"{PLAN_BUCKET_ARN}/{k}.tflock" for k in PLAN_STATE_KEYS]
+PLAN_STATES = [f"{PLAN_BUCKET_ARN}/{k}" for k in PLAN_STATE_KEYS]
+PLAN_FILE_PREFIXES = [f"{PLAN_BUCKET_ARN}/plans/platform/*", f"{PLAN_BUCKET_ARN}/plans/shared/*"]
+IAM_WRITE_PATTERNS = {
+    "iam:Create*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Delete*", "iam:Update*",
+    "iam:Add*", "iam:Remove*", "iam:Tag*", "iam:Untag*", "iam:Set*", "iam:Enable*", "iam:Disable*",
+    "iam:Upload*", "iam:Import*", "iam:Reset*", "iam:Change*", "iam:PassRole",
+}
+
+
+class PlanRoleTrustTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = load_fixture("plan_trust")
+        self.assertEqual(len(self.doc["Statement"]), 1)
+        self.st = self.doc["Statement"][0]
+
+    def test_subject_is_exactly_dev_plan(self):
+        subs = self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]
+        self.assertEqual(as_list(subs), [PLAN_SUB])
+
+    def test_never_trusts_the_apply_environment_or_a_wildcard(self):
+        subs = as_list(self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"])
+        for sub in subs:
+            self.assertNotIn("dev-infra-apply", sub)
+            self.assertNotIn("*", sub)
+
+    def test_web_identity_from_the_existing_provider_with_sts_audience(self):
+        self.assertEqual(self.st["Action"], "sts:AssumeRoleWithWebIdentity")
+        self.assertEqual(self.st["Principal"], {"Federated": PROVIDER})
+        self.assertEqual(
+            self.st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:aud"], "sts.amazonaws.com"
+        )
+
+
+class PlanRolePolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = load_fixture("plan_policy")
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+
+    def test_iam_write_actions_are_denied_on_all_resources(self):
+        deny = self.statements["DenyIamWrites"]
+        self.assertEqual(deny["Effect"], "Deny")
+        self.assertEqual(deny["Resource"], "*")
+        self.assertTrue(IAM_WRITE_PATTERNS.issubset(set(as_list(deny["Action"]))))
+
+    def test_state_object_put_and_delete_are_denied_except_lock_and_plans(self):
+        deny = self.statements["DenyStateObjectWrites"]
+        self.assertEqual(deny["Effect"], "Deny")
+        self.assertEqual(sorted(as_list(deny["Action"])), ["s3:DeleteObject", "s3:PutObject"])
+        # NotResource only: a Resource key next to it is invalid IAM.
+        self.assertNotIn("Resource", deny)
+        self.assertEqual(sorted(deny["NotResource"]), sorted(PLAN_LOCKS + PLAN_FILE_PREFIXES))
+
+    def test_assume_role_is_denied(self):
+        deny = self.statements["DenyAssumeRole"]
+        self.assertEqual(deny["Effect"], "Deny")
+        self.assertEqual(as_list(deny["Action"]), ["sts:AssumeRole"])
+
+    def test_secret_and_parameter_values_are_denied(self):
+        deny = self.statements["DenySecretAndParameterValues"]
+        self.assertEqual(deny["Effect"], "Deny")
+        self.assertEqual(sorted(as_list(deny["Action"])), ["secretsmanager:GetSecretValue", "ssm:GetParameter*"])
+
+    def test_s3_grants_are_limited_to_the_platform_and_shared_state_lock_and_plans(self):
+        allowed_resources = []
+        for sid in ("StateRead", "LockWriteAndRelease", "PlanFilePut"):
+            allowed_resources += as_list(self.statements[sid]["Resource"])
+        # Locks appear in StateRead and LockWriteAndRelease, so compare as sets.
+        self.assertEqual(set(allowed_resources), set(PLAN_STATES + PLAN_LOCKS + PLAN_FILE_PREFIXES))
+
+    def test_delete_is_granted_on_lock_objects_only(self):
+        for st in self.doc["Statement"]:
+            if st["Effect"] != "Allow":
+                continue
+            if "s3:DeleteObject" in as_list(st["Action"]):
+                self.assertEqual(sorted(as_list(st["Resource"])), sorted(PLAN_LOCKS), st["Sid"])
+
+    def test_no_allow_grants_iam_or_sts_or_secret_actions(self):
+        for st in self.doc["Statement"]:
+            if st["Effect"] != "Allow":
+                continue
+            for action in as_list(st["Action"]):
+                self.assertFalse(action.startswith(("iam:", "sts:", "secretsmanager:", "ssm:", "kms:")), action)
+
+    def test_list_is_limited_to_platform_and_shared_prefixes(self):
+        st = self.statements["ListOwnPrefixesOnly"]
+        self.assertEqual(st["Action"], "s3:ListBucket")
+        self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
+        for prefix in st["Condition"]["StringLike"]["s3:prefix"]:
+            self.assertTrue(prefix.startswith(("dev/platform", "dev/shared", "env:/")), prefix)
+
+
+class PlanRoleEffectiveScopeTest(unittest.TestCase):
+    """RPL-499 review MAJOR-1/2: ReadOnlyAccess has s3:Get* and s3:List* on everything. The effective limit is the
+    explicit Deny statements below. These tests check the Deny shape, not the Allow."""
+
+    def setUp(self):
+        self.doc = load_fixture("plan_policy")
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+        self.state_and_locks = sorted(PLAN_STATES + PLAN_LOCKS)
+
+    def denies_for(self, action):
+        return [st for st in self.doc["Statement"] if st["Effect"] == "Deny" and action in as_list(st["Action"])]
+
+    def test_object_reads_in_any_bucket_are_denied_except_the_two_state_objects_and_locks(self):
+        matches = [st for st in self.denies_for("s3:GetObject*") if "NotResource" in st]
+        self.assertEqual(len(matches), 1)
+        self.assertNotIn("Resource", matches[0])  # NotResource only: applies to every bucket
+        self.assertEqual(sorted(matches[0]["NotResource"]), self.state_and_locks)
+
+    def test_state_bucket_listing_is_denied_unless_the_prefix_is_platform_or_shared(self):
+        st = self.statements["DenyStateBucketListOutsidePrefixes"]
+        self.assertEqual(st["Effect"], "Deny")
+        self.assertEqual(as_list(st["Action"]), ["s3:ListBucket"])
+        self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
+        allowed = sorted(st["Condition"]["StringNotLike"]["s3:prefix"])
+        self.assertEqual(allowed, sorted(["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]))
+
+    def test_data_body_reads_are_denied(self):
+        actions = set(as_list(self.statements["DenyDataBodyReads"]["Action"]))
+        required = {
+            "kms:Decrypt",
+            "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+            "dynamodb:PartiQLSelect", "dynamodb:GetRecords",
+            "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
+            "ec2:GetPasswordData",
+            "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+            "sqs:ReceiveMessage",
+            "kinesis:GetRecords",
+            "athena:GetQueryResults",
+        }
+        self.assertTrue(required.issubset(actions), required - actions)
+        # API names are not IAM actions and must not be listed (IAM uses PartiQLSelect for ExecuteStatement reads).
+        self.assertNotIn("dynamodb:ExecuteStatement", actions)
+        self.assertNotIn("dynamodb:BatchExecuteStatement", actions)
+        self.assertEqual(self.statements["DenyDataBodyReads"]["Resource"], "*")
+
+    def test_every_deny_has_a_single_resource_form(self):
+        # IAM rejects Resource and NotResource in one statement.
+        for st in self.doc["Statement"]:
+            self.assertFalse("Resource" in st and "NotResource" in st, st["Sid"])
+
+    def test_state_object_put_delete_denial_is_bucket_wide_except_locks_and_plans(self):
+        st = self.statements["DenyStateObjectWrites"]
+        self.assertEqual(sorted(st["NotResource"]), sorted(PLAN_LOCKS + PLAN_FILE_PREFIXES))
+
+
+
+
+class AdminRoleUnchangedByDefaultTest(unittest.TestCase):
+    """RPL-499: the admin role trust still keeps dev-plan (the split is off by default)."""
+
+    def test_admin_trust_keeps_both_subjects(self):
+        subs = as_list(load_trust()["Statement"][0]["Condition"]["StringEquals"][
+            "token.actions.githubusercontent.com:sub"])
+        self.assertEqual(sorted(subs), EXPECTED_SUBS)
+
+
 if __name__ == "__main__":
     unittest.main()

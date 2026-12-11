@@ -57,3 +57,60 @@ run "owner_and_repo_ids_must_be_numeric" {
 
   expect_failures = [var.github_repository_id]
 }
+
+# ---- RPL-499: plan-only role (DEV only). Trust is checked here. Policy content is checked on the rendered JSON
+# (.github/scripts/test_bootstrap_policies.py), because the mock provider above replaces every policy document.
+
+run "plan_role_trusts_only_the_dev_plan_subject" {
+  command = plan
+
+  assert {
+    condition     = output.plan_trust_subjects == ["repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"]
+    error_message = "The plan-only role must trust exactly the dev-plan environment subject of this repository."
+  }
+
+  assert {
+    condition     = alltrue([for s in output.plan_trust_subjects : !strcontains(s, "dev-infra-apply") && !strcontains(s, "*")])
+    error_message = "The plan-only role must not trust the apply environment or any wildcard."
+  }
+}
+
+run "default_keeps_the_admin_role_trust_unchanged" {
+  command = plan
+
+  assert {
+    condition = toset(output.trust_subjects) == toset([
+      "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply",
+      "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan",
+    ])
+    error_message = "With plan_role_split_enabled at its default (false), the admin role keeps both subjects (no change before the workflow switch)."
+  }
+}
+
+run "split_enabled_removes_dev_plan_from_the_admin_role_only" {
+  command = plan
+
+  variables {
+    plan_role_split_enabled = true
+  }
+
+  assert {
+    condition     = toset(output.trust_subjects) == toset(["repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply"]) && length(output.trust_subjects) == 1
+    error_message = "With the split on, the admin role trusts only dev-infra-apply."
+  }
+
+  assert {
+    condition     = output.plan_trust_subjects == ["repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan"]
+    error_message = "The split must not change the plan-only role trust."
+  }
+}
+
+run "plan_role_name_must_follow_the_dev_prefix" {
+  command = plan
+
+  variables {
+    plan_role_name = "dev-terraform-plan"
+  }
+
+  expect_failures = [var.plan_role_name]
+}

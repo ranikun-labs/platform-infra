@@ -71,3 +71,21 @@ variable "github_settings_role_name" {
     error_message = "github_settings_role_name must start with ranikun-dev-."
   }
 }
+
+variable "plan_role_name" {
+  description = "DEV Terraform plan-only role (RPL-499): main-push plan job only. DEV only, never PROD. Value for DEV_PLAN_ROLE_ARN after the workflow switch."
+  type        = string
+  default     = "ranikun-dev-terraform-plan"
+  validation {
+    condition     = can(regex("^ranikun-dev-[a-z0-9-]+$", var.plan_role_name))
+    error_message = "plan_role_name must start with ranikun-dev-."
+  }
+}
+
+# Off by default (RPL-499 step 3). Turn on only after the plan jobs run with the plan role (DEV_PLAN_ROLE_ARN). Turning it on
+# earlier makes the plan job fail with AssumeRole denied. See README "Plan-only role" for the order.
+variable "plan_role_split_enabled" {
+  description = "When true, the admin CI role trust drops the dev-plan subject, so the plan job can no longer get admin rights. Default false."
+  type        = bool
+  default     = false
+}

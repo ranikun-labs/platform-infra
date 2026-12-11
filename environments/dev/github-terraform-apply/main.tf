@@ -1,8 +1,9 @@
 # GitHub OIDC role for the DEV CI (dev/shared, dev/platform). Administrator bootstrap only: applied once by a human.
 # CI never applies this root. Its state key (dev/github-terraform-apply) is not in any role's S3 grant.
 #
-# One role for the DEV Terraform CI jobs that touch AWS: main-push plan and approved apply. Pull requests get no AWS
-# credentials at all. Decision record: docs/decisions/0001-dev-ci-single-admin-role.md (Owner decisions 2026-12-03 and
+# DEV ONLY (never PROD). Two roles for the DEV Terraform CI jobs that touch AWS:
+#   * ranikun-dev-terraform-ci: admin role, approved apply (dev-infra-apply). Trust keeps dev-plan until the split (below).
+#   * ranikun-dev-terraform-plan: read-only plan role (RPL-499), trust = dev-plan only. Pull requests get no AWS credentials. Decision record: docs/decisions/0001-dev-ci-single-admin-role.md (Owner decisions 2026-12-03 and
 # 2026-12-08 C안).
 #   * Permissions: AdministratorAccess, capped by the permissions boundary aws_iam_policy.ci_boundary (RPL-404).
 #   * Trust: GitHub OIDC provider (existing, reused), aud sts.amazonaws.com, and sub exactly one of two environments
@@ -23,7 +24,11 @@ locals {
   #   dev-infra-apply: apply job (main only, required reviewer = Owner)
   #   dev-plan:        plan job on main pushes (lock and plans/ writes)
   # No pull_request subject: dev-plan-pr was removed (2026-12-08 C안). A PR job cannot assume this role.
-  ci_subjects = [
+  # RPL-499: when plan_role_split_enabled is true, dev-plan is removed from this admin trust (the plan job then gets
+  # only the plan role below). Default false: no change to the admin trust until the workflows are switched.
+  ci_subjects = var.plan_role_split_enabled ? [
+    "${local.sub_prefix}:environment:dev-infra-apply",
+    ] : [
     "${local.sub_prefix}:environment:dev-infra-apply",
     "${local.sub_prefix}:environment:dev-plan",
   ]
@@ -231,4 +236,195 @@ resource "aws_iam_role_policy" "github_settings_state" {
   name   = "github-settings-state"
   role   = aws_iam_role.github_settings_state.id
   policy = data.aws_iam_policy_document.github_settings_state.json
+}
+
+# ---- Plan-only role for the DEV plan job (RPL-499). DEV ONLY, never PROD. ----------------------------------------------
+# Used only by the plan job of dev-platform-plan.yml and dev-shared-plan.yml (environment dev-plan, main push). The
+# workflows still pass DEV_TERRAFORM_CI_ROLE_ARN until the separate workflow switch PR. This root creates the role only.
+#   * Trust: the same OIDC provider, aud sts.amazonaws.com, ONE subject: environment dev-plan (immutable IDs).
+#   * Permissions: AWS managed ReadOnlyAccess, plus the inline policy below. ReadOnlyAccess contains s3:Get* and s3:List*
+#     on every bucket, so the inline Allow alone is NOT a limit. The effective limit is the explicit Deny statements:
+#       - s3:GetObject* on every object except the two state objects and their two .tflock objects (any bucket).
+#       - s3:ListBucket on the state bucket unless the prefix is dev/platform, dev/shared, or env:/ (the backend's
+#         workspace listing prefix; exact value, no wildcard).
+#       - state object PutObject and DeleteObject except the two .tflock objects and plans/ (state bucket).
+#   * Explicit Deny also: IAM writes and PassRole, sts:AssumeRole, secret and SSM value reads, and data-body reads
+#     (DynamoDB items, log events, SQS messages, Kinesis records, ECR image layers, EC2 password data, Athena results,
+#     KMS Decrypt).
+#   * Permissions boundary: the same ci_boundary as the admin role. It allows everything, so it adds only its own
+#     Deny on policy edits under /dev-boundary/ and /ci-boundary/. The real caps are the inline Deny statements.
+#   * Lock: the backend uses use_lockfile = true, so the lock is the object "<state key>.tflock" in the state bucket.
+#     Checked: environments/dev/{platform,shared}/versions.tf (key and use_lockfile). No DynamoDB lock table.
+#   * Plan files: the plan job uploads plans/<root>/<run>-<attempt>.tfplan (.github/actions/dev-terraform-plan/action.yml).
+#     Checked: the only plan root names are platform and shared (action rejects other roots).
+#   * Secrets and SSM: no data source or resource in environments/dev/{platform,shared} or modules/ reads a secret value
+#     or an SSM parameter value. So the Deny on those reads is unconditional, and no read is narrowed.
+#   * Data-body reads: the data sources in platform and shared are aws_caller_identity and aws_iam_policy_document only.
+#     The resources that refresh could read bodies from are DynamoDB tables (DescribeTable), log groups, SQS queues
+#     (attributes only), and ECR repositories (no image reads). No plan root needs a Denied read. Checked 2026-12-11 by grep.
+#   * KMS: the state bucket uses SSE-S3 (AES256), so no KMS key is needed to read state. Value confirmed on 2026-12-11
+#     with s3api get-bucket-encryption (value reported by the coordinator; this writer session made no AWS call).
+#     kms:Decrypt is therefore denied.
+#   * Known limits (not removed here): lambda:GetFunction and ecs:DescribeTaskDefinition can expose environment variables
+#     (refresh needs them, so they stay allowed). The new role can Put and Delete the .tflock that the apply job uses,
+#     so it could delete a lock held by a running apply. See README "Plan-only role".
+
+locals {
+  plan_role_sub = "${local.sub_prefix}:environment:dev-plan"
+
+  plan_state_keys = [
+    "dev/platform/terraform.tfstate",
+    "dev/shared/terraform.tfstate",
+  ]
+  plan_lock_arns  = [for k in local.plan_state_keys : "arn:aws:s3:::${local.github_settings_bucket}/${k}.tflock"]
+  plan_state_arns = [for k in local.plan_state_keys : "arn:aws:s3:::${local.github_settings_bucket}/${k}"]
+  plan_file_arns = [
+    "arn:aws:s3:::${local.github_settings_bucket}/plans/platform/*",
+    "arn:aws:s3:::${local.github_settings_bucket}/plans/shared/*",
+  ]
+}
+
+data "aws_iam_policy_document" "plan_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [var.github_oidc_provider_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = [local.trust_audience]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.plan_role_sub]
+    }
+  }
+}
+
+resource "aws_iam_role" "plan" {
+  name                 = var.plan_role_name
+  assume_role_policy   = data.aws_iam_policy_document.plan_trust.json
+  max_session_duration = 3600
+  permissions_boundary = aws_iam_policy.ci_boundary.arn
+  tags                 = { Owner = "shared", ManagedBy = "terraform-bootstrap", Scope = "dev-plan-only" }
+}
+
+resource "aws_iam_role_policy_attachment" "plan_read_only" {
+  role       = aws_iam_role.plan.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+data "aws_iam_policy_document" "plan" {
+  # Allow side. Effective only where no explicit Deny below applies (ReadOnlyAccess is wider; see header).
+  statement {
+    sid       = "StateRead"
+    actions   = ["s3:GetObject"]
+    resources = concat(local.plan_state_arns, local.plan_lock_arns)
+  }
+  statement {
+    sid       = "LockWriteAndRelease"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = local.plan_lock_arns
+  }
+  statement {
+    sid       = "PlanFilePut"
+    actions   = ["s3:PutObject"]
+    resources = local.plan_file_arns
+  }
+  # "env:/" is the S3 backend workspace listing prefix (Workspaces() calls ListObjectsV2 with it). Exact value only.
+  statement {
+    sid       = "ListOwnPrefixesOnly"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}"]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]
+    }
+  }
+
+  # ---- explicit Deny (wins over ReadOnlyAccess and the Allow above) ----
+  statement {
+    sid       = "DenyIamWrites"
+    effect    = "Deny"
+    actions   = ["iam:Create*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Delete*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Tag*", "iam:Untag*", "iam:Set*", "iam:Enable*", "iam:Disable*", "iam:Upload*", "iam:Import*", "iam:Reset*", "iam:Change*", "iam:PassRole"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "DenyAssumeRole"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = ["*"]
+  }
+  # Every object write or delete in the state bucket is denied except the two lock objects and the plans/ prefixes.
+  statement {
+    sid     = "DenyStateObjectWrites"
+    effect  = "Deny"
+    actions = ["s3:PutObject", "s3:DeleteObject"]
+    # NotResource only: IAM rejects Resource and NotResource in one statement.
+    not_resources = concat(local.plan_lock_arns, local.plan_file_arns)
+  }
+  # Object reads in ANY bucket are denied except the two state objects and their locks (NotResource only, no Resource,
+  # so this applies across buckets, including cross-account buckets reached by ReadOnlyAccess).
+  statement {
+    sid           = "DenyObjectReadsExceptPlanState"
+    effect        = "Deny"
+    actions       = ["s3:GetObject*"]
+    not_resources = concat(local.plan_state_arns, local.plan_lock_arns)
+  }
+  # ListBucket on the state bucket is allowed only for the two state prefixes. A missing prefix is denied too.
+  statement {
+    sid       = "DenyStateBucketListOutsidePrefixes"
+    effect    = "Deny"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}"]
+    condition {
+      test     = "StringNotLike"
+      variable = "s3:prefix"
+      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*", "env:/"]
+    }
+  }
+  # Data-body reads. No plan root needs them (see the header of this block).
+  statement {
+    sid    = "DenyDataBodyReads"
+    effect = "Deny"
+    actions = [
+      "kms:Decrypt",
+      "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+      "dynamodb:PartiQLSelect", "dynamodb:GetRecords",
+      "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
+      "ec2:GetPasswordData",
+      "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+      "sqs:ReceiveMessage",
+      "kinesis:GetRecords", "kinesis:GetShardIterator",
+      "athena:GetQueryResults",
+    ]
+    resources = ["*"]
+  }
+  # Secret and parameter values. No plan root reads them (see the header of this block).
+  statement {
+    sid       = "DenySecretAndParameterValues"
+    effect    = "Deny"
+    actions   = ["secretsmanager:GetSecretValue", "ssm:GetParameter*"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "plan" {
+  name   = "dev-plan-state-lock-and-deny"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.plan.json
+}
+
+output "plan_role_arn" {
+  description = "DEV plan-only role ARN (RPL-499). Value for DEV_PLAN_ROLE_ARN after the workflow switch. Not yet used by any workflow."
+  value       = aws_iam_role.plan.arn
+}
+
+output "plan_trust_subjects" {
+  description = "Exact OIDC subjects allowed to assume the DEV plan-only role: only dev-plan."
+  value       = [local.plan_role_sub]
 }

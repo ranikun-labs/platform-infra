@@ -1,0 +1,161 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StateRead",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate"
+      ]
+    },
+    {
+      "Sid": "LockWriteAndRelease",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate.tflock"
+      ]
+    },
+    {
+      "Sid": "PlanFilePut",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/plans/shared/*",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/plans/platform/*"
+      ]
+    },
+    {
+      "Sid": "ListOwnPrefixesOnly",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-123456789012",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "dev/platform",
+            "dev/platform/*",
+            "dev/shared",
+            "dev/shared/*",
+            "env:/"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyIamWrites",
+      "Effect": "Deny",
+      "Action": [
+        "iam:Upload*",
+        "iam:Update*",
+        "iam:Untag*",
+        "iam:Tag*",
+        "iam:Set*",
+        "iam:Reset*",
+        "iam:Remove*",
+        "iam:Put*",
+        "iam:PassRole",
+        "iam:Import*",
+        "iam:Enable*",
+        "iam:Disable*",
+        "iam:Detach*",
+        "iam:Delete*",
+        "iam:Create*",
+        "iam:Change*",
+        "iam:Attach*",
+        "iam:Add*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyAssumeRole",
+      "Effect": "Deny",
+      "Action": "sts:AssumeRole",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyStateObjectWrites",
+      "Effect": "Deny",
+      "Action": [
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "NotResource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/plans/shared/*",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/plans/platform/*",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate.tflock"
+      ]
+    },
+    {
+      "Sid": "DenyObjectReadsExceptPlanState",
+      "Effect": "Deny",
+      "Action": "s3:GetObject*",
+      "NotResource": [
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/shared/terraform.tfstate",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate.tflock",
+        "arn:aws:s3:::ranikun-dev-tfstate-123456789012/dev/platform/terraform.tfstate"
+      ]
+    },
+    {
+      "Sid": "DenyStateBucketListOutsidePrefixes",
+      "Effect": "Deny",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::ranikun-dev-tfstate-123456789012",
+      "Condition": {
+        "StringNotLike": {
+          "s3:prefix": [
+            "dev/platform",
+            "dev/platform/*",
+            "dev/shared",
+            "dev/shared/*",
+            "env:/"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyDataBodyReads",
+      "Effect": "Deny",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "logs:StartQuery",
+        "logs:GetQueryResults",
+        "logs:GetLogEvents",
+        "logs:FilterLogEvents",
+        "kms:Decrypt",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ec2:GetPasswordData",
+        "dynamodb:Scan",
+        "dynamodb:Query",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:GetRecords",
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "athena:GetQueryResults"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenySecretAndParameterValues",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameter*",
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
