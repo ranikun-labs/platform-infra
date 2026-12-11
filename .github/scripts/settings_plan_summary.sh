@@ -14,9 +14,36 @@ set -euo pipefail
 
 plan_json=${1:?usage: settings_plan_summary.sh PLAN_JSON}
 
+# Fail closed before any summary is printed. Each case has its own exit code and message, so a broken input
+# can never look like a real no-op. Exit 2: empty input. Exit 3: not a Terraform plan JSON (bad structure).
+# Exit 4: a resource action this summary does not know (for example "forget").
+if [[ ! -s "$plan_json" ]] || [[ -z "$(tr -d '[:space:]' < "$plan_json")" ]]; then
+  echo 'settings_plan_summary: empty input (no plan JSON).' >&2
+  exit 2
+fi
+if ! jq -e '
+  type == "object"
+  and ((.format_version // "") | type == "string" and startswith("1."))
+  and ((.planned_values // null) | type == "object")
+  and (((.resource_changes // []) | type) == "array")
+  and ([(.resource_changes // [])[] | ((.address | type) == "string") and ((.change.actions | type) == "array")] | all)
+' "$plan_json" >/dev/null 2>&1; then
+  echo 'settings_plan_summary: bad structure (not a Terraform plan JSON with format 1.x).' >&2
+  exit 3
+fi
+unsupported=$(jq -r '
+  [(.resource_changes // [])[] | .change.actions | sort | join(",")]
+  | map(select(. != "no-op" and . != "read" and . != "create" and . != "update" and . != "delete" and . != "create,delete"))
+  | length
+' "$plan_json")
+if [[ "$unsupported" != 0 ]]; then
+  echo 'settings_plan_summary: unsupported action in the plan (not create, update, delete, replace, no-op, or read).' >&2
+  exit 4
+fi
+
 jq -r '
   def protected:
-    (.type | test("^github_(repository_ruleset|branch_protection(_v3)?|branch_default|repository_environment(_deployment_policy)?)$"));
+    ((.type // "") | test("^github_(repository_ruleset|branch_protection(_v3)?|branch_default|repository_environment(_deployment_policy)?)$"));
   def kind:
     if .change.importing != null then "import"
     elif .change.actions == ["create"] then "create"

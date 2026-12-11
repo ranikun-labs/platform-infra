@@ -34,6 +34,8 @@ jobs:
       plan_sha256: ${{ steps.stage.outputs.sha256 }}
       plan_key: ${{ steps.stage.outputs.key }}
       plan_attempt: ${{ github.run_attempt }}
+      plan_detail_sha256: ${{ steps.stage.outputs.detail_sha256 }}
+      plan_json_sha256: ${{ steps.stage.outputs.json_sha256 }}
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -129,7 +131,7 @@ jobs:
             echo "terraform show 실패(exit ${show_status}). 상세는 비공개 경로를 참조한다." >&2
             exit "$show_status"
           fi
-          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json"
+          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json" 2> "${RUNNER_TEMP}/show-json.err" || { rc=$?; echo "terraform show -json 실패(exit ${rc}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2; exit "$rc"; }
           summary_status=0
           bash "${GITHUB_WORKSPACE}/.github/scripts/settings_plan_summary.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/summary.md" 2> "${RUNNER_TEMP}/summary.err" || summary_status=$?
           if [[ "$summary_status" -ne 0 ]]; then
@@ -152,7 +154,7 @@ jobs:
           NAT_FREE: 'false'
         run: |
           set -euo pipefail
-          terraform show -json "${RUNNER_TEMP}/reviewed.tfplan" > "${RUNNER_TEMP}/plan.json"
+          terraform show -json "${RUNNER_TEMP}/reviewed.tfplan" > "${RUNNER_TEMP}/plan.json" 2> "${RUNNER_TEMP}/show-json.err" || { rc=$?; echo "terraform show -json 실패(exit ${rc}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2; exit "$rc"; }
           status=0
           bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/gate.txt" 2>&1 || status=$?
           grep -E '^(Resource actions: |Destructive changes |Exempt task-definition |NAT-free |Blocked: )' "${RUNNER_TEMP}/gate.txt" || true
@@ -175,13 +177,23 @@ jobs:
           aws s3 cp --no-progress -- "$stage/plan.txt" "s3://${STATE_BUCKET}/${prefix}.txt"
           aws s3 cp --no-progress -- "$stage/plan.json" "s3://${STATE_BUCKET}/${prefix}.json"
           aws s3 cp --no-progress -- "$stage/plan.sha256" "s3://${STATE_BUCKET}/${prefix}.sha256"
-          echo "sha256=${digest}" >> "$GITHUB_OUTPUT"
-          echo "key=${prefix}.tfplan" >> "$GITHUB_OUTPUT"
+          detail_digest=$(sha256sum -- "$stage/plan.txt")
+          detail_digest=${detail_digest%% *}
+          json_digest=$(sha256sum -- "$stage/plan.json")
+          json_digest=${json_digest%% *}
+          {
+            echo "sha256=${digest}"
+            echo "detail_sha256=${detail_digest}"
+            echo "json_sha256=${json_digest}"
+            echo "key=${prefix}.tfplan"
+          } >> "$GITHUB_OUTPUT"
           {
             echo ''
             echo '### 비공개 보관 (Owner 확인용. 공개 Artifact가 아니다)'
             echo "- 객체 key(tfplan): \`${prefix}.tfplan\`"
             echo "- SHA-256(tfplan): \`${digest}\`"
+            echo "- SHA-256(상세 .txt): \`${detail_digest}\` (내려받은 .txt의 digest가 이 값과 같은지 확인한다. apply는 이 값과 대조한다)"
+            echo "- SHA-256(plan .json): \`${json_digest}\`"
             echo "- 같은 prefix의 상세: \`.txt\`(plan 상세), \`.json\`(plan JSON), \`.sha256\`(세 파일의 digest)"
             echo '- 확인 예시(STATE_BUCKET은 state 버킷 이름을 담은 변수다):'
             echo '```bash'
@@ -223,6 +235,8 @@ jobs:
       EXPECTED_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
       EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
       EXPECTED_PLAN_ATTEMPT: ${{ needs.plan.outputs.plan_attempt }}
+      EXPECTED_PLAN_DETAIL_SHA256: ${{ needs.plan.outputs.plan_detail_sha256 }}
+      EXPECTED_PLAN_JSON_SHA256: ${{ needs.plan.outputs.plan_json_sha256 }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     defaults:
       run:
@@ -296,6 +310,16 @@ jobs:
           aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}" "$reviewed/reviewed.tfplan"
           actual=$(sha256sum -- "$reviewed/reviewed.tfplan" | cut -d' ' -f1)
           [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match' >&2; exit 1; }
+          # 상세(.txt)와 plan JSON(.json)은 같은 S3 prefix에 있어 tfplan과 함께 교체될 수 있다.
+          # 그래서 두 digest는 plan job의 출력(신뢰된 경로)과 대조한다. 어긋나면 apply 전에 멈춘다(필수 선행 조건).
+          [[ "$EXPECTED_PLAN_DETAIL_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_PLAN_JSON_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed detail digest' >&2; exit 1; }
+          detail_prefix="${EXPECTED_PLAN_KEY%.tfplan}"
+          aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${detail_prefix}.txt" "$reviewed/plan-detail.txt"
+          aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${detail_prefix}.json" "$reviewed/plan.json"
+          detail_actual=$(sha256sum -- "$reviewed/plan-detail.txt" | cut -d' ' -f1)
+          [[ "$detail_actual" == "$EXPECTED_PLAN_DETAIL_SHA256" ]] || { echo 'Reviewed plan detail digest does not match' >&2; exit 1; }
+          json_actual=$(sha256sum -- "$reviewed/plan.json" | cut -d' ' -f1)
+          [[ "$json_actual" == "$EXPECTED_PLAN_JSON_SHA256" ]] || { echo 'Reviewed plan JSON digest does not match' >&2; exit 1; }
       - name: Init (backend only; output kept in a private file)
         working-directory: environments/dev/github-repo-settings
         run: |
@@ -322,9 +346,13 @@ jobs:
             exit "$status"
           fi
           echo 'terraform apply 완료(exit 0). 상세 로그는 비공개 S3 prefix에 저장했다.'
-      - name: Keep the private apply log in the state bucket (no output printed)
+      - name: Keep the private apply and init logs in the state bucket (no output printed)
         if: ${{ always() && steps.settings-role.outcome == 'success' }}
         run: |
           set -euo pipefail
-          [[ -s "${RUNNER_TEMP}/apply.txt" ]] || exit 0
-          aws s3 cp --no-progress -- "${RUNNER_TEMP}/apply.txt" "s3://${STATE_BUCKET}/plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apply-log.txt"
+          prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for name in apply-init apply; do
+            file="${RUNNER_TEMP}/${name}.txt"
+            [[ -s "$file" ]] || continue
+            aws s3 cp --no-progress -- "$file" "s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"
+          done

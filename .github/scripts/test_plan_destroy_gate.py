@@ -669,6 +669,8 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
     def sample_plan(self):
         """A plan-shaped object with a fake secret value in changed attributes. The secret must never be printed."""
         return {
+            "format_version": "1.2",
+            "planned_values": {},
             "resource_changes": [
                 {
                     "address": "github_repository_ruleset.main",
@@ -731,6 +733,7 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
             self.assertTrue(commands, label)
             for cmd in commands:
                 self.assertRegex(cmd, r'>\s*"[^"]+"', f"{label}: {cmd}")
+                self.assertRegex(cmd, r'2>', f"{label}: stderr must have its own private file: {cmd}")
                 kinds.add(cmd.split()[1])
         self.assertEqual(kinds, {"init", "plan", "show", "apply"})
 
@@ -817,6 +820,106 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
         self.assertTrue(accepts("123", "3", "2", key))  # apply-only rerun: github.run_attempt is 3, the plan attempt is still 2
         self.assertFalse(accepts("999", "2", "2", key))  # a key from another run
         self.assertFalse(accepts("123", "3", "3", key))  # the outputs claim attempt 3, but the key was written by attempt 2
+
+    def test_stderr_of_every_show_json_stays_private_even_when_it_holds_a_secret(self):
+        """Counterexample: a fake terraform writes a fake secret to stdout and stderr, then fails.
+
+        Each show -json command line is taken from the workflow text and run as the workflow runs it.
+        The fake secret must reach neither the captured stdout nor the captured stderr (the public log).
+        Before the stderr redirect existed, the secret went to the job log, and this test failed.
+        """
+        lines = []
+        for text in (self.plan, self.apply):
+            lines += re.findall(r"^\s*terraform show -json [^\n]*$", text, flags=re.M)
+        self.assertEqual(len(lines), 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_dir = Path(tmp) / "bin"
+            fake_dir.mkdir()
+            fake = fake_dir / "terraform"
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo {self.FAKE_SECRET}\n"
+                f"echo {self.FAKE_SECRET} >&2\n"
+                "exit 1\n"
+            )
+            fake.chmod(0o755)
+            runner = Path(tmp) / "runner"
+            runner.mkdir()
+            env = {
+                "PATH": f"{fake_dir}{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(runner),
+                "GITHUB_WORKSPACE": tmp,
+                "plan_file": str(runner / "plan.tfplan"),
+            }
+            for line in lines:
+                script = "set -euo pipefail\n" + line.strip() + "\n"
+                done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 1, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stdout, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stderr, line)
+                self.assertIn("terraform show -json 실패(exit 1)", done.stderr, line)
+
+    def test_apply_checks_detail_and_json_digests_against_trusted_outputs_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_DETAIL_SHA256: ${{ needs.plan.outputs.plan_detail_sha256 }}", apply_job)
+        self.assertIn("EXPECTED_PLAN_JSON_SHA256: ${{ needs.plan.outputs.plan_json_sha256 }}", apply_job)
+        self.assertIn("plan_detail_sha256: ${{ steps.stage.outputs.detail_sha256 }}", self.apply)
+        self.assertIn("plan_json_sha256: ${{ steps.stage.outputs.json_sha256 }}", self.apply)
+        detail = apply_job.index("Reviewed plan detail digest does not match")
+        json_check = apply_job.index("Reviewed plan JSON digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file")
+        self.assertLess(detail, apply_step)
+        self.assertLess(json_check, apply_step)
+
+    def test_apply_job_stores_its_init_log_as_well_as_the_apply_log(self):
+        self.assertIn("for name in apply-init apply; do", self.apply)
+        self.assertIn('"s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"', self.apply)
+
+    def test_summary_fails_closed_on_empty_input(self):
+        code, out, err = summarize("")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("empty input", err)
+
+    def test_summary_fails_closed_on_bad_structure(self):
+        bad = [
+            {"foo": 1},
+            [],
+            {"format_version": "1.2", "planned_values": {}, "resource_changes": {"x": 1}},
+            {"format_version": "0.9", "planned_values": {}},
+            {"format_version": "1.2", "resource_changes": []},
+        ]
+        for plan in bad:
+            code, out, err = summarize(plan)
+            self.assertEqual(code, 3, plan)
+            self.assertEqual(out, "", plan)
+            self.assertIn("bad structure", err, plan)
+
+    def test_summary_fails_closed_on_an_unsupported_action(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["forget"]}}],
+        }
+        code, out, err = summarize(plan)
+        self.assertEqual(code, 4)
+        self.assertEqual(out, "")
+        self.assertIn("unsupported action", err)
+
+    def test_a_real_noop_plan_is_a_zero_change_success(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["no-op"]}}],
+        }
+        code, out, _ = summarize(plan)
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 1 |", out)
+        self.assertIn("| update | 0 |", out)
+        self.assertNotIn("`github_branch.dev` | no-op", out)
+        code, out, _ = summarize({"format_version": "1.2", "planned_values": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 0 |", out)
 
     def test_approval_gates_and_concurrency_are_unchanged(self):
         for text in (self.plan, self.apply):

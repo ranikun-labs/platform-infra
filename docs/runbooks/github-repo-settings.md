@@ -213,9 +213,11 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - `prevent_destroy`와 `ignore_changes`는 1단계 리소스 범위를 제한한다. 기본값이 실제 설정과 다르면 첫 plan에 나온다. 승인하지 않는다.
 - PR 단계에서는 plan을 실행하지 않는다. 실제 변경은 수동 실행의 Job Summary에서 본다.
 - apply 승인이 두 번 필요하다(plan job, apply job).
-- plan 파일과 상세는 Artifact로 넘기지 않는다(공개 저장소). state 버킷의 `plans/github-settings/<run>-<attempt>.(tfplan|txt|json|sha256)`에 둔다. 로그는 `init-log.txt`, `plan-log.txt`, `apply-log.txt`로 같은 prefix에 둔다.
+- plan 파일과 상세는 Artifact로 넘기지 않는다(공개 저장소). apply workflow의 plan job이 state 버킷의 `plans/github-settings/<run>-<attempt>.(tfplan|txt|json|sha256)`에 둔다.
+- 로그 저장: apply workflow의 plan job은 `init-log.txt`, `plan-log.txt`를, apply job은 `apply-init-log.txt`, `apply-log.txt`를 같은 prefix에 저장한다(실패해도 저장한다). 보고 전용 plan workflow(`dev-github-settings-plan.yml`)는 로그를 저장하지 않는다. 그 실패 로그는 러너에서 폐기된다(한계).
 - 공개 로그에는 고정 문구와 종료 코드만 남는다. 원문과 오류 제목은 공개하지 않는다.
-- 상세 확인(AWS 접근 권한이 있는 Owner): `aws s3 cp "s3://$STATE_BUCKET/plans/github-settings/<run>-<attempt>.txt" plan.txt`, `.sha256`도 같은 방식으로 받아 `sha256sum -c plan.sha256`으로 digest를 확인한다. `STATE_BUCKET`은 state 버킷 이름을 담은 변수다.
+- 상세 확인(AWS 접근 권한이 있는 Owner): plan job Job Summary의 `SHA-256(상세 .txt)`와 `SHA-256(plan .json)`을 적어 두고, `aws s3 cp "s3://$STATE_BUCKET/plans/github-settings/<run>-<attempt>.txt" plan.txt`로 받은 파일의 digest가 같은지 `sha256sum plan.txt`로 확인한다. `STATE_BUCKET`은 state 버킷 이름을 담은 변수다.
+- 무결성: S3의 `.txt`·`.json`·`.sha256`은 tfplan과 같은 쓰기 경계에 있어 함께 바뀔 수 있다. 그래서 `.sha256` 파일은 신뢰 근거가 아니다. 신뢰 근거는 plan job의 Job Summary와 job output의 digest다. apply job은 `.txt`·`.json`을 내려받아 이 digest와 대조하고, 어긋나면 apply 전에 멈춘다(필수 선행 조건).
 - 파일에는 비밀값이 없다(App 개인키와 토큰은 `ephemeral`로 빠진다). state 값은 plan 상세에 포함될 수 있으므로 버킷 접근 범위를 Owner가 확인한다.
 - prefix 권한(`plans/github-settings/*`)은 IAM root 변경을 Owner가 apply한 뒤에만 작동한다(선행 apply 필요).
 - lifecycle 만료(설정 시 7일) 안에 검토한다. 만료된 객체는 apply 단계에서 실패로 멈춘다(fail-closed).
@@ -231,9 +233,9 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 - 대상: finance-harness-be(dev 브랜치를 Terraform이 새로 만든다), 문서·아키텍처 6개(harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation).
 - 신규 7개의 dev 브랜치는 Terraform 밖에서 만들었고 import만 한다(`dev_branch_exists = true`, `create_dev_branch = false`).
-- 기본 브랜치: react-product-foundation만 dev로 바꾼다. 문서 5곳과 design-system은 main을 유지한다.
-- dev-protection ruleset: 문서 5곳과 react-product-foundation에 새로 만든다(`dev_ruleset_create`, 기존 ID 없음). 내용은 PR 필수, 승인 0건(`var.dev_required_approvals` 기본값 0), 필수 체크 없음, 우회 없음이다. design-system은 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 만들지 않는다.
-- apply 전 확인: 문서 6곳(문서 5곳과 react-product-foundation)에 이름이 `dev-protection`인 ruleset이 이미 있으면 create가 충돌한다. 2026-12-10 조회 결과 기존 ruleset은 `knowledge-check required`뿐이었다(이름이 달라 충돌 없음). apply 직전에 다시 확인한다.
+- 기본 브랜치: main 유지(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). react-product-foundation은 dev로 바꾸지 않는다. 이미 만든 dev 브랜치는 유지한다. design-system도 main을 유지한다.
+- dev-protection ruleset: 만들지 않는다(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). design-system도 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 만들지 않는다.
+- apply 전 확인: ruleset을 새로 만들지 않으므로 `dev-protection` 충돌 확인은 필요 없다. 2026-12-10 조회 결과 기존 ruleset은 `knowledge-check required`뿐이었다(참고).
 - 제외: platform-infra. 이 저장소는 main push가 DEV 인프라 apply와 이 설정 apply의 기준이고, 배포 environment가 main 전용이며, App 설치 대상에서 제외하는 것이 쓰기 경계다(4번, 5번 2번 항목). 제외 제안은 PR 본문에 있다.
 - 앱 설치 범위: 토큰 발급 대상 저장소 목록이 12개로 늘었다. Owner가 App 설치 범위에 신규 7개를 추가하기 전에는 plan·apply의 토큰 발급이 실패한다(fail-closed).
 - 권한 이력: 2026-12-09에 apply 토큰의 contents를 write로 올렸다가(Terraform이 브랜치를 만들 계획), 2026-12-10에 브랜치를 Terraform 밖에서 만들기로 바꾸면서 read로 되돌렸다. 현재 App에 Contents 쓰기 권한은 필요 없다.

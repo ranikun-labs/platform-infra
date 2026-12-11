@@ -7,6 +7,7 @@ name: DEV GitHub repo settings plan
 #   보호 없는 environment가 자동으로 만들어지기 때문이다(2026-12-08 #38 병합 직후 실행으로 확인).
 #   push 트리거를 다시 켜는 절차는 docs/runbooks/github-repo-settings.md에 있다.
 # 공개 저장소다. terraform 출력 원문(stdout·stderr)은 비공개 파일로만 쓰고, 공개 로그에는 고정 문구와 종료 코드만 남긴다.
+# 한계: 이 보고 전용 workflow는 로그를 S3에 저장하지 않는다. 비공개 파일은 러너에서 폐기된다. 저장되는 로그는 apply workflow(dev-github-settings-apply.yml)의 plan job뿐이다.
 
 on:
   pull_request:
@@ -158,7 +159,7 @@ jobs:
             echo "terraform show 실패(exit ${show_status}). 상세는 비공개 경로를 참조한다." >&2
             exit "$show_status"
           fi
-          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json"
+          terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json" 2> "${RUNNER_TEMP}/show-json.err" || { rc=$?; echo "terraform show -json 실패(exit ${rc}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2; exit "$rc"; }
           summary_status=0
           bash "${GITHUB_WORKSPACE}/.github/scripts/settings_plan_summary.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/summary.md" 2> "${RUNNER_TEMP}/summary.err" || summary_status=$?
           if [[ "$summary_status" -ne 0 ]]; then
@@ -181,7 +182,7 @@ jobs:
           NAT_FREE: 'false'
         run: |
           set -euo pipefail
-          terraform show -json "${RUNNER_TEMP}/plan.tfplan" > "${RUNNER_TEMP}/plan.json"
+          terraform show -json "${RUNNER_TEMP}/plan.tfplan" > "${RUNNER_TEMP}/plan.json" 2> "${RUNNER_TEMP}/show-json.err" || { rc=$?; echo "terraform show -json 실패(exit ${rc}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2; exit "$rc"; }
           status=0
           bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/gate.txt" 2>&1 || status=$?
           grep -E '^(Resource actions: |Destructive changes |Exempt task-definition |NAT-free |Blocked: )' "${RUNNER_TEMP}/gate.txt" || true
