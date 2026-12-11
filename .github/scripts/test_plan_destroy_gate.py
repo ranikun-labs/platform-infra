@@ -29,6 +29,7 @@ CALLERS = {
 SECRET_FOR_ROOT = {"shared": "DEV_SHARED_TFVARS_JSON", "platform": "DEV_PLATFORM_TFVARS_JSON"}
 MAIN_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
 ROLE_VAR = "vars.DEV_TERRAFORM_CI_ROLE_ARN"
+PLAN_ROLE_VAR = "vars.DEV_PLAN_ROLE_ARN"
 
 
 def read(path):
@@ -294,12 +295,17 @@ class CallerPlanJobTest(unittest.TestCase):
             other = [name for name in SECRET_FOR_ROOT.values() if name != secret][0]
             self.assertNotIn(other, plan, root)
 
-    def test_plan_job_runs_the_shared_action_with_the_ci_role_input(self):
+    def test_plan_job_runs_the_shared_action_with_the_plan_role_input(self):
         for root, path in CALLERS.items():
             plan = jobs(read(path))["plan"]
             self.assertIn("uses: ./.github/actions/dev-terraform-plan", plan, root)
-            self.assertIn(f"role_arn: ${{{{ {ROLE_VAR} }}}}", plan, root)
+            self.assertIn(f"role_arn: ${{{{ {PLAN_ROLE_VAR} }}}}", plan, root)
             self.assertIn(f"root: {root}\n", plan, root)
+
+    def test_plan_jobs_never_reference_the_apply_role_variable(self):
+        for root, path in CALLERS.items():
+            self.assertNotIn("DEV_TERRAFORM_CI_ROLE_ARN", read(path), root)
+        self.assertNotIn("DEV_TERRAFORM_CI_ROLE_ARN", read(ACTION), "action")
 
     def test_plan_outputs_feed_the_apply_job(self):
         for root, path in CALLERS.items():
@@ -415,6 +421,10 @@ class PlanActionTest(unittest.TestCase):
         self.assertIn("if: ${{ always() }}", self.text)
         self.assertIn('rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"', self.text)
 
+    def test_identity_check_logs_the_assumed_role_name_without_the_account(self):
+        # The G4 check reads this line in the job log. It prints the role name only, never the account ID.
+        self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', self.text)
+
     def test_no_public_artifact_and_no_pull_request_trigger(self):
         self.assertNotIn("upload-artifact", self.text)
         self.assertNotIn("download-artifact", self.text)
@@ -423,6 +433,29 @@ class PlanActionTest(unittest.TestCase):
     def test_no_read_only_plan_branch_remains(self):
         self.assertNotIn("READ_ONLY", self.text)
         self.assertNotIn("lock=false", self.text)
+
+
+class SplitTrustContractTest(unittest.TestCase):
+    """Static guard for the RPL-499 split. Proves the code, not the live IAM state (see README exit gate G5)."""
+
+    ROOT = REPO / "environments" / "dev" / "github-terraform-apply"
+
+    def setUp(self):
+        self.main = read(self.ROOT / "main.tf")
+        self.variables = read(self.ROOT / "variables.tf")
+
+    def test_split_defaults_to_false(self):
+        block = self.variables.split('variable "plan_role_split_enabled" {', 1)[1].split("\n}", 1)[0]
+        self.assertIn("default     = false", block)
+
+    def test_split_true_keeps_only_the_apply_subject_in_the_admin_trust(self):
+        start = self.main.index("ci_subjects = var.plan_role_split_enabled ? [")
+        true_part, rest = self.main[start:].split("] : [", 1)
+        false_part = rest.split("]", 1)[0]
+        self.assertIn("environment:dev-infra-apply", true_part)
+        self.assertNotIn("environment:dev-plan", true_part)
+        self.assertIn("environment:dev-infra-apply", false_part)
+        self.assertIn("environment:dev-plan", false_part)
 
 
 class PlanKeyValidationTest(unittest.TestCase):
@@ -536,14 +569,15 @@ class CallerChangeGateTest(unittest.TestCase):
 class RepositoryWideContractTest(unittest.TestCase):
     """Scans every workflow and action file, so a new workflow cannot quietly add a path to the CI role or the secrets."""
 
-    def test_the_ci_role_variable_is_read_only_by_the_plan_callers_and_the_apply(self):
+    def test_the_role_variables_are_split_between_the_plan_callers_and_the_apply(self):
         users = {name for name, text in all_workflow_files().items() if ROLE_VAR in text}
+        self.assertEqual(users, {".github/workflows/dev-terraform-apply.yml"})
+        plan_users = {name for name, text in all_workflow_files().items() if PLAN_ROLE_VAR in text}
         self.assertEqual(
-            users,
+            plan_users,
             {
                 ".github/workflows/dev-shared-plan.yml",
                 ".github/workflows/dev-platform-plan.yml",
-                ".github/workflows/dev-terraform-apply.yml",
             },
         )
 
