@@ -242,8 +242,14 @@ resource "aws_iam_role_policy" "github_settings_state" {
 # Used only by the plan job of dev-platform-plan.yml and dev-shared-plan.yml (environment dev-plan, main push). The
 # workflows still pass DEV_TERRAFORM_CI_ROLE_ARN until the separate workflow switch PR. This root creates the role only.
 #   * Trust: the same OIDC provider, aud sts.amazonaws.com, ONE subject: environment dev-plan (immutable IDs).
-#   * Permissions: AWS managed ReadOnlyAccess, plus the inline policy below (state read, lock write, plans/ write).
-#   * Explicit Deny: IAM writes and PassRole, sts:AssumeRole, state object writes and deletes, secret and SSM value reads.
+#   * Permissions: AWS managed ReadOnlyAccess, plus the inline policy below. ReadOnlyAccess contains s3:Get* and s3:List*
+#     on every bucket, so the inline Allow alone is NOT a limit. The effective limit is the explicit Deny statements:
+#       - s3:GetObject* on every object except the two state objects and their two .tflock objects (any bucket).
+#       - s3:ListBucket on the state bucket unless the prefix is dev/platform or dev/shared.
+#       - state object PutObject and DeleteObject except the two .tflock objects and plans/ (state bucket).
+#   * Explicit Deny also: IAM writes and PassRole, sts:AssumeRole, secret and SSM value reads, and data-body reads
+#     (DynamoDB items, log events, SQS messages, Kinesis records, ECR image layers, EC2 password data, Athena results,
+#     KMS Decrypt).
 #   * Permissions boundary: the same ci_boundary as the admin role. It allows everything, so it adds only its own
 #     Deny on policy edits under /dev-boundary/ and /ci-boundary/. The real caps are the inline Deny statements.
 #   * Lock: the backend uses use_lockfile = true, so the lock is the object "<state key>.tflock" in the state bucket.
@@ -251,10 +257,16 @@ resource "aws_iam_role_policy" "github_settings_state" {
 #   * Plan files: the plan job uploads plans/<root>/<run>-<attempt>.tfplan (.github/actions/dev-terraform-plan/action.yml).
 #     Checked: the only plan root names are platform and shared (action rejects other roots).
 #   * Secrets and SSM: no data source or resource in environments/dev/{platform,shared} or modules/ reads a secret value
-#     or an SSM parameter value (grep for aws_ssm_parameter, aws_secretsmanager_secret_version and data sources of both).
-#     So the Deny on those reads is unconditional, and no read is narrowed.
-#   * KMS: UNKNOWN. The bucket's encryption key is not readable from this session. If the bucket uses a CMK, the plan role
-#     needs kms:Decrypt on that key to read state. No kms statement is granted here. Verify before the workflow switch.
+#     or an SSM parameter value. So the Deny on those reads is unconditional, and no read is narrowed.
+#   * Data-body reads: the data sources in platform and shared are aws_caller_identity and aws_iam_policy_document only.
+#     The resources that refresh could read bodies from are DynamoDB tables (DescribeTable), log groups, SQS queues
+#     (attributes only), and ECR repositories (no image reads). No plan root needs a Denied read. Checked 2026-12-11 by grep.
+#   * KMS: the state bucket uses SSE-S3 (AES256), so no KMS key is needed to read state. Value confirmed on 2026-12-11
+#     with s3api get-bucket-encryption (value reported by the coordinator; this writer session made no AWS call).
+#     kms:Decrypt is therefore denied.
+#   * Known limits (not removed here): lambda:GetFunction and ecs:DescribeTaskDefinition can expose environment variables
+#     (refresh needs them, so they stay allowed). The new role can Put and Delete the .tflock that the apply job uses,
+#     so it could delete a lock held by a running apply. See README "Plan-only role".
 
 locals {
   plan_role_sub = "${local.sub_prefix}:environment:dev-plan"
@@ -305,19 +317,17 @@ resource "aws_iam_role_policy_attachment" "plan_read_only" {
 }
 
 data "aws_iam_policy_document" "plan" {
-  # Read the two state objects and their lock objects. Nothing else in the bucket.
+  # Allow side. Effective only where no explicit Deny below applies (ReadOnlyAccess is wider; see header).
   statement {
     sid       = "StateRead"
     actions   = ["s3:GetObject"]
     resources = concat(local.plan_state_arns, local.plan_lock_arns)
   }
-  # Lock write and release: Terraform creates "<key>.tflock" and deletes it on unlock.
   statement {
     sid       = "LockWriteAndRelease"
     actions   = ["s3:PutObject", "s3:DeleteObject"]
     resources = local.plan_lock_arns
   }
-  # The reviewed plan file of the plan job (put only, never deleted by this role).
   statement {
     sid       = "PlanFilePut"
     actions   = ["s3:PutObject"]
@@ -354,6 +364,43 @@ data "aws_iam_policy_document" "plan" {
     actions = ["s3:PutObject", "s3:DeleteObject"]
     # NotResource only: IAM rejects Resource and NotResource in one statement.
     not_resources = concat(local.plan_lock_arns, local.plan_file_arns)
+  }
+  # Object reads in ANY bucket are denied except the two state objects and their locks (NotResource only, no Resource,
+  # so this applies across buckets, including cross-account buckets reached by ReadOnlyAccess).
+  statement {
+    sid           = "DenyObjectReadsExceptPlanState"
+    effect        = "Deny"
+    actions       = ["s3:GetObject*"]
+    not_resources = concat(local.plan_state_arns, local.plan_lock_arns)
+  }
+  # ListBucket on the state bucket is allowed only for the two state prefixes. A missing prefix is denied too.
+  statement {
+    sid       = "DenyStateBucketListOutsidePrefixes"
+    effect    = "Deny"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.github_settings_bucket}"]
+    condition {
+      test     = "StringNotLike"
+      variable = "s3:prefix"
+      values   = ["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*"]
+    }
+  }
+  # Data-body reads. No plan root needs them (see the header of this block).
+  statement {
+    sid    = "DenyDataBodyReads"
+    effect = "Deny"
+    actions = [
+      "kms:Decrypt",
+      "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+      "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement",
+      "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
+      "ec2:GetPasswordData",
+      "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+      "sqs:ReceiveMessage",
+      "kinesis:GetRecords", "kinesis:GetShardIterator",
+      "athena:GetQueryResults",
+    ]
+    resources = ["*"]
   }
   # Secret and parameter values. No plan root reads them (see the header of this block).
   statement {

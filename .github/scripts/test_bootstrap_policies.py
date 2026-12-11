@@ -333,6 +333,59 @@ class PlanRolePolicyTest(unittest.TestCase):
             self.assertTrue(prefix.startswith(("dev/platform", "dev/shared")), prefix)
 
 
+class PlanRoleEffectiveScopeTest(unittest.TestCase):
+    """RPL-499 review MAJOR-1/2: ReadOnlyAccess has s3:Get* and s3:List* on everything. The effective limit is the
+    explicit Deny statements below. These tests check the Deny shape, not the Allow."""
+
+    def setUp(self):
+        self.doc = load_fixture("plan_policy")
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+        self.state_and_locks = sorted(PLAN_STATES + PLAN_LOCKS)
+
+    def denies_for(self, action):
+        return [st for st in self.doc["Statement"] if st["Effect"] == "Deny" and action in as_list(st["Action"])]
+
+    def test_object_reads_in_any_bucket_are_denied_except_the_two_state_objects_and_locks(self):
+        matches = [st for st in self.denies_for("s3:GetObject*") if "NotResource" in st]
+        self.assertEqual(len(matches), 1)
+        self.assertNotIn("Resource", matches[0])  # NotResource only: applies to every bucket
+        self.assertEqual(sorted(matches[0]["NotResource"]), self.state_and_locks)
+
+    def test_state_bucket_listing_is_denied_unless_the_prefix_is_platform_or_shared(self):
+        st = self.statements["DenyStateBucketListOutsidePrefixes"]
+        self.assertEqual(st["Effect"], "Deny")
+        self.assertEqual(as_list(st["Action"]), ["s3:ListBucket"])
+        self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
+        allowed = sorted(st["Condition"]["StringNotLike"]["s3:prefix"])
+        self.assertEqual(allowed, sorted(["dev/platform", "dev/platform/*", "dev/shared", "dev/shared/*"]))
+
+    def test_data_body_reads_are_denied(self):
+        actions = set(as_list(self.statements["DenyDataBodyReads"]["Action"]))
+        required = {
+            "kms:Decrypt",
+            "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+            "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
+            "ec2:GetPasswordData",
+            "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+            "sqs:ReceiveMessage",
+            "kinesis:GetRecords",
+            "athena:GetQueryResults",
+        }
+        self.assertTrue(required.issubset(actions), required - actions)
+        self.assertEqual(self.statements["DenyDataBodyReads"]["Resource"], "*")
+
+    def test_every_deny_has_a_single_resource_form(self):
+        # IAM rejects Resource and NotResource in one statement.
+        for st in self.doc["Statement"]:
+            self.assertFalse("Resource" in st and "NotResource" in st, st["Sid"])
+
+    def test_state_object_put_delete_denial_is_bucket_wide_except_locks_and_plans(self):
+        st = self.statements["DenyStateObjectWrites"]
+        self.assertEqual(sorted(st["NotResource"]), sorted(PLAN_LOCKS + PLAN_FILE_PREFIXES))
+
+
+
+
 class AdminRoleUnchangedByDefaultTest(unittest.TestCase):
     """RPL-499: the admin role trust still keeps dev-plan (the split is off by default)."""
 
