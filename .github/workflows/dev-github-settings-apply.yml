@@ -1,11 +1,13 @@
 name: DEV GitHub repo settings apply (manual, Owner approval)
 
 # 수동 실행만 한다(workflow_dispatch, main 전용).
-# 순서: plan job(승인 environment dev-github-settings) → 변경 주소·행위·개수만 Job Summary에 출력 → apply job(같은 environment 승인).
-# 공개 저장소라 전체 plan 원문은 로그·Job Summary·Artifact 어디에도 남기지 않는다.
-# 승인자는 plan job의 Job Summary에서 변경 주소와 행위를 본 뒤에만 apply를 승인한다. 기대하지 않은 변경이 있으면 승인하지 않는다.
-# plan 파일은 state 버킷의 plans/github-settings/ 아래에 둔다. job에는 key와 SHA-256만 넘긴다.
-# apply job은 그 key에서 내려받아 SHA-256을 확인한 뒤 그 파일만 적용한다(재계획 없음).
+# 순서: plan job(승인 environment dev-github-settings) → 변경 요약을 Job Summary에 출력 → apply job(같은 environment 승인).
+# 공개 저장소다. terraform 원문(plan 상세, apply 출력, 오류)은 로그·Job Summary·Artifact에 남기지 않는다.
+#   공개 로그에는 고정 문구와 종료 코드만 남기고, 원문은 state 버킷의 비공개 prefix에만 둔다.
+# 승인자는 plan job의 Job Summary(주소·행위·보호 리소스 속성 이름)와 비공개 S3의 상세(plan.txt)를 보고 apply를 승인한다.
+#   기대하지 않은 변경이 있으면 승인하지 않는다.
+# plan 파일과 상세, digest는 state 버킷의 plans/github-settings/<run>-<attempt>.(tfplan|txt|json|sha256)에 둔다.
+#   job에는 key와 SHA-256만 넘긴다. apply job은 자기 plan job의 key와 attempt만 받아 내려받고, SHA-256을 확인한 뒤 그 파일만 적용한다(재계획 없음).
 # 장기 App 개인키는 plan 파일이나 S3에 들어가지 않는다. 각 job이 승인 environment 안에서 단기 토큰을 새로 만든다.
 # 선행 조건: state 역할(ranikun-dev-github-settings-state)에 plans/github-settings/* 권한이 있어야 한다(IAM root 별도 승인).
 
@@ -31,6 +33,7 @@ jobs:
     outputs:
       plan_sha256: ${{ steps.stage.outputs.sha256 }}
       plan_key: ${{ steps.stage.outputs.key }}
+      plan_attempt: ${{ github.run_attempt }}
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -84,6 +87,7 @@ jobs:
           permission-administration: read
           permission-contents: read
       - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
+        id: settings-role
         # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -92,48 +96,56 @@ jobs:
           aws-region: ap-northeast-2
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
-      - name: Init (backend only)
+      - name: Init (backend only; output kept in a private file)
         working-directory: environments/dev/github-repo-settings
         run: |
           set -euo pipefail
+          status=0
           terraform init -input=false -lockfile=readonly \
             -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
             -backend-config='region=ap-northeast-2' \
-            -backend-config='allowed_account_ids=["124495093425"]'
-      - name: Save plan file and print only the change summary (addresses, actions, counts)
-        # 공개 저장소다. 전체 plan 원문(terraform show)은 로그와 Job Summary에 쓰지 않는다.
-        # 성공하면 주소·행위·개수만 Job Summary에 쓴다. 실패하면 오류 제목과 위치 줄만 로그에 남긴다.
+            -backend-config='allowed_account_ids=["124495093425"]' > "${RUNNER_TEMP}/init.txt" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            echo "terraform init 실패(exit ${status}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2
+            exit "$status"
+          fi
+      - name: Save plan file and print only the change summary
+        # 공개 저장소다. terraform 원문은 비공개 파일에만 쓴다. 성공하면 변경 주소·행위·개수와 보호 리소스 속성 이름만 Job Summary에 쓴다.
         working-directory: environments/dev/github-repo-settings
         env:
           TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           plan_file="${RUNNER_TEMP}/reviewed.tfplan"
-          log="${RUNNER_TEMP}/plan.txt"
           status=0
-          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "$log" 2>&1 || status=$?
+          terraform plan -input=false -lock=true -no-color -out="$plan_file" > "${RUNNER_TEMP}/plan.txt" 2>&1 || status=$?
           if [[ "$status" -ne 0 ]]; then
-            # 원문 로그는 출력하지 않는다. "│ Error:" 제목과 "on 파일 line N" 위치 줄만 남긴다(200자 제한).
-            sed -n -E 's/^│ *//p' "$log" | grep -E '^(Error: |on .* line [0-9]+)' | cut -c1-200 | head -n 20 >&2 || true
-            echo "Terraform plan failed (exit ${status}). Only error titles and locations are shown. The raw log is not printed." >&2
+            echo "terraform plan 실패(exit ${status}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2
             exit "$status"
           fi
+          show_status=0
+          terraform show -no-color "$plan_file" > "${RUNNER_TEMP}/plan-detail.txt" 2>&1 || show_status=$?
+          if [[ "$show_status" -ne 0 ]]; then
+            echo "terraform show 실패(exit ${show_status}). 상세는 비공개 경로를 참조한다." >&2
+            exit "$show_status"
+          fi
           terraform show -json "$plan_file" > "${RUNNER_TEMP}/plan.json"
+          summary_status=0
+          bash "${GITHUB_WORKSPACE}/.github/scripts/settings_plan_summary.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/summary.md" 2> "${RUNNER_TEMP}/summary.err" || summary_status=$?
+          if [[ "$summary_status" -ne 0 ]]; then
+            echo "변경 요약 생성 실패(exit ${summary_status}). 원문은 공개 로그에 쓰지 않는다." >&2
+            exit "$summary_status"
+          fi
           {
-            echo '## Reviewed plan (승인 전 확인. 변경 주소·행위·개수만 표시한다)'
+            echo '## Reviewed plan (승인 전 확인. 변경 주소·행위·개수와 보호 리소스 속성 이름만 표시한다)'
             echo ''
-            echo '전체 plan 원문은 공개 로그에 쓰지 않는다. 승인 전 이 표의 주소와 행위를 확인한다.'
+            echo '전체 plan 원문은 공개 로그에 쓰지 않는다. 상세는 아래 비공개 보관 정보로 내려받아 확인한다.'
             echo ''
-            jq -r '
-              [(.resource_changes // [])[] | select(.change.actions != ["no-op"] and .change.actions != ["read"])] as $c
-              | "| 주소 | 행위 |", "|---|---|",
-                ($c[] | "| `\(.address)` | \(.change.actions | join(" -> ")) |"),
-                "", "변경 \($c | length)개 (0개면 변경 없음)"
-            ' "${RUNNER_TEMP}/plan.json"
+            cat "${RUNNER_TEMP}/summary.md"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Destroy gate on the saved plan (block)
         # 삭제·교체가 있으면 실패해서 저장 단계에 가지 않는다. plan.json은 RUNNER_TEMP에만 두고 저장하지 않는다.
-        # 게이트 출력에서 리소스별 줄(주소와 속성 이름)은 로그에 남기지 않는다. 판정과 개수만 출력한다.
+        # 게이트 출력은 비공개 파일로 받고, 판정과 개수 줄만 로그에 남긴다. 리소스별 줄은 남기지 않는다.
         working-directory: environments/dev/github-repo-settings
         env:
           DESTROY_POLICY: block
@@ -143,22 +155,52 @@ jobs:
           terraform show -json "${RUNNER_TEMP}/reviewed.tfplan" > "${RUNNER_TEMP}/plan.json"
           status=0
           bash "${GITHUB_WORKSPACE}/.github/scripts/plan_destroy_gate.sh" "${RUNNER_TEMP}/plan.json" > "${RUNNER_TEMP}/gate.txt" 2>&1 || status=$?
-          grep -v ' | changed attributes: ' "${RUNNER_TEMP}/gate.txt" || true
+          grep -E '^(Resource actions: |Destructive changes |Exempt task-definition |NAT-free |Blocked: )' "${RUNNER_TEMP}/gate.txt" || true
           exit "$status"
-      - name: Store the reviewed plan in the state bucket (plans/github-settings/; key and SHA-256 are the only outputs)
-        # 승인 전에 저장한다. apply job은 이 key를 받아 내려받고 SHA-256을 확인한 뒤에만 적용한다.
-        # 공개 Artifact를 쓰지 않는다. 파일 내용은 출력하지 않는다. 이 단계는 삭제 게이트를 통과한 plan만 도달한다.
+      - name: Store the reviewed plan, its detail, and SHA-256 digests in the state bucket (private prefix)
+        # 삭제 게이트를 통과한 plan만 도달한다. 공개 Artifact를 쓰지 않는다. 파일 내용은 출력하지 않는다.
         id: stage
         run: |
           set -euo pipefail
-          plan="${RUNNER_TEMP}/reviewed.tfplan"
-          key="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"
-          digest=$(sha256sum -- "$plan")
+          prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          stage="${RUNNER_TEMP}/stage"
+          mkdir -p "$stage"
+          cp -- "${RUNNER_TEMP}/reviewed.tfplan" "$stage/plan.tfplan"
+          cp -- "${RUNNER_TEMP}/plan-detail.txt" "$stage/plan.txt"
+          cp -- "${RUNNER_TEMP}/plan.json" "$stage/plan.json"
+          (cd "$stage" && sha256sum -- plan.tfplan plan.txt plan.json) > "$stage/plan.sha256"
+          digest=$(sha256sum -- "$stage/plan.tfplan")
           digest=${digest%% *}
-          aws s3 cp --no-progress -- "$plan" "s3://${STATE_BUCKET}/${key}"
+          aws s3 cp --no-progress -- "$stage/plan.tfplan" "s3://${STATE_BUCKET}/${prefix}.tfplan"
+          aws s3 cp --no-progress -- "$stage/plan.txt" "s3://${STATE_BUCKET}/${prefix}.txt"
+          aws s3 cp --no-progress -- "$stage/plan.json" "s3://${STATE_BUCKET}/${prefix}.json"
+          aws s3 cp --no-progress -- "$stage/plan.sha256" "s3://${STATE_BUCKET}/${prefix}.sha256"
           echo "sha256=${digest}" >> "$GITHUB_OUTPUT"
-          echo "key=${key}" >> "$GITHUB_OUTPUT"
-          echo "Reviewed plan stored under plans/github-settings/ (key and digest are outputs; contents are not printed)."
+          echo "key=${prefix}.tfplan" >> "$GITHUB_OUTPUT"
+          {
+            echo ''
+            echo '### 비공개 보관 (Owner 확인용. 공개 Artifact가 아니다)'
+            echo "- 객체 key(tfplan): \`${prefix}.tfplan\`"
+            echo "- SHA-256(tfplan): \`${digest}\`"
+            echo "- 같은 prefix의 상세: \`.txt\`(plan 상세), \`.json\`(plan JSON), \`.sha256\`(세 파일의 digest)"
+            echo '- 확인 예시(STATE_BUCKET은 state 버킷 이름을 담은 변수다):'
+            echo '```bash'
+            echo "aws s3 cp \"s3://\$STATE_BUCKET/${prefix}.txt\" plan.txt"
+            echo "aws s3 cp \"s3://\$STATE_BUCKET/${prefix}.sha256\" plan.sha256"
+            echo "aws s3 cp \"s3://\$STATE_BUCKET/${prefix}.json\" plan.json"
+            echo "sha256sum -c plan.sha256   # plan.tfplan은 같은 디렉터리에 받아 두고 확인한다"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the private plan and init logs in the state bucket (no output printed)
+        if: ${{ always() && steps.settings-role.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for name in init plan; do
+            file="${RUNNER_TEMP}/${name}.txt"
+            [[ -s "$file" ]] || continue
+            aws s3 cp --no-progress -- "$file" "s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"
+          done
 
   apply:
     name: Apply reviewed GitHub repo settings
@@ -180,6 +222,7 @@ jobs:
       TF_INPUT: 'false'
       EXPECTED_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
       EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
+      EXPECTED_PLAN_ATTEMPT: ${{ needs.plan.outputs.plan_attempt }}
       STATE_BUCKET: ranikun-dev-tfstate-124495093425
     defaults:
       run:
@@ -231,6 +274,7 @@ jobs:
           permission-administration: write
           permission-contents: read
       - name: Assume the GitHub settings state role (OIDC, bound to environment dev-github-settings)
+        id: settings-role
         # 역할은 이 environment의 sub에만 열린다. state 키 하나와 lock에만 권한이 있다(bootstrap root의 github_settings_state).
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -240,27 +284,47 @@ jobs:
           audience: sts.amazonaws.com
           allowed-account-ids: '124495093425'
       - name: Download the reviewed plan from the state bucket and verify its SHA-256 (before any apply)
-        # key는 plan job이 쓴 값이다(plans/github-settings/<run>-<attempt>.tfplan만 허용). 다르면 멈춘다.
+        # key는 자기 plan job이 쓴 값이고, 그 run ID와 plan job의 attempt와 일치해야 한다(apply만 재실행한 경우도 같은 규칙).
         # 내려받은 파일의 SHA-256이 plan job의 출력과 다르면 적용하지 않는다.
         run: |
           set -euo pipefail
           [[ "$EXPECTED_PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing reviewed plan digest' >&2; exit 1; }
           [[ "$EXPECTED_PLAN_KEY" =~ ^plans/github-settings/[0-9]+-[0-9]+\.tfplan$ ]] || { echo 'Missing or unexpected reviewed plan key' >&2; exit 1; }
+          [[ "$EXPECTED_PLAN_KEY" == "plans/github-settings/${GITHUB_RUN_ID}-${EXPECTED_PLAN_ATTEMPT}.tfplan" ]] || { echo 'Reviewed plan key does not belong to this run and plan attempt' >&2; exit 1; }
           reviewed="${RUNNER_TEMP}/reviewed"
           mkdir -p "$reviewed"
           aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}" "$reviewed/reviewed.tfplan"
           actual=$(sha256sum -- "$reviewed/reviewed.tfplan" | cut -d' ' -f1)
           [[ "$actual" == "$EXPECTED_PLAN_SHA256" ]] || { echo 'Reviewed plan digest does not match' >&2; exit 1; }
-      - name: Init (backend only)
+      - name: Init (backend only; output kept in a private file)
         working-directory: environments/dev/github-repo-settings
         run: |
           set -euo pipefail
+          status=0
           terraform init -input=false -lockfile=readonly \
             -backend-config='bucket=ranikun-dev-tfstate-124495093425' \
             -backend-config='region=ap-northeast-2' \
-            -backend-config='allowed_account_ids=["124495093425"]'
-      - name: Apply the reviewed plan file (no re-plan)
+            -backend-config='allowed_account_ids=["124495093425"]' > "${RUNNER_TEMP}/apply-init.txt" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            echo "terraform init 실패(exit ${status}). 상세는 비공개 경로를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2
+            exit "$status"
+          fi
+      - name: Apply the reviewed plan file (no re-plan; output kept in a private file)
         working-directory: environments/dev/github-repo-settings
         env:
           TF_VAR_github_token: ${{ steps.app-token.outputs.token }}
-        run: terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan"
+        run: |
+          set -euo pipefail
+          status=0
+          terraform apply -input=false -lock-timeout=5m -no-color "${RUNNER_TEMP}/reviewed/reviewed.tfplan" > "${RUNNER_TEMP}/apply.txt" 2>&1 || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            echo "terraform apply 실패(exit ${status}). 상세는 비공개 S3 prefix의 apply 로그를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2
+            exit "$status"
+          fi
+          echo 'terraform apply 완료(exit 0). 상세 로그는 비공개 S3 prefix에 저장했다.'
+      - name: Keep the private apply log in the state bucket (no output printed)
+        if: ${{ always() && steps.settings-role.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          [[ -s "${RUNNER_TEMP}/apply.txt" ]] || exit 0
+          aws s3 cp --no-progress -- "${RUNNER_TEMP}/apply.txt" "s3://${STATE_BUCKET}/plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apply-log.txt"
