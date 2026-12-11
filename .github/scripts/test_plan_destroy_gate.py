@@ -624,5 +624,311 @@ class RepositoryWideContractTest(unittest.TestCase):
             self.assertNotIn("lock=false", text, name)
 
 
+SUMMARY_SCRIPT = HERE / "settings_plan_summary.sh"
+
+
+def terraform_commands(block):
+    """Every terraform init/plan/show/apply command in a job block, including backslash-continued lines."""
+    return re.findall(r"^\s*terraform (?:init|plan|show|apply)\b(?:[^\n]*\\\n)*[^\n]*", block, flags=re.M)
+
+
+def summarize(plan):
+    """Run settings_plan_summary.sh on a plan-shaped object. Returns (returncode, stdout, stderr)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan.json"
+        path.write_text(plan if isinstance(plan, str) else json.dumps(plan))
+        done = subprocess.run(
+            ["bash", str(SUMMARY_SCRIPT), str(path)],
+            env={"PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+
+class GithubSettingsPublicLogTest(unittest.TestCase):
+    """The GitHub settings plan and apply run in a PUBLIC repository (see the workflow headers).
+
+    Rules pinned here:
+    - Every terraform command in the plan and apply jobs writes its output to a private file.
+    - A failure prints a fixed message and the exit code only. Error titles and log tails are never printed.
+    - The Job Summary shows addresses, kinds, and changed attribute NAMES. Values never appear.
+    - The reviewed plan, its detail, and its digests live under plans/github-settings/ in the state bucket.
+    - The apply job accepts only a key that belongs to its own run and to the plan job's attempt.
+    """
+
+    PLAN = WORKFLOWS / "dev-github-settings-plan.yml"
+    APPLY = WORKFLOWS / "dev-github-settings-apply.yml"
+    FAKE_SECRET = "FAKE-SECRET-VALUE-0123456789"
+
+    def setUp(self):
+        self.plan = read(self.PLAN)
+        self.apply = read(self.APPLY)
+
+    def sample_plan(self):
+        """A plan-shaped object with a fake secret value in changed attributes. The secret must never be printed."""
+        return {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [
+                {
+                    "address": "github_repository_ruleset.main",
+                    "type": "github_repository_ruleset",
+                    "change": {
+                        "actions": ["update"],
+                        "before": {"enforcement": "active", "required_approving_review_count": 1, "bypass_actors": [], "name": "a"},
+                        "after": {
+                            "enforcement": "disabled",
+                            "required_approving_review_count": 0,
+                            "bypass_actors": [{"actor_id": 1}],
+                            "name": self.FAKE_SECRET,
+                        },
+                    },
+                },
+                {
+                    "address": "github_repository_environment.dev",
+                    "type": "github_repository_environment",
+                    "change": {"actions": ["no-op"], "importing": {"id": "x"}, "before": {}, "after": {}},
+                },
+                {
+                    "address": "github_repository.app",
+                    "type": "github_repository",
+                    "change": {"actions": ["update"], "before": {"description": "old"}, "after": {"description": self.FAKE_SECRET}},
+                },
+                {
+                    "address": "github_branch.dev",
+                    "type": "github_branch",
+                    "change": {"actions": ["no-op"], "before": {}, "after": {}},
+                },
+                {
+                    "address": "github_branch_default.x",
+                    "type": "github_branch_default",
+                    "change": {"actions": ["create", "delete"], "before": {}, "after": {}},
+                },
+            ]
+        }
+
+    def test_no_error_title_or_log_tail_reaches_the_public_log(self):
+        for text in (self.plan, self.apply):
+            self.assertNotIn("│", text)
+            self.assertNotIn("tail -n", text)
+            self.assertNotIn("cut -c1-200", text)
+            self.assertNotIn("upload-artifact", text)
+            self.assertNotIn("download-artifact", text)
+        for label, text in (("plan", self.plan), ("apply", self.apply)):
+            for line in text.splitlines():
+                if ">&2" in line:
+                    self.assertNotRegex(line, r"\.txt|\.log|\$log|cat |summary\.err", label)
+
+    def test_every_terraform_command_in_plan_and_apply_writes_to_a_private_file(self):
+        kinds = set()
+        targets = [
+            ("plan.yml:plan", jobs(self.plan)["plan"]),
+            ("apply.yml:plan", jobs(self.apply)["plan"]),
+            ("apply.yml:apply", jobs(self.apply)["apply"]),
+        ]
+        for label, block in targets:
+            commands = terraform_commands(block)
+            self.assertTrue(commands, label)
+            for cmd in commands:
+                self.assertRegex(cmd, r'>\s*"[^"]+"', f"{label}: {cmd}")
+                self.assertRegex(cmd, r'2>', f"{label}: stderr must have its own private file: {cmd}")
+                kinds.add(cmd.split()[1])
+        self.assertEqual(kinds, {"init", "plan", "show", "apply"})
+
+    def test_summary_is_addresses_kinds_and_attribute_names_without_values(self):
+        code, out, _ = summarize(self.sample_plan())
+        self.assertEqual(code, 0)
+        self.assertNotIn(self.FAKE_SECRET, out)
+        self.assertIn("| update | 2 |", out)
+        self.assertIn("| import | 1 |", out)
+        self.assertIn("| replace | 1 |", out)
+        self.assertIn("`github_repository.app` | update | update |", out)
+        self.assertIn("| `github_repository_environment.dev` | import | (속성 변경 없음) |", out)
+        self.assertIn("required_approving_review_count (수치 감소)", out)
+        self.assertIn("bypass_actors (목록 항목 증가)", out)
+        self.assertIn("enforcement (enforcement 변경, 강화·완화 검토)", out)
+        self.assertIn("name (값 변경, 방향 판단 필요)", out)
+        self.assertNotIn("github_branch.dev", out)  # no-op resources are counted, not listed
+        self.assertNotIn("description (", out)  # not a protected resource: its attribute names are not in the protected table
+
+    def test_invalid_plan_json_fails_closed_with_no_stdout(self):
+        code, out, _ = summarize("{ not json")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+
+    def test_summary_and_gate_output_are_filtered_in_both_workflows(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("settings_plan_summary.sh", text)
+            self.assertIn("grep -E '^(Resource actions: |Destructive changes |Exempt task-definition |NAT-free |Blocked: )'", text)
+            self.assertNotIn("changed attributes", text)
+            self.assertIn("DESTROY_POLICY: block", text)
+
+    def test_stage_writes_only_under_the_settings_prefix_and_outputs_key_digest_and_attempt(self):
+        stage = jobs(self.apply)["plan"]
+        self.assertIn('prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', stage)
+        for suffix in ("tfplan", "txt", "json", "sha256"):
+            self.assertIn(f'"s3://${{STATE_BUCKET}}/${{prefix}}.{suffix}"', stage)
+        self.assertIn("plan_sha256: ${{ steps.stage.outputs.sha256 }}", self.apply)
+        self.assertIn("plan_key: ${{ steps.stage.outputs.key }}", self.apply)
+        self.assertIn("plan_attempt: ${{ github.run_attempt }}", self.apply)
+        self.assertNotIn("plans/platform", self.apply)
+        self.assertNotIn("plans/shared", self.apply)
+
+    def test_stage_runs_after_the_destroy_gate(self):
+        plan = jobs(self.apply)["plan"]
+        self.assertLess(
+            plan.index("- name: Destroy gate on the saved plan (block)"),
+            plan.index("- name: Store the reviewed plan"),
+        )
+
+    def test_apply_fetches_by_key_and_checks_the_digest_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}", apply_job)
+        self.assertIn(r"^plans/github-settings/[0-9]+-[0-9]+\.tfplan$", apply_job)
+        download = apply_job.index('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}"')
+        digest = apply_job.index("Reviewed plan digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file")
+        self.assertLess(download, digest)
+        self.assertLess(digest, apply_step)
+
+    def test_apply_accepts_only_the_key_of_its_own_run_and_the_plan_attempt(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_ATTEMPT: ${{ needs.plan.outputs.plan_attempt }}", apply_job)
+        check_line = re.search(r'\[\[ "\$EXPECTED_PLAN_KEY" == [^\n]*?\]\]', apply_job).group(0)
+        script = "set -euo pipefail\n" + check_line
+
+        def accepts(run_id, run_attempt, plan_attempt, key):
+            done = subprocess.run(
+                ["bash", "-c", script],
+                env={
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_RUN_ID": run_id,
+                    "GITHUB_RUN_ATTEMPT": run_attempt,
+                    "EXPECTED_PLAN_ATTEMPT": plan_attempt,
+                    "EXPECTED_PLAN_KEY": key,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return done.returncode == 0
+
+        key = "plans/github-settings/123-2.tfplan"
+        self.assertTrue(accepts("123", "2", "2", key))  # normal run
+        self.assertTrue(accepts("123", "3", "2", key))  # apply-only rerun: github.run_attempt is 3, the plan attempt is still 2
+        self.assertFalse(accepts("999", "2", "2", key))  # a key from another run
+        self.assertFalse(accepts("123", "3", "3", key))  # the outputs claim attempt 3, but the key was written by attempt 2
+
+    def test_stderr_of_every_show_json_stays_private_even_when_it_holds_a_secret(self):
+        """Counterexample: a fake terraform writes a fake secret to stdout and stderr, then fails.
+
+        Each show -json command line is taken from the workflow text and run as the workflow runs it.
+        The fake secret must reach neither the captured stdout nor the captured stderr (the public log).
+        Before the stderr redirect existed, the secret went to the job log, and this test failed.
+        """
+        lines = []
+        for text in (self.plan, self.apply):
+            lines += re.findall(r"^\s*terraform show -json [^\n]*$", text, flags=re.M)
+        self.assertEqual(len(lines), 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_dir = Path(tmp) / "bin"
+            fake_dir.mkdir()
+            fake = fake_dir / "terraform"
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo {self.FAKE_SECRET}\n"
+                f"echo {self.FAKE_SECRET} >&2\n"
+                "exit 1\n"
+            )
+            fake.chmod(0o755)
+            runner = Path(tmp) / "runner"
+            runner.mkdir()
+            env = {
+                "PATH": f"{fake_dir}{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(runner),
+                "GITHUB_WORKSPACE": tmp,
+                "plan_file": str(runner / "plan.tfplan"),
+            }
+            for line in lines:
+                script = "set -euo pipefail\n" + line.strip() + "\n"
+                done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 1, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stdout, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stderr, line)
+                self.assertIn("terraform show -json 실패(exit 1)", done.stderr, line)
+
+    def test_apply_checks_detail_and_json_digests_against_trusted_outputs_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_DETAIL_SHA256: ${{ needs.plan.outputs.plan_detail_sha256 }}", apply_job)
+        self.assertIn("EXPECTED_PLAN_JSON_SHA256: ${{ needs.plan.outputs.plan_json_sha256 }}", apply_job)
+        self.assertIn("plan_detail_sha256: ${{ steps.stage.outputs.detail_sha256 }}", self.apply)
+        self.assertIn("plan_json_sha256: ${{ steps.stage.outputs.json_sha256 }}", self.apply)
+        detail = apply_job.index("Reviewed plan detail digest does not match")
+        json_check = apply_job.index("Reviewed plan JSON digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file")
+        self.assertLess(detail, apply_step)
+        self.assertLess(json_check, apply_step)
+
+    def test_apply_job_stores_its_init_log_as_well_as_the_apply_log(self):
+        self.assertIn("for name in apply-init apply; do", self.apply)
+        self.assertIn('"s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"', self.apply)
+
+    def test_summary_fails_closed_on_empty_input(self):
+        code, out, err = summarize("")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("empty input", err)
+
+    def test_summary_fails_closed_on_bad_structure(self):
+        bad = [
+            {"foo": 1},
+            [],
+            {"format_version": "1.2", "planned_values": {}, "resource_changes": {"x": 1}},
+            {"format_version": "0.9", "planned_values": {}},
+            {"format_version": "1.2", "resource_changes": []},
+        ]
+        for plan in bad:
+            code, out, err = summarize(plan)
+            self.assertEqual(code, 3, plan)
+            self.assertEqual(out, "", plan)
+            self.assertIn("bad structure", err, plan)
+
+    def test_summary_fails_closed_on_an_unsupported_action(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["forget"]}}],
+        }
+        code, out, err = summarize(plan)
+        self.assertEqual(code, 4)
+        self.assertEqual(out, "")
+        self.assertIn("unsupported action", err)
+
+    def test_a_real_noop_plan_is_a_zero_change_success(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["no-op"]}}],
+        }
+        code, out, _ = summarize(plan)
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 1 |", out)
+        self.assertIn("| update | 0 |", out)
+        self.assertNotIn("`github_branch.dev` | no-op", out)
+        code, out, _ = summarize({"format_version": "1.2", "planned_values": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 0 |", out)
+
+    def test_approval_gates_and_concurrency_are_unchanged(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("environment: dev-github-settings", text)
+            self.assertIn("group: dev-github-settings-plan", text)
+        self.assertIn("if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}", self.apply)
+        self.assertIn("workflow_dispatch:", self.apply)
+        self.assertNotIn("pull_request", self.apply)
+
+
 if __name__ == "__main__":
     unittest.main()
