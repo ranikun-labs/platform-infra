@@ -32,6 +32,9 @@ DOCUMENTS = {
     "github_settings_trust": "github_settings_trust",
     "github_settings_state": "github_settings_state",
     "ci_boundary": "ci_boundary",
+    # RPL-499: DEV plan-only role (trust and inline policy). DEV only.
+    "plan_trust": "plan_trust",
+    "plan_policy": "plan",
 }
 
 # Values are config only (no secrets). The account is a placeholder so committed fixtures never carry a real account id.

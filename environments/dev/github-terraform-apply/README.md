@@ -12,6 +12,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 | --- | --- | --- | --- |
 | DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
 | DEV CI | `apply` job after approval (`dev-infra-apply`, main only) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
+| DEV plan-only (`ranikun-dev-terraform-plan`, RPL-499, DEV only) | `plan` job after the workflow switch (`dev-plan`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess + state read, lock write, `plans/` write. IAM writes, `sts:AssumeRole`, state writes and secret/SSM value reads denied |
 
 - `aud` = `sts.amazonaws.com`. Trust has no `ref` condition. The two `sub` values are one `StringEquals` list (OR), each exact, no wildcard, all for this repository only. Pull request runs and `workflow_dispatch` have no trusted subject, so they get no AWS credentials (2026-12-08 C안).
 - The `sub` carries immutable IDs in the form GitHub issues (owner 211108135, repository 1416285118). They are derived in `main.tf`, not taken as input.
@@ -23,6 +24,29 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the approval path.
 2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
 3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
+
+## Plan-only role (RPL-499, DEV only)
+
+**Why:** until now the `dev-plan` job (main push plan) got the admin role. The plan only needs read access, the state lock and the `plans/` upload. The plan-only role `ranikun-dev-terraform-plan` (`aws_iam_role.plan`) gives the plan job just that. It is DEV only. PROD is not covered.
+
+- Trust: the same OIDC provider (reused), `aud` `sts.amazonaws.com`, one subject `environment:dev-plan`.
+- Permissions: `ReadOnlyAccess`, plus an inline policy: `GetObject` on the `dev/platform` and `dev/shared` state objects and their `.tflock` objects, `PutObject` and `DeleteObject` on those locks only, `PutObject` on `plans/platform/*` and `plans/shared/*`, `ListBucket` on those prefixes only.
+- Explicit Deny: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `PutObject` and `DeleteObject` on every state-bucket object except the two locks and the `plans/` prefixes, `secretsmanager:GetSecretValue`, `ssm:GetParameter*`.
+- Boundary: the same `ci_boundary`. It allows everything, so it only adds its policy-edit Deny. The inline Deny statements are the real limit.
+- Lock: the backend uses `use_lockfile = true`, so the lock is `<state key>.tflock`. There is no DynamoDB lock table. Checked in `environments/dev/{platform,shared}/versions.tf`.
+- Secrets and SSM: no resource or data source in the `platform` and `shared` roots or `modules/` reads a secret or SSM value. So the Deny is unconditional and no read is narrowed.
+- **KMS: UNKNOWN.** If the state bucket uses a customer-managed KMS key, the plan role needs `kms:Decrypt` on that key to read state. Nothing is granted here. Check the bucket encryption before step 2 below.
+
+**Residual risk (not removed by this change):** `dev-plan` is still trusted by any job in that environment on a main push. A bad merge to `main` can therefore read everything `ReadOnlyAccess` exposes, including state (which may hold sensitive values). It cannot write. Mitigation is the `dev-plan` environment's required reviewer and branch policy (see above).
+
+**Switch order (each step is a separate Owner action):**
+
+1. Apply this root with `plan_role_split_enabled = false` (default). This creates the plan role. The admin trust is unchanged. Check that the plan shows only additions to the plan role and no change to `aws_iam_role.ci`.
+2. Set the GitHub repository variable `DEV_PLAN_ROLE_ARN` to the `plan_role_arn` output. Then a separate PR switches the `role_arn` of the plan jobs in `dev-platform-plan.yml` and `dev-shared-plan.yml` to `vars.DEV_PLAN_ROLE_ARN`. This PR does not change those workflows.
+3. Run a main-push plan and confirm it passes with the plan role.
+4. Apply with `plan_role_split_enabled = true`. This removes `dev-plan` from the admin trust, so only `dev-infra-apply` can assume the admin role.
+
+**Rollback:** set `plan_role_split_enabled = false` and apply again. This restores the `dev-plan` trust on the admin role. Before step 4, the plan job still holds admin rights through the trust, so the split is what closes that path.
 
 ## IAM write cap (RPL-404)
 
