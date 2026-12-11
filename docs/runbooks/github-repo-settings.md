@@ -91,9 +91,9 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
   - 권한: state 키 `dev/github-repo-settings/terraform.tfstate`와 `.tflock`에만 GetObject, PutObject, DeleteObject. ListBucket은 그 prefix 조건으로만.
   - 권한 경계(boundary): 없음. 기존 CI 역할과 같다.
   - KMS: UNKNOWN. 버킷 암호화 키를 이 세션에서 읽을 수 없다. kms 권한은 주지 않았다. CMK를 쓰면 그 키 하나의 Encrypt, Decrypt를 따로 추가한다.
-  - 이 역할이 실제로 생기려면 bootstrap root를 Owner가 apply해야 한다. 그 apply는 별도 승인이다. 이 PR은 apply하지 않았다.
-- 현재 상태: 이 PR이 병합되고 Owner가 역할을 만들고 환경 변수를 등록하기 전까지 plan과 apply는 AWS init에서 실패한다.
-  Owner 결정(2026-12-08): 전용 OIDC 역할 추가. 이 PR이 구현했다. 역할 생성(bootstrap apply)과 환경 변수 등록 전에는 동작하지 않는다.
+  - 역할 확인(2026-12-11, AWS get-role): 역할이 존재한다. 생성일은 2026-12-09다. trust sub는 platform-infra environment `dev-github-settings`와 일치한다. 이 PR은 apply하지 않았다.
+- 현재 상태: 역할은 생성돼 있다(위 확인). 환경 변수 `GH_SETTINGS_AWS_ROLE_ARN`의 등록 여부는 이 확인 범위 밖이라 UNKNOWN이다. 등록 전까지 plan과 apply는 AWS init에서 실패한다.
+  Owner 결정(2026-12-08): 전용 OIDC 역할 추가. 이 PR이 구현했다. 환경 변수 등록 전에는 동작하지 않는다.
 
 ## 5. Owner가 할 일 (순서대로)
 
@@ -111,7 +111,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
      - 확인 위치: GitHub 설정 → Installed GitHub Apps → 해당 App → Repository access(12개 저장소만 선택, RPL-499 전에는 5개).
 3. 시크릿과 변수 등록: 위 environment에 `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`를 secret으로, `GH_SETTINGS_AWS_ROLE_ARN`을 variable로 둔다.
 4. 저장소 secret 정리(아래 6번)
-5. bootstrap root(`environments/dev/github-terraform-apply`)를 Owner가 plan과 apply한다. 이 apply는 IAM 변경이므로 별도 승인이다. 생성된 역할 ARN을 3번 변수에 넣는다.
+5. (확인됨, 2026-12-11) 역할 `ranikun-dev-github-settings-state`은 2026-12-09에 생성돼 있다. bootstrap root(`environments/dev/github-terraform-apply`) 적용은 IAM 변경이라 별도 승인이 필요했다. 생성된 역할 ARN은 3번 변수에 넣는다(3번 등록 여부는 UNKNOWN).
 6. `actions/create-github-app-token` SHA 고정(아래 7번)
 7. 승인 흐름 확인: 한 번의 apply에 승인이 두 번 필요하다(plan job, apply job). 승인은 plan job의 Job Summary에서 전체 변경을 본 뒤에 한다.
 
