@@ -143,13 +143,13 @@ variable "repositories" {
       dev_ruleset_enabled = false
       dev_ruleset_create  = false
     }
-    # Owner 결정 대기(RPL-499): default_branch(dev/main)와 dev ruleset 여부. 결정 전 settings Apply 금지.
+    # Owner 결정(RPL-499, 2026-12-11): main 단일 브랜치 + 버전 태그. 기존 dev 브랜치는 삭제하지 않고 그대로 둔다(dev ruleset 없음).
     "react-product-foundation" = {
-      default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
+      default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     # design-system: dev는 2026-12-10 cicd 세션이 main HEAD에서 만들었다(import만). 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 ruleset은 끈다.
     "design-system" = {
