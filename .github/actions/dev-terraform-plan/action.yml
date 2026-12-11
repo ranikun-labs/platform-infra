@@ -94,6 +94,7 @@ runs:
         identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
         read -r account arn <<< "$identity"
         [[ "$account" == 124495093425 && "$arn" == "arn:aws:sts::124495093425:assumed-role/${expected_role}/"* ]]
+        echo "Verified assumed role: assumed-role/${expected_role}"
 
     - name: Initialize root
       shell: bash

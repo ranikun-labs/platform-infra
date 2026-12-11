@@ -421,6 +421,10 @@ class PlanActionTest(unittest.TestCase):
         self.assertIn("if: ${{ always() }}", self.text)
         self.assertIn('rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"', self.text)
 
+    def test_identity_check_logs_the_assumed_role_name_without_the_account(self):
+        # The G4 check reads this line in the job log. It prints the role name only, never the account ID.
+        self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', self.text)
+
     def test_no_public_artifact_and_no_pull_request_trigger(self):
         self.assertNotIn("upload-artifact", self.text)
         self.assertNotIn("download-artifact", self.text)
@@ -429,6 +433,29 @@ class PlanActionTest(unittest.TestCase):
     def test_no_read_only_plan_branch_remains(self):
         self.assertNotIn("READ_ONLY", self.text)
         self.assertNotIn("lock=false", self.text)
+
+
+class SplitTrustContractTest(unittest.TestCase):
+    """Static guard for the RPL-499 split. Proves the code, not the live IAM state (see README exit gate G5)."""
+
+    ROOT = REPO / "environments" / "dev" / "github-terraform-apply"
+
+    def setUp(self):
+        self.main = read(self.ROOT / "main.tf")
+        self.variables = read(self.ROOT / "variables.tf")
+
+    def test_split_defaults_to_false(self):
+        block = self.variables.split('variable "plan_role_split_enabled" {', 1)[1].split("\n}", 1)[0]
+        self.assertIn("default     = false", block)
+
+    def test_split_true_keeps_only_the_apply_subject_in_the_admin_trust(self):
+        start = self.main.index("ci_subjects = var.plan_role_split_enabled ? [")
+        true_part, rest = self.main[start:].split("] : [", 1)
+        false_part = rest.split("]", 1)[0]
+        self.assertIn("environment:dev-infra-apply", true_part)
+        self.assertNotIn("environment:dev-plan", true_part)
+        self.assertIn("environment:dev-infra-apply", false_part)
+        self.assertIn("environment:dev-plan", false_part)
 
 
 class PlanKeyValidationTest(unittest.TestCase):
