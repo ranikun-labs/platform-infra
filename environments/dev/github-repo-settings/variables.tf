@@ -40,13 +40,12 @@ variable "repositories" {
   }
 
   default = {
-    # 목표 상태(2단계: 작업 세션이 dev 브랜치를 만들고 기본 브랜치를 dev로 바꾼 뒤). 아직 관찰하지 않았다.
-    # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번). 이 값과 plan이 다르면 승인하지 않는다.
+    # 관찰된 현재 상태: 기본 브랜치 dev, dev 브랜치 존재(RPL-499 기준). 이 값과 plan이 다르면 승인하지 않는다.
     # ruleset 이름은 dev-protection이다. 실제 ruleset ID는 dev_ruleset_ids로 import한다(추정하지 않는다).
     "finance-harness-be" = {
       default_branch = "dev"
       # RPL-499: 기존 dev ruleset 29070602의 필수 체크 "test"가 dev ref 생성 자체를 막는다(GH013, bypass 0개).
-      # 그래서 Terraform이 만들지 않는다. Owner가 apply 전에 main HEAD에서 dev를 만든 뒤(런북 15번) import한다.
+      # dev 브랜치는 이미 존재하므로 Terraform이 새로 만들지 않는다(create_dev_branch = false). ruleset은 기존 ID를 import한다.
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = true
@@ -60,8 +59,7 @@ variable "repositories" {
         "dev-finance-auto-release" = ["dev"]
       }
     }
-    # 목표 상태(2단계: 작업 세션이 dev 브랜치를 만들고 기본 브랜치를 dev로 바꾼 뒤). 아직 관찰하지 않았다(필수 상태 체크 없음).
-    # 관찰된 현재 상태는 기본 브랜치 main이고 dev 브랜치는 관찰되지 않았다(runbook 12번).
+    # 관찰된 현재 상태: 기본 브랜치 dev, dev 브랜치 존재(default_branch·dev_branch_exists 값과 같다). 필수 상태 체크는 없다.
     "platform-services" = {
       default_branch      = "dev"
       dev_branch_exists   = true
@@ -107,43 +105,43 @@ variable "repositories" {
       required_status_checks = []
       environments           = []
     }
-    # RPL-499: 문서·아키텍처 저장소를 작업 브랜치 -> dev 흐름으로 전환한다. 문서 5개는 기본 브랜치를 main으로 둔다(변경 없음). react-product-foundation은 코드 저장소라 dev로 전환한다(Owner 결정).
-    # dev 브랜치는 main에서 새로 만들고, dev-protection ruleset도 새로 만든다(기존 ruleset ID 없음). 공개 저장소라 ruleset이 가능하다.
-    # 필수 상태 체크는 비워 둔다(기존 main용 knowledge-check 등은 dev에 맞는지 확인되지 않았다. 후속 TODO).
+    # Owner 2026-12-11 결정(RPL-499): 문서·아키텍처 저장소는 main 단일 흐름으로 둔다(기본 브랜치 main, 변경 없음).
+    # 기존 dev 브랜치는 그대로 둔다(삭제하지 않는다). dev ruleset은 만들지 않는다(dev_ruleset_enabled = false).
+    # 그래서 필수 상태 체크도 없다.
     "harness-foundation-docs" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     "finance-harness-docs" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     "finance-harness-architecture" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     "carelog-architecture" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     "shared-ai-architecture" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
-      dev_ruleset_enabled = true
-      dev_ruleset_create  = true
+      dev_ruleset_enabled = false
+      dev_ruleset_create  = false
     }
     "react-product-foundation" = {
       default_branch      = "dev" # Owner 결정(RPL-499): 코드 저장소라 기본 브랜치를 dev로 전환한다. main은 릴리스 브랜치로 유지(이름 변경 없음).
