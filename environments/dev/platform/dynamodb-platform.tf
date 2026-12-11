@@ -65,6 +65,25 @@ resource "aws_dynamodb_table" "identity_handoff" {
   }
 }
 
+# RPL-448 M-20 1차 분할 (§17.2.c.1): sparse GSI revoke-retry-index on oauth-state. Default OFF.
+# When false, no attribute definition and no index is planned, so the table stays exactly as on main.
+# Only RevokeRetry marker rows carry retryPending and nextAt (§17.2.c). Scheduler, alarms and the drain
+# function are NOT in this switch (2차 범위, 함수 ARN 확정 후).
+variable "m20_revoke_retry_enabled" {
+  description = "RPL-448 M-20 1차: adds the sparse revoke-retry-index GSI on oauth-state (§17.2.c.1). Default false. Off plans no change."
+  type        = bool
+  default     = false
+}
+
+locals {
+  m20_revoke_retry_index_name = "revoke-retry-index"
+  # Attributes used by the GSI keys. Defined only when the index exists, since DynamoDB rejects unused attribute definitions.
+  m20_revoke_retry_attributes = var.m20_revoke_retry_enabled ? {
+    retryPending = "S"
+    nextAt       = "N"
+  } : {}
+}
+
 # §17.2.c — OAuth adapter state (tokens, grants, codes, sessions, interactions) in one table.
 # GSIs are sparse by attribute presence: grantId on token rows, uid/userCode on Interaction/Session rows only.
 resource "aws_dynamodb_table" "oauth_state" {
@@ -102,6 +121,14 @@ resource "aws_dynamodb_table" "oauth_state" {
     type = "S"
   }
 
+  dynamic "attribute" {
+    for_each = local.m20_revoke_retry_attributes
+    content {
+      name = attribute.key
+      type = attribute.value
+    }
+  }
+
   global_secondary_index {
     name            = "grantId-index"
     hash_key        = "grantId"
@@ -129,6 +156,21 @@ resource "aws_dynamodb_table" "oauth_state" {
     on_demand_throughput {
       max_read_request_units  = local.platform_on_demand_max.read
       max_write_request_units = local.platform_on_demand_max.write
+    }
+  }
+
+  # M-20 1차: sparse (only RevokeRetry markers carry retryPending). KEYS_ONLY per §17.2.c.
+  dynamic "global_secondary_index" {
+    for_each = var.m20_revoke_retry_enabled ? [local.m20_revoke_retry_index_name] : []
+    content {
+      name            = global_secondary_index.value
+      hash_key        = "retryPending"
+      range_key       = "nextAt"
+      projection_type = "KEYS_ONLY"
+      on_demand_throughput {
+        max_read_request_units  = local.platform_on_demand_max.read
+        max_write_request_units = local.platform_on_demand_max.write
+      }
     }
   }
 
