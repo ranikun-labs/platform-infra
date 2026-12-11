@@ -1589,3 +1589,77 @@ run "u10_lambda_logs_scoped_to_own_log_group" {
     error_message = "Each role's log statement must allow only CreateLogStream and PutLogEvents on its own /aws/lambda/<function>:* group."
   }
 }
+
+# RPL-448 M-20 1차 (§17.2.c.1, §17.3 T12, T32). Policy outputs are computed even when roles are off, so these runs do not enable any role.
+run "m20_revoke_retry_off_keeps_table_and_oauth_policy" {
+  command = plan
+
+  assert {
+    condition     = length([for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.name if g.name == "revoke-retry-index"]) == 0 && length(aws_dynamodb_table.oauth_state.attribute) == 4
+    error_message = "Switch off: oauth-state keeps 4 attribute definitions and no revoke-retry-index GSI (same as main)."
+  }
+
+  assert {
+    condition     = toset([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Sid]) == toset(["OwnLogGroupWrite", "AccountStatusGetOnly", "IdentityHandoffConsumeOnly", "OauthStateRecordAccess", "OauthStateIndexQuery", "DenyGrantRecordDelete"])
+    error_message = "Switch off: OAuth policy must have exactly the six main statements, with no revoke-retry statement."
+  }
+}
+
+run "m20_revoke_retry_on_gsi_keys_and_projection" {
+  command = plan
+
+  variables {
+    m20_revoke_retry_enabled = true
+  }
+
+  assert {
+    condition     = length([for g in aws_dynamodb_table.oauth_state.global_secondary_index : g if g.name == "revoke-retry-index"]) == 1
+    error_message = "Switch on: exactly one revoke-retry-index GSI on oauth-state."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.hash_key if g.name == "revoke-retry-index"][0] == "retryPending" && [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.range_key if g.name == "revoke-retry-index"][0] == "nextAt"
+    error_message = "revoke-retry-index keys must be PK retryPending and SK nextAt (§17.2.c)."
+  }
+
+  assert {
+    condition     = [for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.projection_type if g.name == "revoke-retry-index"][0] == "KEYS_ONLY"
+    error_message = "revoke-retry-index projection must be KEYS_ONLY (§17.2.c)."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.oauth_state.attribute) == 6 && length([for a in aws_dynamodb_table.oauth_state.attribute : a if(a.name == "retryPending" && a.type == "S") || (a.name == "nextAt" && a.type == "N")]) == 2
+    error_message = "Switch on: attribute definitions add retryPending (S) and nextAt (N) only."
+  }
+}
+
+run "m20_revoke_retry_on_oauth_policy_adds_one_query" {
+  command = plan
+
+  variables {
+    m20_revoke_retry_enabled = true
+  }
+
+  assert {
+    condition     = length(jsondecode(output.u10_lambda_policy_json["oauth"]).Statement) == 7
+    error_message = "Switch on: OAuth policy adds exactly one statement (6 to 7)."
+  }
+
+  assert {
+    condition = length([
+      for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s
+      if s.Sid == "OauthStateRevokeRetryIndexQuery" && length(s.Action) == 1 && s.Action[0] == "dynamodb:Query" && length(s.Resource) == 1 && endswith(s.Resource[0], "/index/revoke-retry-index") && startswith(s.Resource[0], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/")
+    ]) == 1
+    error_message = "Switch on: one Query statement whose only resource is the revoke-retry-index ARN."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s if contains(s.Action, "dynamodb:Scan")]) == 0
+    error_message = "No Scan anywhere in the OAuth policy (§17.3, T32)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.u10_lambda_policy_json : length([for s in jsondecode(p).Statement : s if contains(s.Action, "dynamodb:Scan")]) == 0])
+    error_message = "No Scan in any U-10 Lambda policy."
+  }
+}

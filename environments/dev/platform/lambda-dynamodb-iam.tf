@@ -66,11 +66,22 @@ locals {
   # Own log group only: /aws/lambda/<function>. Only stream create and event write. No CreateLogGroup (see open questions).
   u10_log_group_arn = { for k, fn in local.u10_lambda_functions : k => "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:/aws/lambda/${fn}:*" }
 
+  # RPL-448 M-20 1차 (§17.2.c.1, §17.3, T12): Query on revoke-retry-index only, no other action, no Scan.
+  # Empty list when the switch is off, so the OAuth policy JSON stays identical to main.
+  m20_oauth_revoke_retry_statements = var.m20_revoke_retry_enabled ? [
+    {
+      Sid      = "OauthStateRevokeRetryIndexQuery"
+      Effect   = "Allow"
+      Action   = ["dynamodb:Query"]
+      Resource = ["${local.u10_oauth_state_arn}/index/${local.m20_revoke_retry_index_name}"]
+    },
+  ] : []
+
   u10_lambda_policies = {
     # OAuth Lambda (§17.3): account-status read, handoff consume only, oauth-state token/grant access, index Query.
     oauth = {
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Sid      = "OwnLogGroupWrite"
           Effect   = "Allow"
@@ -117,7 +128,7 @@ locals {
           Resource  = [local.u10_oauth_state_arn]
           Condition = { "ForAnyValue:StringLike" = { "dynamodb:LeadingKeys" = ["Grant#*"] } }
         },
-      ]
+      ], local.m20_oauth_revoke_retry_statements)
     }
 
     # MCP resource Lambda (§17.3, §4.7): read only. oauth-state reads limited to AccessToken# and Grant# keys.
