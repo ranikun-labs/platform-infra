@@ -83,7 +83,7 @@ class GithubSettingsRepoListTest(unittest.TestCase):
         self.assertEqual(block.count("ruleset_id"), 1)
         self.assertIn('"protect-master" = {', block)
 
-    def test_stage2_explicit_rulesets_defined_and_disabled(self):
+    def test_stage2_explicit_rulesets_defined_and_enabled(self):
         block = oh_my_ai_block(self.variables)
         # protect-main은 dev -> main 승격이라 merge commit만 허용한다(RPL-499 브랜치 계약). 나머지는 rebase.
         expected = {
@@ -97,7 +97,7 @@ class GithubSettingsRepoListTest(unittest.TestCase):
                 end = block.index("\n        }\n", start) + len("\n        }\n")
                 entry = block[start:end]
                 self.assertIn(f'include                = ["{ref}"]', entry)
-                self.assertIn("enabled                = false", entry)
+                self.assertIn("enabled                = true", entry)
                 self.assertNotIn("ruleset_id", entry)
                 self.assertIn("deletion               = true", entry)
                 self.assertIn("non_fast_forward       = true", entry)
@@ -106,8 +106,9 @@ class GithubSettingsRepoListTest(unittest.TestCase):
                 self.assertIn('required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]', entry)
         # 28459557 본문은 2단계에서도 그대로다.
         self.assertIn('include                = ["~DEFAULT_BRANCH"]', block)
-        self.assertEqual(block.count("enabled                = false"), 3)
-        self.assertNotIn("enabled                = true", block)
+        # 2단계 활성화(RPL-499): 명시 3개만 enabled = true다. protect-master는 enabled 줄이 없다(기본 true, 변경 없음).
+        self.assertEqual(block.count("enabled                = true"), 3)
+        self.assertNotIn("enabled                = false", block)
 
 
 if __name__ == "__main__":
