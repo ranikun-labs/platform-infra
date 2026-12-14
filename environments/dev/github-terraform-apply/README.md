@@ -54,7 +54,16 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 - **G1:** Apply this root with `plan_role_split_enabled = false` (default). This creates the plan role. The admin trust is unchanged. Check that the plan shows only additions to the plan role and no change to `aws_iam_role.ci`.
 - **G2:** Set the GitHub repository variable `DEV_PLAN_ROLE_ARN` to the `plan_role_arn` output.
-  - **Mandatory check:** compare the role name only (the part after `role/`) of the G1 output and of the variable. They must be equal. Do not paste the account ID into a PR, issue, or chat.
+  - **Mandatory check (private comparison):** compare the full ARN of the G1 output and of the variable inside one private shell. Do not echo, print, paste, or log either value (the ARN contains the account ID). Record only `MATCH` or `MISMATCH` in the PR or run log. Do not run it with `set -x` or `bash -x`.
+
+    ```bash
+    role_out=$(terraform output -raw plan_role_arn)
+    role_var=$(gh variable get DEV_PLAN_ROLE_ARN --repo ranikun-labs/platform-infra)
+    if [[ "$role_out" == "$role_var" ]]; then echo MATCH; else echo MISMATCH; fi
+    unset role_out role_var
+    ```
+
+    - `MISMATCH`: stop. Do not run G3. Find which value is wrong (Owner) and set the variable again.
 - **G3:** Merge the workflow switch PR (RPL-499 PR-B). It changes the `role_arn` of the plan jobs in `dev-platform-plan.yml` and `dev-shared-plan.yml` to `vars.DEV_PLAN_ROLE_ARN`. Merge it only after G2. Otherwise the plan job fails at the role step.
 - **Live checks (after G1, before G3; NOT_RUN in the writer PR):** run them with credentials of the plan role only:
 
@@ -85,7 +94,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
    - Method (no new role): an Owner-approved one-off workflow in a separate PR, not this PR. This PR does not add the step, because the plan job must not reference `DEV_TERRAFORM_CI_ROLE_ARN` (checked by a test).
      - It runs once on a main push in environment `dev-plan`, using the existing OIDC provider and the existing `DEV_TERRAFORM_CI_ROLE_ARN` variable.
      - Step: `aws-actions/configure-aws-credentials` with `role-to-assume` = that variable. This step is expected to fail.
-     - Pass: the step fails with the authorization error above. Fail: the step succeeds. On fail, set `plan_role_split_enabled = false`, apply, and escalate to the Owner.
+     - Pass: the step fails with the authorization error above. Fail: the step succeeds. On fail: stop. Do not run further G5 steps and do not apply any change automatically. Identify the cause, then escalate to the Owner.
      - Then remove the one-off workflow in a separate PR.
    - Corroboration: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity --start-time <G5 time>`. Look for `errorCode` `AccessDenied` on the admin role. Confirm the field names on a real event first.
    - Static proof only (in CI): `SplitTrustContractTest` in `test_plan_destroy_gate.py` checks that the split branch of `ci_subjects` drops `dev-plan`. It does not check live IAM.
@@ -93,7 +102,14 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 3. **Apply path still works.** A main push with a real change goes through `dev-infra-apply` to the admin role, and the apply job passes its identity check. If the plan has no change, the apply is skipped, and this check is NOT_RUN. Do not count a skipped apply as a pass.
 4. **Old admin sessions from dev-plan expire.** Trust changes do not revoke credentials already issued. Confirm the admin role's max session duration with `aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.MaxSessionDuration --output text`. The expected value is `3600` (`aws_iam_role.ci`, `max_session_duration` in main.tf). Any session issued before the G5 apply therefore ends at most 3600 s after issue. Wait at least one hour after the G5 apply, then check CloudTrail for no `AssumeRoleWithWebIdentity` success from the dev-plan subject after the G5 time.
 
-**Rollback:** set `plan_role_split_enabled = false` and apply again. This restores the `dev-plan` trust on the admin role. Before G5, the plan job still holds admin rights through the trust, so the split is what closes that path.
+**Failure handling for the plan-only role split (no automatic restore, no scripted rollback apply):**
+
+1. Stop. Make no further change to the admin role trust or `plan_role_split_enabled`.
+2. Identify the cause from the log and the live IAM state (read-only).
+3. Escalate to the Owner. Any change to the admin role trust needs a separate Owner approval for that one action.
+4. Recover only if the cause requires it. Recovery is a new, reviewed change, not a re-run of a stored command.
+
+Note: `plan_role_split_enabled = false` puts the `dev-plan` trust back on the admin role. That re-opens the admin path the split closes, so it is never an automatic step.
 
 ## IAM write cap (RPL-404)
 

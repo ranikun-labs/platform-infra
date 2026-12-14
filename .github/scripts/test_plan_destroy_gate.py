@@ -658,5 +658,51 @@ class RepositoryWideContractTest(unittest.TestCase):
             self.assertNotIn("lock=false", text, name)
 
 
+class RoleSwitchRunbookTest(unittest.TestCase):
+    """RPL-499 runbook guards: no automatic restore of the admin trust, and the G2 ARN check never prints the ARN."""
+
+    README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
+    # Restore or apply-on-failure wording that must not come back. Checked per line that names plan_role_split_enabled.
+    RESTORE_WORDS = re.compile(r"restor|rollback|roll back|apply again|, apply|on fail|apply to", re.I)
+
+    def setUp(self):
+        self.readme = read(self.README)
+
+    def test_no_auto_restore_or_apply_on_failure_wording_remains(self):
+        for number, line in enumerate(self.readme.splitlines(), 1):
+            if "plan_role_split_enabled" in line:
+                self.assertIsNone(self.RESTORE_WORDS.search(line), f"README line {number}: {line}")
+        for phrase in (
+            "set `plan_role_split_enabled = false` and apply again",
+            "set `plan_role_split_enabled = false`, apply",
+            "This restores the `dev-plan` trust",
+            "**Rollback:** set `plan_role_split_enabled",
+        ):
+            self.assertNotIn(phrase, self.readme)
+
+    def test_failure_path_is_stop_then_cause_then_owner_approval(self):
+        self.assertIn("On fail: stop.", self.readme)
+        self.assertIn("do not apply any change automatically", self.readme)
+        self.assertIn("separate Owner approval", self.readme)
+        self.assertIn("no scripted rollback apply", self.readme)
+
+    def test_g2_compares_the_full_arn_privately_and_records_only_match_or_mismatch(self):
+        g2 = self.readme.split("- **G2:**", 1)[1].split("- **G3:**", 1)[0]
+        self.assertNotIn("compare the role name only", g2)
+        self.assertIn('role_out=$(terraform output -raw plan_role_arn)', g2)
+        self.assertIn('role_var=$(gh variable get DEV_PLAN_ROLE_ARN', g2)
+        self.assertIn('if [[ "$role_out" == "$role_var" ]]; then echo MATCH; else echo MISMATCH; fi', g2)
+        self.assertNotRegex(g2, r"echo[^\n]*\$\{?role_(out|var)\b")
+        self.assertIn("Do not run it with `set -x`", g2)
+
+    def test_no_workflow_or_action_echoes_a_role_arn(self):
+        files = dict(all_workflow_files())
+        files[self.README.relative_to(REPO).as_posix()] = self.readme
+        pattern = re.compile(r"echo[^\n]*\$\{?(\{\{\s*)?(EXPECTED_ROLE_ARN|CI_ROLE_ARN|role_arn|inputs\.role_arn|role_out|role_var)\b")
+        for name, text in files.items():
+            self.assertNotRegex(text, pattern, name)
+        self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', read(ACTION))
+
+
 if __name__ == "__main__":
     unittest.main()
