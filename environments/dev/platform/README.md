@@ -85,5 +85,5 @@ Operational notes for idle scale-to-zero:
 Owner steps:
 
 1. Add to `DEV_PLATFORM_TFVARS_JSON`: `notify_ses_enabled` (true) and `beta_reply_to_address` (the admin email). Configuration values only.
-2. Review the plan (no secret values are printed), then approve the apply.
+2. This root has no manual plan trigger (main push on platform paths only), so a secret change alone runs no plan. Merge a platform-path change to start it. Expected with beta off: 4 SES resources to add, 0 change, 0 destroy. Review the plan (no secret values are printed), then approve the apply.
 3. Enter every record from `notify_ses_dns_records` in DNS (Cloudflare). Wait for the identity to verify before sending.
