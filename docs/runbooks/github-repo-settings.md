@@ -264,17 +264,36 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ### 16-2. 2단계: 명시 대상 ruleset 정의 (별도 커밋, Owner Apply 게이트)
 
-- 정의만 추가한다: `protect-master-ref`(refs/heads/master), `protect-dev`(refs/heads/dev), `protect-main`(refs/heads/main). 본문은 protect-master와 같다(deletion, non_fast_forward, PR 승인 0, rebase만, 필수 체크 2개, bypass 0).
+- 정의만 추가한다: `protect-master-ref`(refs/heads/master), `protect-dev`(refs/heads/dev), `protect-main`(refs/heads/main). 본문은 protect-master와 같다(deletion, non_fast_forward, PR 승인 0, 필수 체크 2개, bypass 0).
+- 병합 방식 계약: `protect-master-ref`와 `protect-dev`는 rebase만, `protect-main`은 merge만 허용한다(dev -> main 승격). 값은 `environments/dev/github-repo-settings/variables.tf`의 `oh-my-ai` 블록이 기준이다. 회귀 검사: `.github/scripts/test_oh_my_ai_branch_contract.py`.
 - 각 항목은 `enabled = false`라 리소스가 0개다. plan은 바뀌지 않는다(1단계 plan과 같다).
 - 켜는 변경(`enabled = true`)은 별도 커밋과 별도 Owner Apply 게이트다. 켜기 전 확인: dev·main에 대한 PR 체크가 이 두 이름으로 보고되는지(baseline-all-tests 워크플로가 dev·main PR에서 실행된다), 직접 push를 쓰는 자동화가 없는지.
 - 28459557(`~DEFAULT_BRANCH`)은 이 단계에서 바꾸지 않아 보호 공백이 없다. 중복 적용(master 두 겹)은 허용한다.
 - 숨은 비용: dev·main이 PR 전용이 되면 직접 push 흐름이 막힌다.
 - 되돌리기 한계: 모듈의 extra ruleset은 `prevent_destroy = true`다. `enabled = false`로 바꾸면 삭제 대신 plan이 오류로 멈춘다(삭제되지 않는다). 실제로 지우려면 별도 PR에서 lifecycle을 풀고 삭제 plan을 Owner가 승인해야 한다. 임시 해제용 수동 절차는 쓰지 않는다.
 
-### 16-3. 3단계: 기본 브랜치 전환 (나중, 정의만)
+### 16-3. 3단계: 기본 브랜치 전환 (dev로, 나중, Owner Apply 게이트)
 
-- `main` 브랜치 생성, CI 확인, Owner 확정 뒤에만 `default_branch`를 `main`으로 바꾼다. 이 저장소에서는 아직 바꾸지 않는다.
-- Terraform이 `main`을 만들지 않는다. App의 Contents 권한은 read이고, 생성은 Owner가 한다.
+브랜치 계약(Owner 확정, RPL-499):
+- `dev`: 기본 브랜치 목표이자 AI 통합 브랜치. `dev`로 들어가는 PR은 Rebase merge만 쓴다(`protect-dev` = `rebase`).
+- `main`: 안정 릴리스 브랜치. `dev` -> `main` PR은 Merge commit만 쓴다(`protect-main` = `merge`).
+- `master`: 레거시. 보호가 빠지면 안 된다(`protect-master-ref`가 `refs/heads/master`를 막는다).
+
+사전 조건 순서(앞 단계가 끝나기 전에는 다음 단계를 하지 않는다):
+1. 명시 ruleset `protect-master-ref`(`refs/heads/master`), `protect-dev`(`refs/heads/dev`), `protect-main`(`refs/heads/main`)을 `enabled = true`로 바꿔 plan·apply하고 적용을 확인한다.
+2. 필수 CI 확인: `dev` 대상 PR에서 `All scripts/test-* on Node 22`, `validate-source` 체크가 실제로 보고되는지 확인한다.
+3. 1·2가 끝난 뒤에만 `default_branch`를 `dev`로 바꾸고 plan·apply한다.
+
+순서를 지키는 이유(순서가 틀리면 master 보호가 빈다):
+- `28459557`(`~DEFAULT_BRANCH`)은 기본 브랜치를 따라간다. 기본 브랜치가 `dev`로 바뀌면 이 ruleset은 `dev`를 대상으로 옮겨 간다.
+- 그 전에 `protect-master-ref`가 켜져 있지 않으면 `master`는 어떤 ruleset도 막지 않는다.
+- 되돌리기는 기본 브랜치를 `master`로 되돌리는 것이고, 이 경우에도 `protect-master-ref`는 남는다.
+
+검증 한계(반드시 읽는다):
+- plan이 0 변경이어도 provider가 표현하지 못하는 보호 속성이 보존됐다는 증명은 아니다. 예: `require_extra_approval_for_unattributed_changes`(16-1 참고).
+- Owner가 apply 뒤 API로 직접 확인한다: `gh api repos/ranikun-labs/oh-my-ai/rulesets/<ID>` 응답에서 대상 ruleset(28459557 포함)의 값을 GitHub 화면과 대조한다.
+
+`main` 브랜치 생성은 Terraform이 하지 않는다. App의 Contents 권한은 read이고, 생성은 Owner가 16-4 번들에서 한다. 생성 SHA는 계약에 맞는지(안정 릴리스 기준) 먼저 확인한다.
 
 ### 16-4. Owner 작업 번들
 
