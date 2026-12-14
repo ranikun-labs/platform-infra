@@ -11,6 +11,10 @@ Rules:
   job that `uses:` the file must be gated. A workflow_call job with no in-repo caller is a violation
   unless it is listed in EXEMPT_JOBS with a reason.
 
+Event rule: the AWS job's if must also have an exact top-level conjunct `github.event_name == 'push'` or
+`github.event_name == 'workflow_dispatch'`. A workflow with a pull_request_target or workflow_run trigger is a
+violation for any AWS-capable job. A ref check alone is not enough, because pull_request_target can see refs/heads/main.
+
 Run: python3 -B -m unittest discover -s .github/scripts -p 'test_aws_jobs_main_only.py' -v
 No AWS, Terraform, or network access. Uses PyYAML when installed. Otherwise it uses a small
 indentation parser that covers the block-mapping shapes used in this repo. Both parsers are run
@@ -46,17 +50,6 @@ EXEMPT_JOBS = {
     ),
 }
 
-# (workflow file, job id) -> reason. These jobs get an id-token in environment dev-plan but assume no AWS role.
-# A test pins that their text has no role-to-assume or configure-aws-credentials step.
-NO_AWS_ROLE_JOBS = {
-    ("dev-shared-plan.yml", "diagnostics"): (
-        "Prints filtered OIDC metadata only (oidc_claim_diagnostics.py). No role-to-assume. Its if: uses "
-        "`(event_name != workflow_dispatch || ref == main)`, which the strict gate rejects. Triggers are push on main "
-        "and workflow_dispatch limited to main by the same if:. A future AWS step here must fail the pinning test."
-    ),
-}
-
-
 # ---------- parsing ----------
 
 def _yaml_load(text):
@@ -68,6 +61,17 @@ _KEY = re.compile(r"^(?P<key>[A-Za-z0-9_][A-Za-z0-9_.\-]*|'[^']*'|\"[^\"]*\"):(?
 
 class ParseError(Exception):
     """The fallback parser met a structure it does not model. It fails closed instead of guessing."""
+
+
+def _strip_inline_comment(val):
+    """Remove a trailing ` # comment` from a plain scalar, or cut a quoted scalar at its closing quote."""
+    if val[:1] in ("'", '"'):
+        end = val.find(val[0], 1)
+        if end == -1:
+            raise ParseError(f"unterminated quoted scalar: {val!r}")
+        return val[: end + 1]
+    m = re.search(r"\s#", val)
+    return val[: m.start()].rstrip() if m else val
 
 
 def _indent(line):
@@ -105,7 +109,7 @@ def _block(lines, i, indent):
         if not m:
             raise ParseError(f"unmodeled line: {raw!r}")
         key = m.group("key").strip("'\"")
-        val = (m.group("val") or "").strip()
+        val = _strip_inline_comment((m.group("val") or "").strip())
         if val.startswith("#"):
             val = ""
         if val[:1] in ("{", "&", "*", "!") and val != "{}":
@@ -125,6 +129,8 @@ def _block(lines, i, indent):
                 out[key] = None  # includes "key:" followed by a list at the same indent
                 i = j
             continue
+        if key == "id-token" and val not in ("read", "write", "none"):
+            raise ParseError(f"unknown id-token value: {val!r}")
         out[key] = {} if val == "{}" else val.strip("'\"")
         i += 1
     return out, i
@@ -192,30 +198,55 @@ def _split_top(expr, op):
     return parts
 
 
-def _gated(job):
-    """Strict gate: the whole if is ${{ ... }}, with no top-level ||, and GATE_ATOM is one of its && conjuncts.
+EVENT_ATOMS = {"github.event_name == 'push'", "github.event_name == 'workflow_dispatch'"}
+UNSAFE_TRIGGERS = {"pull_request_target", "workflow_run"}
 
-    Anything else fails closed: negation of github.ref, an OR at top level, a ref that appears only inside a
-    string literal, a bare expression without the ${{ }} wrapper, or a non-string if. The gate is then not
-    proven, so the job is a violation. Parentheses are allowed only inside other conjuncts (for example
-    always() && (needs.x.result == 'success' || ...) && ... && GATE_ATOM).
+
+def _conjuncts(job):
+    """Return the && conjuncts of a strict ${{ }} if, or None if the form is not accepted.
+
+    Rejects: missing ${{ }} wrapper, non-string if, unbalanced brackets or quotes, a top-level ||, and any
+    negation touching github.ref. Other conjuncts may contain parentheses (for example an OR on needs results).
     """
     raw = job.get("if")
     if not isinstance(raw, str):
-        return False
+        return None
     m = re.fullmatch(r"\$\{\{(.*)\}\}", raw.strip(), re.S)
     if not m:
-        return False
+        return None
     expr = m.group(1).strip()
     if "${{" in expr or "}}" in expr:
-        return False
+        return None
     top_or = _split_top(expr, "||")
     conj = _split_top(expr, "&&")
     if top_or is None or conj is None or len(top_or) > 1:
-        return False
+        return None
     if any(_NEG_REF.search(c) for c in conj):
-        return False
-    return GATE_ATOM in [" ".join(c.split()) for c in conj]
+        return None
+    return [" ".join(c.split()) for c in conj]
+
+
+def _gated(job):
+    """Strict gate: exact ref conjunct AND an exact event conjunct (push or workflow_dispatch).
+
+    The event conjunct is what blocks pull_request_target, where github.ref can still be refs/heads/main.
+    """
+    conj = _conjuncts(job)
+    return conj is not None and GATE_ATOM in conj and any(c in EVENT_ATOMS for c in conj)
+
+
+def _unsafe_triggers(doc):
+    """Triggers that must not reach an AWS job. An unparseable `on:` form returns a marker (fail closed)."""
+    on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
+    if isinstance(on, dict):
+        names = set(on)
+    elif isinstance(on, list):
+        names = {str(x) for x in on}
+    elif isinstance(on, str) and re.fullmatch(r"[a-z_]+", on):
+        names = {on}
+    else:
+        return {"<unparsed on:>"}
+    return {n for n in names if n in UNSAFE_TRIGGERS or n == "<unparsed on:>"}
 
 
 def _callers_of(name, docs):
@@ -232,10 +263,12 @@ def violations(name, doc, docs):
     """Return violation strings for one workflow. docs maps every repo workflow name to its parsed doc."""
     out = []
     workflow_perms = doc.get("permissions") if isinstance(doc, dict) else None
+    unsafe = _unsafe_triggers(doc)
     for job_id, job in _jobs(doc).items():
         if not _has_aws_credentials(job, workflow_perms):
             continue
-        if (name, job_id) in NO_AWS_ROLE_JOBS:
+        if unsafe:
+            out.append(f"{name}:{job_id}: AWS-capable job in a workflow with trigger(s) {sorted(unsafe)}")
             continue
         if _gated(job):
             continue
@@ -248,7 +281,7 @@ def violations(name, doc, docs):
             where = "no in-repo caller" if not callers else "ungated in-repo caller(s)"
             out.append(f"{name}:{job_id}: AWS-capable reusable job without main gate ({where})")
         else:
-            out.append(f"{name}:{job_id}: id-token: write without '{GATE}' in if:")
+            out.append(f"{name}:{job_id}: id-token: write without strict main + push/dispatch gate")
     return out
 
 
@@ -270,6 +303,27 @@ def scan_dir(path, loader):
     for name, doc in docs.items():
         result += violations(name, doc, docs)
     return result, docs
+
+
+RELEASE_FILE = "dev-ecs-release.yml"
+RELEASE_ROLES = ["${{ vars.DEV_PUBLISHER_ROLE_ARN }}", "${{ vars.DEV_DEPLOYER_ROLE_ARN }}"]
+RELEASE_ENVS = ["dev-${{ inputs.service }}-publish", "dev-${{ inputs.service }}-deploy"]
+
+
+def release_boundary_violations(text):
+    """The exemption for dev-ecs-release holds only while triggers, role inputs and environment names stay as pinned."""
+    out = []
+    on = _mini_parse(text).get("on")
+    keys = set(on) if isinstance(on, dict) else {"<unparsed on:>"}
+    if keys != {"workflow_call"}:
+        out.append(f"triggers must be only workflow_call, got {sorted(keys)}")
+    roles = re.findall(r"role-to-assume:\s*(.+?)\s*$", text, re.M)
+    if roles != RELEASE_ROLES:
+        out.append(f"role inputs changed: {roles}")
+    envs = re.findall(r"^\s+environment:\s*(.+?)\s*$", text, re.M)
+    if envs != RELEASE_ENVS:
+        out.append(f"environment names changed: {envs}")
+    return out
 
 
 # ---------- tests ----------
@@ -315,18 +369,6 @@ class RepoWorkflowsTest(unittest.TestCase):
                     cond = str(job.get("if", ""))
                     self.assertIn("github.event_name == 'workflow_dispatch'", cond, f"{name}:{job_id}")
                     self.assertNotIn("pull_request", cond, f"{name}:{job_id}")
-
-    def test_no_aws_role_exemptions_really_assume_no_role(self):
-        # The exemption is only valid while the job has no AWS role step. Checked on the raw job text.
-        for (name, job_id), reason in NO_AWS_ROLE_JOBS.items():
-            with self.subTest(job=f"{name}:{job_id}"):
-                self.assertTrue(reason.strip())
-                text = (WORKFLOWS / name).read_text(encoding="utf-8")
-                start = text.index(f"\n  {job_id}:\n") + 1
-                nxt = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start + 1:])
-                body = text[start: start + 1 + nxt.start()] if nxt else text[start:]
-                self.assertNotIn("role-to-assume", body)
-                self.assertNotIn("configure-aws-credentials", body)
 
     def test_fallback_parser_models_every_repo_workflow(self):
         # The fallback must parse the real files without ParseError, so the fallback case never silently skips.
@@ -496,7 +538,7 @@ on:
   push:
 jobs:
   go:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/callee.yml
 """
         self.assert_clean(callee, name="callee.yml", docs_extra={"caller.yml": caller})
@@ -529,12 +571,14 @@ class GateExpressionTest(unittest.TestCase):
     """Unit cases for the strict gate. Accepted forms are the ones the repo uses; everything else must fail."""
 
     ACCEPT = [
-        "${{ github.ref == 'refs/heads/main' }}",
+        "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}",
         "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
         "${{ github.event_name == 'push' && github.repository == 'o/r' && github.ref == 'refs/heads/main' && needs.plan.outputs.has_changes == 'true' }}",
         "${{ always() && (needs.d.result == 'success' || needs.d.result == 'skipped') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
     ]
     REJECT = [
+        "${{ github.ref == 'refs/heads/main' }}",                    # ref gate without an event conjunct
+        "${{ github.event_name == 'pull_request_target' && github.ref == 'refs/heads/main' }}",  # PR target event
         "${{ github.ref != 'refs/heads/main' }}",                       # negation
         "${{ !(github.ref == 'refs/heads/main') }}",                    # negation of group
         "${{ !github.ref == 'refs/heads/main' }}",                      # negation, odd spacing
@@ -702,6 +746,136 @@ class FailClosedParserTest(unittest.TestCase):
             (Path(tmp) / "bad.yml").write_text(self.CASES["flow permissions"], encoding="utf-8")
             with self.assertRaises(ParseError):
                 scan_dir(tmp, _mini_parse)
+
+
+class TriggerAndParserCounterexampleTest(unittest.TestCase):
+    """Counterexamples for the event rule, unsafe triggers, inline-comment permissions, and the release boundary."""
+
+    def _violations(self, text, name="wf.yml"):
+        out = {}
+        for label, loader in LOADERS.items():
+            docs = {name: loader(text)}
+            out[label] = violations(name, docs[name], docs)
+        return out
+
+    def test_pull_request_target_with_main_gated_job_fails(self):
+        text = """
+name: x
+on:
+  pull_request_target:
+jobs:
+  plan:
+    if: ${{ github.event_name == 'pull_request_target' && github.ref == 'refs/heads/main' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        for label, v in self._violations(text).items():
+            with self.subTest(parser=label):
+                self.assertTrue(any("wf.yml:plan" in x for x in v), v)
+
+    def test_ref_only_gate_on_workflow_with_push_and_pull_request_target_fails(self):
+        text = """
+name: x
+on:
+  push:
+  pull_request_target:
+jobs:
+  plan:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        for label, v in self._violations(text).items():
+            with self.subTest(parser=label):
+                self.assertTrue(any("pull_request_target" in x for x in v), v)
+
+    def test_ref_only_gate_without_event_fails(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  plan:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        for label, v in self._violations(text).items():
+            with self.subTest(parser=label):
+                self.assertTrue(any("wf.yml:plan" in x for x in v), v)
+
+    def test_inline_comment_write_is_detected(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  deploy:
+    permissions:
+      id-token: write # needs AWS for deploy
+    runs-on: ubuntu-latest
+"""
+        for label, v in self._violations(text).items():
+            with self.subTest(parser=label):
+                self.assertTrue(any("wf.yml:deploy" in x for x in v), v)
+
+    def test_inline_comment_with_bad_value_raises_in_fallback(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  deploy:
+    permissions:
+      id-token: wrte # typo
+    runs-on: ubuntu-latest
+"""
+        with self.assertRaises(ParseError):
+            _mini_parse(text)
+
+    def test_inline_comment_on_gated_job_passes(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }} # main only
+    permissions:
+      id-token: write # deploy
+    runs-on: ubuntu-latest
+"""
+        for label, v in self._violations(text).items():
+            with self.subTest(parser=label):
+                self.assertEqual(v, [])
+
+
+class ReleaseBoundaryPinTest(unittest.TestCase):
+    """The dev-ecs-release exemption is pinned to its current boundary. Mutations must fail."""
+
+    def setUp(self):
+        self.text = (WORKFLOWS / RELEASE_FILE).read_text(encoding="utf-8")
+
+    def test_real_release_file_matches_pins(self):
+        self.assertEqual(release_boundary_violations(self.text), [])
+
+    def test_added_pull_request_trigger_fails(self):
+        mutated = self.text.replace("on:\n  workflow_call:", "on:\n  pull_request:\n  workflow_call:", 1)
+        self.assertNotEqual(mutated, self.text)
+        self.assertTrue(any("triggers" in x for x in release_boundary_violations(mutated)))
+
+    def test_changed_role_input_fails(self):
+        mutated = self.text.replace("vars.DEV_DEPLOYER_ROLE_ARN", "vars.DEV_ADMIN_ROLE_ARN", 1)
+        self.assertNotEqual(mutated, self.text)
+        self.assertTrue(any("role inputs" in x for x in release_boundary_violations(mutated)))
+
+    def test_changed_environment_name_fails(self):
+        mutated = self.text.replace("environment: dev-${{ inputs.service }}-deploy", "environment: prod-${{ inputs.service }}-deploy", 1)
+        self.assertNotEqual(mutated, self.text)
+        self.assertTrue(any("environment names" in x for x in release_boundary_violations(mutated)))
 
 
 class CounterexampleCopyTest(unittest.TestCase):

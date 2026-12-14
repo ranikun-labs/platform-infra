@@ -1320,7 +1320,7 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
         for text in (self.plan, self.apply):
             self.assertIn("environment: dev-github-settings", text)
             self.assertIn("group: dev-github-settings-plan", text)
-        self.assertIn("if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}", self.apply)
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}", self.apply)
         self.assertIn("workflow_dispatch:", self.apply)
         self.assertNotIn("pull_request", self.apply)
 
