@@ -158,6 +158,30 @@ variable "repositories" {
       create_dev_branch   = false
       dev_ruleset_enabled = false
     }
+    # RPL-499 1단계(import만): oh-my-ai. 기본 브랜치 master, dev 브랜치 존재(c67497c). 토큰 대상에 Owner가 App 설치 범위를 넓힌 뒤에만 plan 한다.
+    # 값은 2026-12-14 live 조회값이다(repos/ranikun-labs/oh-my-ai, rulesets/28459557). 이 커밋은 변경 0을 목표로 하며 새 ruleset을 만들지 않는다.
+    # protect-master(28459557)의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 모델링하지 못한다(아래 모듈 주석 참고).
+    "oh-my-ai" = {
+      default_branch         = "master"
+      dev_branch_exists      = true
+      create_dev_branch      = false
+      dev_ruleset_enabled    = false
+      dev_ruleset_create     = false
+      required_status_checks = []
+      environments           = []
+      extra_rulesets = {
+        "protect-master" = {
+          ruleset_id             = 28459557
+          include                = ["~DEFAULT_BRANCH"]
+          exclude                = []
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+      }
+    }
   }
 }
 
