@@ -32,6 +32,44 @@ Operational notes for idle scale-to-zero:
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.
 
+## DevAI MCP Private Beta: table and Lambda roles (off by default)
+
+- What this adds, only when `beta_infra_enabled = true`:
+  - one DynamoDB table `dev-platform-devai-beta` (partition key `pk` only, no GSI, on-demand with the M-14 caps, TTL attribute `ttl`, PITR on, deletion protection on, AWS-owned key);
+  - four Lambda execution roles `dev-platform-devai-beta-{apply,operator,invite-accept,signup-link}-exec` with the platform Lambda permissions boundary, one inline policy each, and their `/aws/lambda/<function>` log groups (14 days).
+- Access is allow-listed by key prefix (`dynamodb:LeadingKeys`): `BetaApplication#`, `BetaInviteToken#`, `BetaInviteSend#`, `BetaSignupTicket#`. Every role carries an explicit Deny for Scan, Query, DeleteItem, batch, transaction, PartiQL, table admin, and any other table. The beta roles never reference the oauth-state, account-status, snapshot-session-revocation or identity-handoff tables.
+- SES is optional. `beta_ses_identity_arn`, `beta_ses_configuration_set_arn` and `beta_ses_from_address` are validated as all set or all empty. The identity and configuration set ARNs must share this DEV account and region. When set, only the operator role gets `ses:SendEmail` and `ses:SendRawEmail` on the identity ARN and its configuration set ARN only, with `ses:FromAddress` pinned. No wildcard resource or action. When empty, no SES statement exists.
+- Effective permission is the role policy AND the beta permissions boundary `dev-platform-beta-lambda` (release-boundaries, output `beta_lambda_boundary_arn`). It is separate from the shared `dev-platform-lambda`, which is unchanged. The beta boundary allows only: the beta table `GetItem`, `PutItem`, `UpdateItem` (no index); SES send on `notify.ranikunlabs.com` and `dev-platform-beta-invite` with `ses:FromAddress = invite@notify.ranikunlabs.com`; and the beta functions' own log groups. Changing the identity, configuration set or FROM address needs a matching boundary change too. Creating the boundary is an administrator local apply of release-boundaries (Owner Gate).
+- Off by default: with `beta_infra_enabled = false` the plan creates nothing. The policy JSON outputs are still computed for review.
+- Enabling needs the Owner Apply gate. Do not set `beta_infra_enabled = true` in any environment without it. Enabling also needs `beta_permissions_boundary_arn` (release-boundaries output `beta_lambda_boundary_arn`), or the plan fails on purpose.
+- Before enabling, run U-10 in two steps:
+  1. IAM policy simulator: an allow/deny matrix per role, covering each allowed action and key prefix and each explicit Deny. It must match the matrix in `tests/beta-devai.tftest.hcl`.
+  2. One live DEV call, after the Owner Apply gate.
+- Not in this change: the Lambda functions themselves, the invocation path, alarms, and any SNS topic. Until the function PR lands, the roles have no caller.
+- Verification counts (#73), kept separate on purpose:
+  - New AWS resources created by merging this change: 0. Nothing is applied.
+  - Platform root plan with `beta_infra_enabled = false`: 0 resource changes (outputs may be added).
+  - release-boundaries plan: 1 addition, `aws_iam_policy.beta_lambda` (`dev-platform-beta-lambda`). It is not 0. The shared `dev-platform-lambda` policy: no change.
+  - The full plan of each root is therefore not 0 across the repo. Each root's count is stated above.
+- Teardown: deletion protection blocks `terraform destroy` of the table. Turn it off in a separate reviewed change first. This is intentional.
+
+### Runbook: PITR 복원 시
+
+- Scope: any PITR restore of `dev-platform-devai-beta`.
+- Step 0 (hold): no service (Lambda or endpoint) may be connected to the restored table until safety is confirmed and recorded with Owner approval. The beta Lambda functions stay off until then.
+- Step 1 (invalidate every invite and signup credential): after any restore, invalidate all of them, consumed or not:
+  - every `BetaInviteToken#` item.
+  - every `BetaSignupTicket#` item.
+  - invite-issued state on `BetaApplication#` items.
+- Step 2 (re-reconcile role and permission assignments): applications rejected or revoked after the restore point must be re-applied as revoked before anything else. A restore can bring back an approved state that was later revoked. Role and permission assignments must also be re-reconciled before the feature is re-enabled.
+- Step 3 (reissue): reissue invites through the operator flow only after steps 1 and 2 are done and recorded.
+- This is an operator-run, one-off procedure with Owner approval. It adds no new infrastructure.
+- PITR stays enabled. These conditions remain in force after every restore; the restore risk is not accepted unconditionally.
+
+### Known limitations
+
+- PITR 복원 시 소비된 초대 토큰이 부활할 수 있다. PITR은 계속 켜 둔다(Owner 결정, 2026-12-14). 이 위험은 무조건 수용된 것이 아니다. 어떤 복원이든 뒤에는 모든 초대·가입 티켓·토큰을 무효화하고, 역할·권한 배정을 재조정한 뒤에야 기능을 다시 켠다. 이 조건은 계속 유효하다.
+
 ## Beta invite SES sending domain (`ses-notify.tf`, RPL-426)
 
 - Location: this root, not `shared`. The only consumer is the beta Lambda role (`beta-devai-iam.tf`, #73). `shared` is reserved for network and physical DB in the ownership doc.
@@ -39,8 +77,8 @@ Operational notes for idle scale-to-zero:
 - Creates, when enabled: identity `notify.ranikunlabs.com` (Easy DKIM, RSA_2048_BIT), custom MAIL FROM `mail.notify.ranikunlabs.com` (`USE_DEFAULT_VALUE` on MX failure), configuration set (reputation metrics on, suppression for BOUNCE and COMPLAINT, sending on) with a CloudWatch event destination (SEND, DELIVERY, BOUNCE, COMPLAINT, REJECT). The identity uses the configuration set as its default.
 - Not created: DNS records (Cloudflare, entered by the Owner), SNS (M-20), receiving rules, any mail server.
 - From address: `invite@notify.ranikunlabs.com` (output `notify_ses_from_address`).
-- Reply-To: `beta_reply_to_address` (sensitive, default empty, PII). SES has no identity-level Reply-To, so the app sets Reply-To on each send. #73 passes this value to the Lambda env. It is never an output and must not appear in the repo.
-- Outputs: `notify_ses_identity_arn` (for #73 `beta_ses_identity_arn`), `notify_ses_dns_records` (6 records, non-sensitive), `notify_ses_configuration_set_name`.
+- Reply-To: `beta_reply_to_address` (sensitive, default empty, PII). SES has no identity-level Reply-To, so the app sets Reply-To on each send. Future contract, not implemented in this change: the #73 send Lambda would read this value from its environment. No function here reads it yet. It is never an output and must not appear in the repo.
+- Outputs: `notify_ses_identity_arn` (for #73 `beta_ses_identity_arn`), `notify_ses_configuration_set_arn` (for #73 `beta_ses_configuration_set_arn`), `notify_ses_dns_records` (6 records, non-sensitive, `null` while disabled), `notify_ses_configuration_set_name`.
 - PITR: unchanged. This change does not touch the beta DynamoDB table.
 - Not managed here: SES sending limits or production access. Those are account-level and must be checked in the console before real invites go out.
 

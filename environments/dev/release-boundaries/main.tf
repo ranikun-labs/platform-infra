@@ -352,6 +352,56 @@ resource "aws_iam_policy" "lambda" {
   }
 }
 
+# ---- Beta permissions boundary (#73). Ceiling for the four DevAI beta Lambda execution roles ONLY (platform root,
+# beta-devai-iam.tf). Separate from the shared dev-platform-lambda above, which is unchanged: the U-10 roles use that
+# boundary and must not get beta grants. Scope: the beta table with item actions only (no index), SES send on the notify
+# identity and its configuration set with ses:FromAddress pinned, and the beta functions' own log groups only.
+# Names match environments/dev/platform/ses-notify.tf and beta-devai-dynamodb.tf. Creating this policy is an
+# administrator local apply of this root (Owner Gate). CI never applies this root.
+
+locals {
+  beta_table_arn                 = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-devai-beta"
+  beta_ses_identity_arn          = "arn:aws:ses:${local.region}:${local.acct}:identity/notify.ranikunlabs.com"
+  beta_ses_configuration_set_arn = "arn:aws:ses:${local.region}:${local.acct}:configuration-set/dev-platform-beta-invite"
+
+  beta_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "BetaTableItemCeiling"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = [local.beta_table_arn]
+      },
+      {
+        Sid      = "BetaSesSendFromNotifyOnly"
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+        Resource = [local.beta_ses_identity_arn, local.beta_ses_configuration_set_arn]
+        Condition = {
+          StringEquals = { "ses:FromAddress" = "invite@notify.ranikunlabs.com" }
+        }
+      },
+      {
+        Sid      = "BetaOwnLogGroupsWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:${local.region}:${local.acct}:log-group:/aws/lambda/dev-platform-devai-beta-*:*"]
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "beta_lambda" {
+  name   = "dev-platform-beta-lambda"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.beta_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
 # Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
 

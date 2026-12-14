@@ -22,6 +22,15 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 - DynamoDB: `dev-platform-*` 테이블 4개와 그 인덱스에 대한 item 액션 6개(GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem, Query).
 - CloudWatch Logs: `/aws/lambda/dev-platform-*:*`에 대한 CreateLogStream, PutLogEvents만. CreateLogGroup은 없다(로그 그룹은 platform root가 만든다).
+
+## Beta 권한 경계 (#73, 신규 생성)
+
+`dev-platform-beta-lambda`(`/dev-boundary/`)는 DevAI 베타 Lambda 역할 4종만의 상한이다. 공유 `dev-platform-lambda`는 바꾸지 않는다(U-10 역할이 쓰므로 베타 권한을 넣으면 안 된다).
+- 베타 테이블 `dev-platform-devai-beta`: GetItem, PutItem, UpdateItem만(인덱스 없음).
+- SES: SendEmail, SendRawEmail만. 식별자 `notify.ranikunlabs.com`과 구성 세트 `dev-platform-beta-invite`에 한정하고 `ses:FromAddress = invite@notify.ranikunlabs.com`을 건다.
+- CloudWatch Logs: `/aws/lambda/dev-platform-devai-beta-*:*`에 대한 CreateLogStream, PutLogEvents만.
+- 출력 `beta_lambda_boundary_arn`을 platform root의 `beta_permissions_boundary_arn`에 넣는다. 관리자 로컬 apply 전용이며 Owner 승인 게이트다. CI는 이 root를 apply하지 않는다.
+- 적용 시 1 추가(`aws_iam_policy.beta_lambda`)이며, 기존 정책 변경은 0이다.
 - 출력 `lambda_boundary_arn`을 platform root의 `lambda_permissions_boundary_arn`에 넣는다. 이 root를 apply한 뒤 별도 단계로 한다.
 - 실제 권한은 역할 inline 정책과 상한의 교집합이다. 상한은 허용 범위만 정하고, 역할별 세부 제한(예: Grant# 행 삭제 금지)은 inline 정책이 맡는다.
 

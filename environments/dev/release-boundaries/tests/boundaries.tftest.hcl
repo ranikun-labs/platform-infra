@@ -605,4 +605,46 @@ run "lambda_boundary_ceiling" {
     condition     = !anytrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:Scan" || a == "dynamodb:BatchGetItem" || a == "dynamodb:BatchWriteItem" || a == "dynamodb:TransactWriteItems" || a == "dynamodb:TransactGetItems" || a == "dynamodb:ExecuteStatement" || a == "logs:CreateLogGroup" || a == "logs:*" || a == "dynamodb:*"])])
     error_message = "Lambda boundary must not include Scan, batch, transaction, PartiQL, CreateLogGroup or wildcard actions."
   }
+
+  # Shared dev-platform-lambda boundary: statements are the origin/main pair only. Beta grants must not appear here.
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid]) == jsonencode(["LambdaDynamoDbItemCeiling", "LambdaOwnLogGroupsWrite"])
+    error_message = "Shared dev-platform-lambda boundary must keep exactly its origin/main statements. Beta grants belong in dev-platform-beta-lambda."
+  }
+
+  # Beta boundary (#73): separate policy for the four beta roles only.
+  assert {
+    condition     = aws_iam_policy.beta_lambda.name == "dev-platform-beta-lambda" && aws_iam_policy.beta_lambda.path == "/dev-boundary/"
+    error_message = "Beta boundary must be /dev-boundary/dev-platform-beta-lambda."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid]) == jsonencode(["BetaTableItemCeiling", "BetaSesSendFromNotifyOnly", "BetaOwnLogGroupsWrite"])
+    error_message = "Beta boundary must have exactly three statements: beta table, beta SES, beta own log groups."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "ses:SendEmail", "ses:SendRawEmail"]))
+    error_message = "Beta boundary actions must be exactly Get/Put/UpdateItem, CreateLogStream, PutLogEvents, SendEmail, SendRawEmail."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid != "BetaTableItemCeiling" || (sort(s.Action) == sort(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-devai-beta"])])
+    error_message = "Beta table ceiling must be exactly Get/Put/UpdateItem on dev-platform-devai-beta (no index)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid != "BetaSesSendFromNotifyOnly" || (try(sort(s.Action), []) == sort(["ses:SendEmail", "ses:SendRawEmail"]) && try(sort(s.Resource), []) == sort(["arn:aws:ses:ap-northeast-2:123456789012:identity/notify.ranikunlabs.com", "arn:aws:ses:ap-northeast-2:123456789012:configuration-set/dev-platform-beta-invite"]) && try(s.Condition.StringEquals["ses:FromAddress"], "") == "invite@notify.ranikunlabs.com")])
+    error_message = "Beta SES ceiling: SendEmail and SendRawEmail only, on the notify identity and dev-platform-beta-invite, with ses:FromAddress = invite@notify.ranikunlabs.com."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid != "BetaOwnLogGroupsWrite" || s.Resource == ["arn:aws:logs:ap-northeast-2:123456789012:log-group:/aws/lambda/dev-platform-devai-beta-*:*"]])
+    error_message = "Beta log writes must be limited to the beta functions' own log groups."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Effect == "Allow" && alltrue([for r in s.Resource : r != "*"]) && alltrue([for a in s.Action : a != "*" && !endswith(a, ":*")])])
+    error_message = "Beta boundary: Allow only, no * resource, no wildcard action (ses:*, dynamodb:*, logs:*)."
+  }
 }
