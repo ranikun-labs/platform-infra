@@ -11,6 +11,7 @@
 - `dev` → `main`은 Owner 승인 후 merge commit으로만 올린다.
 - AWS 반영(Apply)은 `main` push에서만 일어난다.
 - `dev` 병합은 AWS를 바꾸지 않는다.
+- `dev` → `main` 승인은 GitHub 설정이 아니라 운영 규칙(거버넌스)으로 강제된다. `protect-main`의 필수 승인 수는 0이고, 설정은 merge-only와 PR 요구뿐이다. GitHub가 Owner 승인 없는 병합을 막지 않는다.
 
 ## 배경
 
@@ -26,7 +27,7 @@
   - `dev-terraform-apply.yml`: apply
   - `dev-github-settings-plan.yml`: plan (`workflow_dispatch` + main만)
   - `dev-github-settings-apply.yml`: plan, apply
-- 예외 (정정): `dev-ecs-release.yml`의 `publish`, `deploy` job은 `id-token: write`가 있고 main 게이트가 없다. 이 저장소 안에 호출자가 없어 게이트를 확인할 수 없다. 호출자가 다른 저장소에 있는지는 확인하지 못했다. 가드 테스트의 예외 목록에 이유와 함께 올렸다.
+- 예외: `dev-ecs-release.yml`(workflow_call 전용)의 `publish`, `deploy` job은 main 게이트가 없다. 범위와 호출자는 아래 "dev-ecs-release.yml 예외 범위" 절에 나눠 적었다.
 - PR 경로에는 AWS가 없다 (ADR 0001). `terraform-validate.yml`은 `pull_request`와 `push`에서 돌지만 AWS를 호출하지 않는다.
 - `dev-platform-plan.yml`, `dev-shared-plan.yml`의 push 트리거는 `branches: [main]`이다. dev push에서 이 둘은 시작되지 않는다. 저장소에 `schedule:`도 없다.
 - OIDC 신뢰: `sub`는 environment에 묶여 있다 (`dev-plan`, `dev-infra-apply`, `dev-github-settings`, `repo:…:environment:dev-<workload>-<op>`). 브랜치 조건과 `job_workflow_ref` 조건은 없다.
@@ -51,7 +52,7 @@
   - 이미 발급된 admin 세션은 만료되지 않았다.
   - `check_g5_admin_trust.py`의 trust 검사는 `dev-plan`이 없어야 PASS다. 지금 상태에서는 FAIL이 예상된다. 이 PR에서는 AWS를 조회하지 않아 실행 결과는 없다 (NOT_RUN).
 - 이 경로의 위험
-  - `protect-main`의 필수 승인 수가 0이다. 쓰기 권한자는 workflow 변경을 승인 없이 `main`에 병합할 수 있다.
+  - `protect-main`의 필수 승인 수가 0이다. 그래서 Owner 승인은 GitHub 설정이 아니라 거버넌스로만 지켜진다. 쓰기 권한자는 workflow 변경을 승인 없이 `main`에 병합할 수 있다.
   - 병합된 workflow가 `dev-plan` job에서 admin role을 맡도록 바꾸면 승인 없이 실행된다. 현재 코드에는 그런 job이 없다. 위험은 병합된 workflow 변경이다.
   - `dev-plan`의 deployment branch 정책은 확인하지 못했다 (UNKNOWN, 단계 a).
   - 이 위험은 dev/main 전환이 새로 만든 것이 아니다. ADR 0001 #2에서 이미 있던 것이다. dev 병합은 AWS를 쓰지 않으므로 이 경로를 늘리지 않는다.
@@ -59,7 +60,7 @@
   - 조건: G5 닫힘 확인 전이고 admin role이 `dev-plan` 경로에서 여전히 맡아질 수 있을 때.
   - 제안: `dev-plan` environment에 required reviewer를 임시로 건다. Owner 1명이 main push의 plan 실행을 승인한다.
   - 목적: admin 접근이 열린 기간 동안 승인 없이 실행되는 경로를 막는다.
-  - 제거: G5 닫힘 확인 직후 required reviewer를 제거한다. 확인: `gh api repos/$REPO/environments/dev-plan --jq '.protection_rules'`에 `required_reviewers`가 없다.
+  - 제거: 아래 "G5 닫힘 조건과 임시 게이트 제거" 절의 조건을 모두 만족한 뒤에만 제거한다. 확인: `gh api repos/$REPO/environments/dev-plan --jq '.protection_rules'`에 `required_reviewers`가 없다.
   - 한계: 임시 게이트는 admin trust를 제거하지 않는다. job 시작만 막는다. G5를 대신하지 않는다.
   - 비용: G5 전까지 main push마다 승인 클릭 1회와 plan 대기 시간이 든다. 이 비용은 dev/main 전환이 아니라 현재 G5 상태에서 생긴다.
   - 목표 상태: `dev-plan`은 자동 실행하고, 실제 Apply(`dev-infra-apply`)는 Owner 승인을 유지한다.
@@ -67,17 +68,16 @@
   - G5 닫힘 조건을 모두 통과한 뒤에 Owner가 영구 `dev-plan` 승인 게이트가 필요한지 판단한다.
   - `protect-main` 승인 수 1 이상은 추천하지 않는다. 1인 운영에서는 Owner가 자기 PR을 병합할 수 없게 되므로 bypass 대상이 필요하고, 그러면 우회 경로가 생긴다.
 
-## G5 닫힘 조건 (admin role 차단)
+## G5 닫힘 조건과 임시 게이트 제거
 
-아래 다섯 가지가 모두 통과해야 G5가 닫힌다. 하나라도 NO_EVIDENCE(증거 없음)면 통과가 아니다.
-
-1. admin role 접근이 거부된다. 확인: 신뢰 정책 검사 PASS (`aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.AssumeRolePolicyDocument --output json | check_g5_admin_trust.py trust`, 계정 ID는 비공개 환경변수로만 넘긴다). CloudTrail에서 `dev-plan` sub의 `AssumeRoleWithWebIdentity` 시도가 `AccessDenied`로만 남는다 (`cloudtrail` 모드 PASS).
-2. 기존 세션이 만료됐다. 확인: 무효화 시각 이전에 발급된 admin 세션의 호출이 거부된다. 무효화 방법은 Owner가 고른다.
-3. plan role이 동작한다. 확인: main push의 `dev-plan` plan job이 `DEV_PLAN_ROLE_ARN`으로 성공하고 plan 결과가 나온다.
-4. state와 tfvars 접근이 의도대로다. 확인: plan role은 state와 `plans/` 경로만 쓴다. tfvars는 AWS가 아니라 `dev-plan` environment secret이며, plan job만 읽는지 workflow 코드로 확인한다.
-5. main 보호 경계가 유지된다. 확인: `gh api repos/$REPO/rules/branches/main --jq '[.[].type]'`에 `deletion`, `non_fast_forward`, `pull_request`가 있다 (단계 b 확인).
-
-G5가 닫힌 뒤: 임시 게이트를 제거한다. 영구 게이트는 Owner가 따로 판단한다.
+- G5 조건은 이 ADR에 복제하지 않는다. 정본은 `environments/dev/github-terraform-apply/README.md`의 "G5 exit gate" 절(96–114행)이다. 둘이 다르면 README가 우선한다.
+- 임시 `dev-plan` 승인 게이트는 아래를 모두 만족한 뒤에만 제거한다 (README 정본 조건의 요약이다. 세부 명령과 PASS 기준은 README를 따른다).
+  1. 정확한 DEV 계정 확인: `caller` 모드 PASS (계정 ID는 비공개 환경변수로만 넘긴다).
+  2. 실제 Apply 경로가 동작한다: 실제 변경이 있는 main push가 `dev-infra-apply`를 거쳐 admin role로 apply하고 identity 검사를 통과한다. apply가 건너뛰어졌다면 NOT_RUN이며 통과가 아니다.
+  3. 기존 세션 만료를 기다린다: admin role `MaxSessionDuration`이 3600초인지 확인하고, G5 적용 시각 이후 최소 1시간을 기다린다.
+  4. 그 뒤 admin role 접근 성공이 없다: G5 적용 이후 `dev-plan` sub에서 `ranikun-dev-terraform-ci`의 `AssumeRoleWithWebIdentity` 성공이 CloudTrail에 없다 (정확한 roleArn 일치, `cloudtrail` 모드 기준).
+- 미확인 (UNKNOWN): 기존 admin 세션이 지금 살아 있는지. 이 PR에서 AWS를 조회하지 않았다.
+- 영구 게이트: 위 조건을 모두 통과한 뒤에 Owner가 판단한다.
 
 ## 승인 병목 (dev/main 전환이 새로 추가하는 승인은 없다)
 
@@ -86,7 +86,28 @@ G5가 닫힌 뒤: 임시 게이트를 제거한다. 영구 게이트는 Owner가
 - Owner 접점은 두 곳뿐이다: (1) `dev` → `main` 병합 (Owner 승인, merge commit), (2) `dev-infra-apply`의 Apply 승인.
 - G5 전의 임시 게이트는 이 전환과 무관하다. 현재 G5 상태에서 생기는 비용이다.
 - environment의 deployment branch 정책은 확인하지 못했다 (UNKNOWN). 이 환경에서 API가 403을 반환했다. 단계 a에서 확인한다.
-- `dev-ecs-release.yml`의 호출자 (UNKNOWN, 다른 저장소일 수 있음). 호출자 저장소의 게이트는 이 PR에서 확인하지 못했다.
+- `dev-ecs-release.yml` 외부 호출자: 찾았다 (아래 표). 호출자 쪽 역할과 OIDC sub 매핑은 UNKNOWN이다.
+
+## dev-ecs-release.yml 예외 범위
+
+네 가지를 따로 본다.
+
+1. platform-infra Apply: main에서만 실행된다. Terraform apply(`dev-terraform-apply.yml`)는 main push에 게이트되어 있다. dev-ecs-release는 Terraform Apply가 아니다.
+2. platform-infra dev 병합: AWS를 바꾸지 않는다. `dev-ecs-release.yml`은 `workflow_call` 전용이라 platform-infra의 dev push로는 시작되지 않는다.
+3. 제품 DEV 배포: 기존 계약을 따른다. 호출자는 각 제품 저장소의 `dev` push다. 이 ADR의 dev/main 전환 대상이 아니다. 단, callee의 publish job에는 main 게이트가 없으므로 게이트는 호출자 쪽에 있다. 그 게이트는 각 호출자 저장소에서 확인해야 하며, 이 PR에서는 확인하지 않았다.
+4. 미검증: 역할과 OIDC sub 매핑은 UNKNOWN이다. callee는 `vars.DEV_PUBLISHER_ROLE_ARN`, `vars.DEV_DEPLOYER_ROLE_ARN`을 쓰고 environment는 `dev-<service>-publish`, `dev-<service>-deploy`다. 호출자 저장소의 변수 값은 읽지 않았다.
+
+호출자 (code search, read-only, 2026-12-14 확인):
+
+| 호출 저장소 | 파일 | 트리거 | 호출 ref | service | 상태 |
+|---|---|---|---|---|---|
+| ranikun-labs/platform-services | `.github/workflows/dev-ecs-release.yml` | push `dev`, workflow_dispatch | platform-infra `ee4c93c` (SHA 고정) | gateway, core | 호출 확인. 역할 값 UNKNOWN |
+| ranikun-labs/platform-services | `.github/workflows/dev-ecs-release-pr-ci.yml` | pull_request `dev` | 없음 (platform-infra workflow 미호출) | — | 호출 아님 |
+| ranikun-labs/finance-harness-be | `.github/workflows/dev-release.yml` | push `dev`, workflow_dispatch | platform-infra `ee4c93c` (SHA 고정) | finance | 호출 확인. 역할 값 UNKNOWN |
+| ranikun-labs/carelog-be | `.github/workflows/dev-release.yml` | push `dev`, workflow_dispatch | platform-infra `bc75d8e` (SHA 고정) | carelog | 호출 확인. 역할 값 UNKNOWN |
+
+- 호출자는 `main`이 아니라 고정된 SHA를 쓴다. platform-infra `main`을 바꿔도 호출자는 다시 고정하기 전까지 바뀌지 않는다.
+- 검색 누락 가능성은 UNKNOWN이다. code search 결과는 12건이었고, 그중 위 4건이 platform-infra 밖의 호출이다.
 
 ## Owner 단계 (순서대로, 각 단계마다 확인과 되돌리기)
 
@@ -166,9 +187,10 @@ G5가 닫힌 뒤: 임시 게이트를 제거한다. 영구 게이트는 Owner가
 ## 확인하지 않은 것 (NOT_RUN / UNKNOWN)
 
 - environment deployment branch 정책 (API 403). 단계 a에서 확인한다.
-- `dev-ecs-release.yml` 호출자 (다른 저장소 포함). 확인하지 않았다.
+- `dev-ecs-release.yml` 호출자: code search로 찾았다 (아래 표). 검색 누락 가능성과 역할·OIDC sub 매핑은 UNKNOWN이다.
 - CloudTrail에 `sub`가 그대로 남는지 (ADR 0001 미확인 항목과 같다).
 - G5 상태: admin role 신뢰, 기존 세션, CloudTrail 기록을 이 PR에서 AWS로 조회하지 않았다 (NOT_RUN). G5 닫힘 여부는 미확인이다.
+- 기존 admin 세션이 지금 살아 있는지: UNKNOWN.
 - `dev-plan`의 현재 required reviewer 설정: 확인하지 않았다 (UNKNOWN).
 - 이 PR에서는 어떤 GitHub 쓰기 API도 호출하지 않았다. 위 값은 읽기 결과와 코드 기준이다.
 
@@ -181,6 +203,6 @@ G5가 닫힌 뒤: 임시 게이트를 제거한다. 영구 게이트는 Owner가
 ## 재검토 조건
 
 - 쓰기 권한자가 Owner 외에 추가될 때 (승인 주체 구조 변경)
-- G5 닫힘 조건 5개 중 하나라도 실패하거나 NO_EVIDENCE일 때 (임시 게이트를 유지한다)
+- G5 조건 중 하나라도 실패하거나 NO_EVIDENCE·UNKNOWN일 때 (임시 게이트를 유지한다)
 - G5가 닫힌 뒤 영구 `dev-plan` 승인 게이트가 필요한지 Owner가 판단할 때
 - `dev-ecs-release.yml` 호출자가 확인되어 게이트를 검증해야 할 때

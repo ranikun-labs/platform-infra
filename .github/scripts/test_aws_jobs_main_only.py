@@ -46,6 +46,16 @@ EXEMPT_JOBS = {
     ),
 }
 
+# (workflow file, job id) -> reason. These jobs get an id-token in environment dev-plan but assume no AWS role.
+# A test pins that their text has no role-to-assume or configure-aws-credentials step.
+NO_AWS_ROLE_JOBS = {
+    ("dev-shared-plan.yml", "diagnostics"): (
+        "Prints filtered OIDC metadata only (oidc_claim_diagnostics.py). No role-to-assume. Its if: uses "
+        "`(event_name != workflow_dispatch || ref == main)`, which the strict gate rejects. Triggers are push on main "
+        "and workflow_dispatch limited to main by the same if:. A future AWS step here must fail the pinning test."
+    ),
+}
+
 
 # ---------- parsing ----------
 
@@ -56,7 +66,13 @@ def _yaml_load(text):
 _KEY = re.compile(r"^(?P<key>[A-Za-z0-9_][A-Za-z0-9_.\-]*|'[^']*'|\"[^\"]*\"):(?:\s+(?P<val>.*))?$")
 
 
+class ParseError(Exception):
+    """The fallback parser met a structure it does not model. It fails closed instead of guessing."""
+
+
 def _indent(line):
+    if "\t" in line[: len(line) - len(line.lstrip(" \t"))]:
+        raise ParseError(f"tab indentation: {line!r}")
     return len(line) - len(line.lstrip(" "))
 
 
@@ -80,20 +96,20 @@ def _block(lines, i, indent):
         cur = _indent(raw)
         if cur < indent:
             break
-        if cur > indent:  # stray deeper line, only reachable inside opaque blocks
-            i += 1
-            continue
+        if cur > indent:  # deeper line after a scalar or outside an opaque block: not modeled
+            raise ParseError(f"unexpected deeper line: {raw!r}")
         if s == "-" or s.startswith("- "):  # list: opaque, we do not need list contents
             i = _skip_deeper(lines, i + 1, cur)
             continue
         m = _KEY.match(s)
         if not m:
-            i += 1
-            continue
+            raise ParseError(f"unmodeled line: {raw!r}")
         key = m.group("key").strip("'\"")
         val = (m.group("val") or "").strip()
         if val.startswith("#"):
             val = ""
+        if val[:1] in ("{", "&", "*", "!") and val != "{}":
+            raise ParseError(f"unmodeled value for {key}: {val!r}")
         if val in ("|", ">", "|-", ">-", "|+", ">+"):
             out[key] = val
             i = _skip_deeper(lines, i + 1, cur)
@@ -145,8 +161,61 @@ def _has_aws_credentials(job, workflow_perms):
     return isinstance(perms, dict) and perms.get("id-token") == "write"
 
 
+GATE_ATOM = "github.ref == 'refs/heads/main'"
+_NEG_REF = re.compile(r"github\.ref\s*!=|!\s*\(?\s*github\.ref\b")
+
+
+def _split_top(expr, op):
+    """Split expr on op at paren depth 0 and outside single quotes. None if brackets or quotes are unbalanced."""
+    parts, buf, depth, quoted, i = [], [], 0, False, 0
+    while i < len(expr):
+        c = expr[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted:
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth < 0:
+                    return None
+            elif depth == 0 and expr.startswith(op, i):
+                parts.append("".join(buf).strip())
+                buf = []
+                i += len(op)
+                continue
+        buf.append(c)
+        i += 1
+    if depth != 0 or quoted:
+        return None
+    parts.append("".join(buf).strip())
+    return parts
+
+
 def _gated(job):
-    return GATE in str(job.get("if", ""))
+    """Strict gate: the whole if is ${{ ... }}, with no top-level ||, and GATE_ATOM is one of its && conjuncts.
+
+    Anything else fails closed: negation of github.ref, an OR at top level, a ref that appears only inside a
+    string literal, a bare expression without the ${{ }} wrapper, or a non-string if. The gate is then not
+    proven, so the job is a violation. Parentheses are allowed only inside other conjuncts (for example
+    always() && (needs.x.result == 'success' || ...) && ... && GATE_ATOM).
+    """
+    raw = job.get("if")
+    if not isinstance(raw, str):
+        return False
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", raw.strip(), re.S)
+    if not m:
+        return False
+    expr = m.group(1).strip()
+    if "${{" in expr or "}}" in expr:
+        return False
+    top_or = _split_top(expr, "||")
+    conj = _split_top(expr, "&&")
+    if top_or is None or conj is None or len(top_or) > 1:
+        return False
+    if any(_NEG_REF.search(c) for c in conj):
+        return False
+    return GATE_ATOM in [" ".join(c.split()) for c in conj]
 
 
 def _callers_of(name, docs):
@@ -165,6 +234,8 @@ def violations(name, doc, docs):
     workflow_perms = doc.get("permissions") if isinstance(doc, dict) else None
     for job_id, job in _jobs(doc).items():
         if not _has_aws_credentials(job, workflow_perms):
+            continue
+        if (name, job_id) in NO_AWS_ROLE_JOBS:
             continue
         if _gated(job):
             continue
@@ -244,6 +315,24 @@ class RepoWorkflowsTest(unittest.TestCase):
                     cond = str(job.get("if", ""))
                     self.assertIn("github.event_name == 'workflow_dispatch'", cond, f"{name}:{job_id}")
                     self.assertNotIn("pull_request", cond, f"{name}:{job_id}")
+
+    def test_no_aws_role_exemptions_really_assume_no_role(self):
+        # The exemption is only valid while the job has no AWS role step. Checked on the raw job text.
+        for (name, job_id), reason in NO_AWS_ROLE_JOBS.items():
+            with self.subTest(job=f"{name}:{job_id}"):
+                self.assertTrue(reason.strip())
+                text = (WORKFLOWS / name).read_text(encoding="utf-8")
+                start = text.index(f"\n  {job_id}:\n") + 1
+                nxt = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start + 1:])
+                body = text[start: start + 1 + nxt.start()] if nxt else text[start:]
+                self.assertNotIn("role-to-assume", body)
+                self.assertNotIn("configure-aws-credentials", body)
+
+    def test_fallback_parser_models_every_repo_workflow(self):
+        # The fallback must parse the real files without ParseError, so the fallback case never silently skips.
+        for path in WORKFLOWS.glob("*.yml"):
+            with self.subTest(file=path.name):
+                _mini_parse(path.read_text(encoding="utf-8"))
 
     def test_exemptions_point_to_real_reusable_jobs(self):
         for label, loader in LOADERS.items():
@@ -434,6 +523,185 @@ jobs:
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertNotIn("if", job)
         self.assertFalse(_has_aws_credentials(job, None))
+
+
+class GateExpressionTest(unittest.TestCase):
+    """Unit cases for the strict gate. Accepted forms are the ones the repo uses; everything else must fail."""
+
+    ACCEPT = [
+        "${{ github.ref == 'refs/heads/main' }}",
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+        "${{ github.event_name == 'push' && github.repository == 'o/r' && github.ref == 'refs/heads/main' && needs.plan.outputs.has_changes == 'true' }}",
+        "${{ always() && (needs.d.result == 'success' || needs.d.result == 'skipped') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+    ]
+    REJECT = [
+        "${{ github.ref != 'refs/heads/main' }}",                       # negation
+        "${{ !(github.ref == 'refs/heads/main') }}",                    # negation of group
+        "${{ !github.ref == 'refs/heads/main' }}",                      # negation, odd spacing
+        "${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}",  # top-level OR
+        "${{ github.event_name == 'push' || github.ref == 'refs/heads/main' }}",  # OR, ref on the right
+        "${{ (github.ref == 'refs/heads/main' || true) }}",             # OR hidden in a group, still the only conjunct
+        "${{ github.event_name == 'refs/heads/main' }}",                # ref only inside a string
+        "${{ github.event_name == 'push' && 'refs/heads/main' == 'refs/heads/main' }}",  # string, not github.ref
+        "github.ref == 'refs/heads/main'",                              # no ${{ }} wrapper
+        "${{ github.ref == 'refs/heads/main' && github.ref != 'refs/heads/dev' }}",  # extra negated ref term
+        "${{ github.ref == 'refs/heads/mainx' }}",                      # near-miss value
+        "${{ github.ref == 'refs/heads/main' ",                         # unbalanced wrapper
+        "${{ (github.ref == 'refs/heads/main' }}",                      # unbalanced parenthesis
+        True,                                                           # non-string if
+        None,                                                           # missing if
+    ]
+
+    def test_accepted_forms(self):
+        for expr in self.ACCEPT:
+            with self.subTest(expr=expr):
+                self.assertTrue(_gated({"if": expr}))
+
+    def test_rejected_forms(self):
+        for expr in self.REJECT:
+            with self.subTest(expr=expr):
+                self.assertFalse(_gated({"if": expr}))
+
+
+class GateCounterexampleTest(unittest.TestCase):
+    """Synthetic workflows that must be flagged. Each runs on every available parser."""
+
+    def _violations(self, text, name="wf.yml", extra=None):
+        out = {}
+        for label, loader in LOADERS.items():
+            docs = {name: loader(text)}
+            for k, v in (extra or {}).items():
+                docs[k] = loader(v)
+            out[label] = violations(name, docs[name], docs)
+        return out
+
+    def _flagged(self, text, needle, **kw):
+        for label, v in self._violations(text, **kw).items():
+            with self.subTest(parser=label):
+                self.assertTrue(any(needle in x for x in v), f"expected '{needle}' in {v}")
+
+    def test_negated_ref_gate_fails(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  plan:
+    if: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        self._flagged(text, "wf.yml:plan")
+
+    def test_or_gate_fails(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  plan:
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        self._flagged(text, "wf.yml:plan")
+
+    def test_bare_string_gate_fails(self):
+        text = """
+name: x
+on:
+  push:
+jobs:
+  plan:
+    if: ${{ github.event_name == 'refs/heads/main' }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        self._flagged(text, "wf.yml:plan")
+
+    def test_workflow_level_inheritance_with_negated_gate_fails(self):
+        text = """
+name: x
+on:
+  push:
+permissions:
+  id-token: write
+jobs:
+  deploy:
+    if: ${{ github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+"""
+        self._flagged(text, "wf.yml:deploy")
+
+    def test_reusable_with_ungated_caller_fails(self):
+        callee = """
+name: callee
+on:
+  workflow_call:
+jobs:
+  apply:
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        caller = """
+name: caller
+on:
+  push:
+jobs:
+  go:
+    uses: ./.github/workflows/callee.yml
+"""
+        self._flagged(callee, "ungated in-repo caller", name="callee.yml", extra={"caller.yml": caller})
+
+    def test_reusable_with_negated_caller_gate_fails(self):
+        callee = """
+name: callee
+on:
+  workflow_call:
+jobs:
+  apply:
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+"""
+        caller = """
+name: caller
+on:
+  push:
+jobs:
+  go:
+    if: ${{ github.ref != 'refs/heads/main' }}
+    uses: ./.github/workflows/callee.yml
+"""
+        self._flagged(callee, "ungated in-repo caller", name="callee.yml", extra={"caller.yml": caller})
+
+
+class FailClosedParserTest(unittest.TestCase):
+    """The fallback parser must raise on structure it does not model, so the scan fails instead of passing."""
+
+    CASES = {
+        "tab indentation": "name: x\njobs:\n\tplan:\n\t\truns-on: x\n",
+        "flow permissions": "name: x\njobs:\n  plan:\n    permissions: {id-token: write}\n    runs-on: x\n",
+        "anchor value": "name: x\njobs:\n  plan:\n    runs-on: &r x\n",
+        "stray deeper line": "name: x\njobs:\n  plan:\n    runs-on: x\n      extra: y\n",
+        "line without key": "name: x\njobs:\n  plan:\n    just words\n",
+    }
+
+    def test_unmodeled_structures_raise(self):
+        for label, text in self.CASES.items():
+            with self.subTest(case=label):
+                with self.assertRaises(ParseError):
+                    _mini_parse(text)
+
+    def test_scan_of_unparseable_workflow_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "bad.yml").write_text(self.CASES["flow permissions"], encoding="utf-8")
+            with self.assertRaises(ParseError):
+                scan_dir(tmp, _mini_parse)
 
 
 class CounterexampleCopyTest(unittest.TestCase):
