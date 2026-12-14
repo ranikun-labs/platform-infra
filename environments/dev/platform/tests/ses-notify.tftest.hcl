@@ -69,7 +69,7 @@ run "ses_disabled_creates_no_ses_resources" {
     error_message = "With notify_ses_enabled=false the root must create 0 SES resources."
   }
   assert {
-    condition = output.notify_ses_dns_records == null && output.notify_ses_from_address == null && output.notify_ses_configuration_set_name == null && output.notify_ses_configuration_set_arn == null
+    condition     = output.notify_ses_dns_records == null && output.notify_ses_from_address == null && output.notify_ses_configuration_set_name == null && output.notify_ses_configuration_set_arn == null
     error_message = "With notify_ses_enabled=false the SES outputs must be null."
   }
 }
