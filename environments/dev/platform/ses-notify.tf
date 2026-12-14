@@ -9,23 +9,27 @@
 # Reply-To); the address comes from the tfvars secret via beta_reply_to_address and is never an output.
 
 locals {
-  ses_notify_enabled         = var.notify_ses_enabled
-  ses_notify_domain          = "notify.ranikunlabs.com"
-  ses_mail_from_domain       = "mail.notify.ranikunlabs.com"
-  ses_invite_from_address    = "invite@notify.ranikunlabs.com"
-  ses_configuration_set_name = "${var.name_prefix}-beta-invite"
+  ses_notify_enabled      = var.notify_ses_enabled
+  ses_notify_domain       = "notify.ranikunlabs.com"
+  ses_mail_from_domain    = "mail.notify.ranikunlabs.com"
+  ses_invite_from_address = "invite@notify.ranikunlabs.com"
+  # Fixed name (not name_prefix): the boundary in release-boundaries hard-codes this ARN for the beta SES scope.
+  ses_configuration_set_name = "${local.platform_table_env}-platform-beta-invite"
   ses_event_types            = ["SEND", "DELIVERY", "BOUNCE", "COMPLAINT", "REJECT"]
 
-  # try(): when the gate is off the identity has no instances, so the lookup yields [] instead of failing.
-  ses_dkim_tokens = try(aws_sesv2_email_identity.notify[0].dkim_signing_attributes[0].tokens, [])
+  # one() yields null while the gate is off. No try(): a missing token must fail, not publish a blank DNS name.
+  ses_dkim_tokens = one(aws_sesv2_email_identity.notify[*].dkim_signing_attributes[0].tokens)
 
-  # Easy DKIM RSA_2048_BIT always issues 3 tokens. range(3) keeps the list length known at plan time.
+  # Easy DKIM RSA_2048_BIT issues exactly 3 tokens. 0 while disabled, so nothing is indexed then.
+  # A token list that is not exactly 3 is caught by the precondition on notify_ses_dns_records.
+  ses_dkim_count = local.ses_notify_enabled ? 3 : 0
+
   ses_dns_records = concat(
-    [for i in range(3) : {
+    [for i in range(local.ses_dkim_count) : {
       purpose = "DKIM"
       type    = "CNAME"
-      name    = "${try(local.ses_dkim_tokens[i], "")}._domainkey.${local.ses_notify_domain}"
-      value   = "${try(local.ses_dkim_tokens[i], "")}.dkim.amazonses.com"
+      name    = "${local.ses_dkim_tokens[i]}._domainkey.${local.ses_notify_domain}"
+      value   = "${local.ses_dkim_tokens[i]}.dkim.amazonses.com"
     }],
     [
       {
@@ -121,7 +125,17 @@ output "notify_ses_configuration_set_name" {
   value       = one(aws_sesv2_configuration_set.notify[*].configuration_set_name)
 }
 
+output "notify_ses_configuration_set_arn" {
+  description = "ARN of the notify configuration set (feeds #73 beta_ses_configuration_set_arn). null while notify_ses_enabled is false."
+  value       = one(aws_sesv2_configuration_set.notify[*].arn)
+}
+
 output "notify_ses_dns_records" {
-  description = "DNS records the Owner enters manually (6 total): 3 DKIM CNAMEs, MAIL FROM MX and SPF TXT, DMARC TXT. Empty while notify_ses_enabled is false. Not sensitive."
-  value       = local.ses_notify_enabled ? local.ses_dns_records : []
+  description = "DNS records the Owner enters manually (6 total): 3 DKIM CNAMEs, MAIL FROM MX and SPF TXT, DMARC TXT. null while notify_ses_enabled is false. Not sensitive."
+  value       = local.ses_notify_enabled ? local.ses_dns_records : null
+
+  precondition {
+    condition     = !local.ses_notify_enabled || length(coalesce(local.ses_dkim_tokens, [])) == 3
+    error_message = "Easy DKIM must return exactly 3 tokens. Refusing to publish a partial DNS record set."
+  }
 }

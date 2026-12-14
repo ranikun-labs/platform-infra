@@ -572,8 +572,8 @@ run "lambda_boundary_ceiling" {
   }
 
   assert {
-    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents"]))
-    error_message = "Lambda boundary actions must be exactly the 6 DynamoDB item actions and CreateLogStream, PutLogEvents."
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "ses:SendEmail", "ses:SendRawEmail"]))
+    error_message = "Lambda boundary actions must be the 6 DynamoDB item actions, CreateLogStream, PutLogEvents, and the two SES send actions."
   }
 
   assert {
@@ -582,8 +582,8 @@ run "lambda_boundary_ceiling" {
   }
 
   assert {
-    condition     = length(jsondecode(aws_iam_policy.lambda.policy).Statement) == 2
-    error_message = "Lambda boundary must have exactly two statements (DynamoDB ceiling, own log groups)."
+    condition     = length(jsondecode(aws_iam_policy.lambda.policy).Statement) == 4
+    error_message = "Lambda boundary must have exactly four statements (platform DynamoDB ceiling, beta table, beta SES, own log groups)."
   }
 
   assert {
@@ -604,5 +604,23 @@ run "lambda_boundary_ceiling" {
   assert {
     condition     = !anytrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:Scan" || a == "dynamodb:BatchGetItem" || a == "dynamodb:BatchWriteItem" || a == "dynamodb:TransactWriteItems" || a == "dynamodb:TransactGetItems" || a == "dynamodb:ExecuteStatement" || a == "logs:CreateLogGroup" || a == "logs:*" || a == "dynamodb:*"])])
     error_message = "Lambda boundary must not include Scan, batch, transaction, PartiQL, CreateLogGroup or wildcard actions."
+  }
+
+  # RPL-426 / #73 beta scope: the beta table gets only the three item actions it uses, on the table ARN (no index).
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s if s.Sid == "LambdaBetaTableItemCeiling"]) == 1 && alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid != "LambdaBetaTableItemCeiling" || (sort(s.Action) == sort(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-devai-beta"])])
+    error_message = "Beta table ceiling must be exactly GetItem, PutItem, UpdateItem on dev-platform-devai-beta (no index, no other actions)."
+  }
+
+  # SES send is limited to the notify identity and its configuration set, with the FROM address pinned.
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s if s.Sid == "LambdaBetaSesSendFromNotifyOnly"]) == 1 && alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid != "LambdaBetaSesSendFromNotifyOnly" || (try(sort(s.Action), []) == sort(["ses:SendEmail", "ses:SendRawEmail"]) && try(sort(s.Resource), []) == sort(["arn:aws:ses:ap-northeast-2:123456789012:identity/notify.ranikunlabs.com", "arn:aws:ses:ap-northeast-2:123456789012:configuration-set/dev-platform-beta-invite"]) && try(s.Condition.StringEquals["ses:FromAddress"], "") == "invite@notify.ranikunlabs.com")])
+    error_message = "Beta SES ceiling must be SendEmail and SendRawEmail only, on the notify identity and dev-platform-beta-invite, with ses:FromAddress = invite@notify.ranikunlabs.com."
+  }
+
+  # No wildcard resource or action anywhere in the Lambda boundary.
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : alltrue([for r in s.Resource : r != "*"]) && alltrue([for a in s.Action : a != "*" && !endswith(a, ":*")])])
+    error_message = "Lambda boundary must have no wildcard resource and no wildcard action (ses:*, dynamodb:*, logs:*)."
   }
 }

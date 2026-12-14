@@ -25,6 +25,16 @@ variable "beta_ses_identity_arn" {
   }
 }
 
+variable "beta_ses_configuration_set_arn" {
+  description = "ARN of the SES configuration set the beta operator role may send through. Required with beta_ses_identity_arn (the notify configuration set from ses-notify.tf). Empty omits the SES statement."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.beta_ses_configuration_set_arn == "" || can(regex("^arn:aws:ses:[a-z0-9-]+:[0-9]{12}:configuration-set/[^*/ ]+$", var.beta_ses_configuration_set_arn))
+    error_message = "beta_ses_configuration_set_arn must be empty or one SES configuration-set ARN, without wildcards."
+  }
+}
+
 variable "beta_ses_from_address" {
   description = "Value of the ses:FromAddress condition on the beta operator SES statement. Required when beta_ses_identity_arn is set (checked on the policy resource)."
   type        = string

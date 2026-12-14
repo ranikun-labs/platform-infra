@@ -85,13 +85,14 @@ locals {
     },
   ]
 
-  # SES: only when an identity is set. One identity ARN, and the FROM address pinned by condition.
+  # SES: only when an identity is set. Scope is the identity ARN and its configuration set ARN, nothing else. The FROM
+  # address is pinned by condition. Effective rights are this AND the platform Lambda boundary (release-boundaries).
   beta_ses_statements = local.beta_ses_enabled ? [
     {
       Sid       = "SesSendFromOneIdentity"
       Effect    = "Allow"
       Action    = ["ses:SendEmail", "ses:SendRawEmail"]
-      Resource  = [var.beta_ses_identity_arn]
+      Resource  = [var.beta_ses_identity_arn, var.beta_ses_configuration_set_arn]
       Condition = { StringEquals = { "ses:FromAddress" = var.beta_ses_from_address } }
     },
   ] : []
@@ -142,6 +143,10 @@ resource "aws_iam_role_policy" "beta_devai" {
     precondition {
       condition     = !local.beta_ses_enabled || var.beta_ses_from_address != ""
       error_message = "beta_ses_from_address is required when beta_ses_identity_arn is set."
+    }
+    precondition {
+      condition     = !local.beta_ses_enabled || var.beta_ses_configuration_set_arn != ""
+      error_message = "beta_ses_configuration_set_arn is required when beta_ses_identity_arn is set."
     }
   }
 }

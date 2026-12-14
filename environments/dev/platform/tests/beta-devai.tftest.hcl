@@ -259,6 +259,7 @@ run "beta_ses_scoped_to_one_identity_and_from_address" {
     beta_infra_enabled              = true
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
     beta_ses_identity_arn           = "arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"
+    beta_ses_configuration_set_arn  = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/dev-platform-beta-invite"
     beta_ses_from_address           = "beta-noreply@example.com"
   }
 
@@ -268,8 +269,18 @@ run "beta_ses_scoped_to_one_identity_and_from_address" {
   }
 
   assert {
-    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Resource == ["arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"] && s.Condition.StringEquals["ses:FromAddress"] == "beta-noreply@example.com" && s.Action == ["ses:SendEmail", "ses:SendRawEmail"] if startswith(try(s.Action[0], ""), "ses:")])
-    error_message = "SES statement: SendEmail and SendRawEmail only, on the one identity ARN, with ses:FromAddress pinned."
+    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Resource == ["arn:aws:ses:ap-northeast-2:111122223333:identity/example.com", "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/dev-platform-beta-invite"] && s.Condition.StringEquals["ses:FromAddress"] == "beta-noreply@example.com" && s.Action == ["ses:SendEmail", "ses:SendRawEmail"] if startswith(try(s.Action[0], ""), "ses:")])
+    error_message = "SES statement: SendEmail and SendRawEmail only, on the identity ARN and its configuration set ARN, with ses:FromAddress pinned."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : alltrue([for r in s.Resource : r != "*" && !strcontains(r, "*")]) && alltrue([for a in s.Action : a != "*" && !endswith(a, ":*")]) if startswith(try(s.Action[0], ""), "ses:")])
+    error_message = "SES statement must have no wildcard resource and no wildcard action (no ses:* and no Resource *)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : !contains(s.Resource, "*") if startswith(try(s.Action[0], ""), "ses:")]) && alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : !contains(try(s.Action, []), "ses:*") if startswith(try(s.Action[0], ""), "ses:")])
+    error_message = "Operator SES statement must not use ses:* or a * resource."
   }
 
   assert {
@@ -289,6 +300,30 @@ run "beta_ses_identity_requires_from_address" {
   }
 
   expect_failures = [aws_iam_role_policy.beta_devai]
+}
+
+run "beta_ses_identity_requires_configuration_set" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    beta_ses_identity_arn           = "arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"
+    beta_ses_from_address           = "beta-noreply@example.com"
+    beta_ses_configuration_set_arn  = ""
+  }
+
+  expect_failures = [aws_iam_role_policy.beta_devai]
+}
+
+run "beta_ses_configuration_set_rejects_wildcard" {
+  command = plan
+
+  variables {
+    beta_ses_configuration_set_arn = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/*"
+  }
+
+  expect_failures = [var.beta_ses_configuration_set_arn]
 }
 
 run "beta_ses_identity_rejects_wildcard" {

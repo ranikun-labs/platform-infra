@@ -69,8 +69,8 @@ run "ses_disabled_creates_no_ses_resources" {
     error_message = "With notify_ses_enabled=false the root must create 0 SES resources."
   }
   assert {
-    condition     = length(output.notify_ses_dns_records) == 0 && output.notify_ses_from_address == null && output.notify_ses_configuration_set_name == null
-    error_message = "With notify_ses_enabled=false the SES outputs must be empty or null."
+    condition = output.notify_ses_dns_records == null && output.notify_ses_from_address == null && output.notify_ses_configuration_set_name == null && output.notify_ses_configuration_set_arn == null
+    error_message = "With notify_ses_enabled=false the SES outputs must be null."
   }
 }
 
@@ -81,6 +81,10 @@ run "ses_enabled_creates_identity_mail_from_and_config_set" {
     notify_ses_enabled = true
   }
 
+  assert {
+    condition     = aws_sesv2_configuration_set.notify[0].configuration_set_name == "dev-platform-beta-invite"
+    error_message = "The configuration set name must be dev-platform-beta-invite (the boundary hard-codes this ARN)."
+  }
   assert {
     condition     = aws_sesv2_email_identity.notify[0].email_identity == "notify.ranikunlabs.com"
     error_message = "The SES identity must be notify.ranikunlabs.com."
