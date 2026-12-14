@@ -167,6 +167,8 @@ variable "repositories" {
     #   main = 안정 릴리스 브랜치, dev -> main PR은 merge commit만(protect-main). master = 레거시, 보호 유지(protect-master-ref).
     # 위험: 기본 브랜치를 dev로 바꾸면 28459557(~DEFAULT_BRANCH)이 dev로 재지정된다.
     #   그 전에 protect-master-ref(refs/heads/master)가 enabled 상태로 apply돼 있어야 master 보호가 남는다(순서: runbook 16-3).
+    #   막힌 속성: 28459557의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 표현하지 못한다.
+    #   protect-master-ref도 표현하지 못하므로, 전환 전에 Owner가 결정한다(runbook 16-3 "보호 속성 보존 점검"). 이 값은 측정값이 아니라 기대값이다.
     # protect-master-ref·protect-dev·protect-main의 enabled 값은 이 커밋에서 바꾸지 않는다(켜는 변경은 Owner Apply 게이트).
     "oh-my-ai" = {
       default_branch         = "master"

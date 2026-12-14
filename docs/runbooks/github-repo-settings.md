@@ -275,23 +275,79 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 ### 16-3. 3단계: 기본 브랜치 전환 (dev로, 나중, Owner Apply 게이트)
 
 브랜치 계약(Owner 확정, RPL-499):
-- `dev`: 기본 브랜치 목표이자 AI 통합 브랜치. `dev`로 들어가는 PR은 Rebase merge만 쓴다(`protect-dev` = `rebase`).
+- `dev`: 기본 브랜치 목표이자 AI 통합 브랜치. `dev`로 들어가는 PR은 Rebase merge만 쓴다(`protect-dev` = `rebase`, 승인 0).
 - `main`: 안정 릴리스 브랜치. `dev` -> `main` PR은 Merge commit만 쓴다(`protect-main` = `merge`).
+  - 알려둘 점: `protect-main`의 필수 승인은 0명이다. dev -> main 승인은 ruleset이 아니라 거버넌스(Owner 승인)로 강제한다.
 - `master`: 레거시. 보호가 빠지면 안 된다(`protect-master-ref`가 `refs/heads/master`를 막는다).
 
 사전 조건 순서(앞 단계가 끝나기 전에는 다음 단계를 하지 않는다):
 1. 명시 ruleset `protect-master-ref`(`refs/heads/master`), `protect-dev`(`refs/heads/dev`), `protect-main`(`refs/heads/main`)을 `enabled = true`로 바꿔 plan·apply하고 적용을 확인한다.
-2. 필수 CI 확인: `dev` 대상 PR에서 `All scripts/test-* on Node 22`, `validate-source` 체크가 실제로 보고되는지 확인한다.
-3. 1·2가 끝난 뒤에만 `default_branch`를 `dev`로 바꾸고 plan·apply한다.
+2. 보호 속성 보존 점검(아래)을 통과하거나, 막힌 속성에 대해 Owner가 결정을 내린다.
+3. 필수 CI 확인: `dev` 대상 PR에서 `All scripts/test-* on Node 22`, `validate-source` 체크가 실제로 보고되는지 확인한다.
+4. 1~3이 끝난 뒤에만 `default_branch`를 `dev`로 바꾸고 plan·apply한다.
 
 순서를 지키는 이유(순서가 틀리면 master 보호가 빈다):
 - `28459557`(`~DEFAULT_BRANCH`)은 기본 브랜치를 따라간다. 기본 브랜치가 `dev`로 바뀌면 이 ruleset은 `dev`를 대상으로 옮겨 간다.
 - 그 전에 `protect-master-ref`가 켜져 있지 않으면 `master`는 어떤 ruleset도 막지 않는다.
-- 되돌리기는 기본 브랜치를 `master`로 되돌리는 것이고, 이 경우에도 `protect-master-ref`는 남는다.
+- 되돌리기는 기본 브랜치를 `master`로 되돌리는 것이다. 이때도 `protect-master-ref`는 남는다.
 
-검증 한계(반드시 읽는다):
-- plan이 0 변경이어도 provider가 표현하지 못하는 보호 속성이 보존됐다는 증명은 아니다. 예: `require_extra_approval_for_unattributed_changes`(16-1 참고).
-- Owner가 apply 뒤 API로 직접 확인한다: `gh api repos/ranikun-labs/oh-my-ai/rulesets/<ID>` 응답에서 대상 ruleset(28459557 포함)의 값을 GitHub 화면과 대조한다.
+#### 보호 속성 보존 점검 (전환 전 필수)
+
+기준값: `gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557`를 2026-12-14에 읽은 값(read-only). 이 점검은 Owner 또는 Owner가 허가한 세션이 전환 직전에 다시 실행한다.
+
+| 속성 | 28459557 live 값 | protect-master-ref (모듈이 표현하는 값) | 판정 |
+| --- | --- | --- | --- |
+| enforcement | active | enabled = true 후 active | 기대 일치 |
+| include | `~DEFAULT_BRANCH` | `refs/heads/master` | 의도된 차이(목적) |
+| exclude | 없음 | `[]` | 일치 |
+| deletion | 있음 | `deletion = true` | 일치 |
+| non_fast_forward | 있음 | `non_fast_forward = true` | 일치 |
+| update 규칙 | 없음 | `update = false` | 일치 |
+| required_approving_review_count | 0 | 0 | 일치 |
+| allowed_merge_methods | `rebase` | `rebase` | 일치 |
+| **require_extra_approval_for_unattributed_changes** | **`true`** | **표현 불가(provider 6.13.0)** | **보존 불가 (막힘)** |
+| dismiss_stale_reviews_on_push, require_code_owner_review, require_last_push_approval, required_review_thread_resolution, dismissal_restriction, required_reviewers | 기본값(false/없음/[]) | 모듈이 설정하지 않음(기본값) | 기본값 일치(기대값) |
+| required_status_checks | 2개 context, strict false | 같은 2개, strict 기본 false | 기대 일치 |
+| bypass_actors | `[]` | 모듈이 설정하지 않음(기대값 `[]`) | 기대 일치 |
+
+- 결론: `require_extra_approval_for_unattributed_changes`는 Terraform으로 보존할 수 없다. 전환은 막힌다. 이 항목은 Owner 결정이 필요하다.
+- 상태 구분: 위 표의 "기대 일치"는 점검 결과가 아니라 기대값이다. 실제 측정은 apply 뒤 API 검증(아래)으로만 한다. Settings Plan은 #74에서 아직 실행하지 않았다. 따라서 "plan 0 변경"은 측정 PASS가 아니라 기대값이다.
+
+#### Owner 결정: 막힌 속성 처리
+
+- (a) 추천: `protect-master-ref`를 `enabled = true`로 apply한 뒤 Owner가 GitHub 화면에서 해당 flag를 켜고, API로 다시 확인한 뒤 전환한다.
+  - 이유: 비용은 apply마다 하는 수동 단계 한 번이다. 버리는 것은 수동 단계가 빠질 때 생기는 master 보호 공백 위험이다(수용하지 않는다).
+  - 숨은 비용: 이후 Terraform이 `protect-master-ref`를 다시 쓰면 flag가 빠질 수 있다. 그 apply마다 검증을 반복해야 한다.
+- (b) 수용: flag 없이 전환한다. master에서 "미승인 변경 추가 승인" 요구가 꺼진다. 이 결정은 Owner가 서면으로 남긴다(PR 또는 Jira).
+- 불일치 또는 결정 없음: 전환하지 않는다. 16-4 이후 단계도 멈춘다.
+
+#### 전환 후 검증 (Owner, API)
+
+1. `gh api repos/ranikun-labs/oh-my-ai/rulesets/<protect-master-ref ID>`: include `refs/heads/master`, enforcement active, `allowed_merge_methods` `rebase`, bypass 0, flag 값(a 선택 시 `true`)을 확인한다. ID는 apply 뒤 목록에서 확인하며 추정하지 않는다.
+2. `gh api repos/ranikun-labs/oh-my-ai/rulesets/28459557`: 위 표의 값과 같은지 확인한다.
+3. 불일치가 하나라도 있으면: 이후 단계를 모두 멈춘다(`default_branch` 변경, 다른 Terraform apply 포함). 아래 복구 절차를 따른다.
+
+#### 불일치 복구 (별도 Owner 승인 절차)
+
+1. 중단(Owner): 추가 apply와 `default_branch` 변경을 하지 않는다. 검증 결과 JSON은 저장하되 비밀값은 기록하지 않는다.
+2. 상태 확인(Owner): 기본 브랜치가 이미 `dev`인지 `GET repos/ranikun-labs/oh-my-ai`로 확인한다.
+3. flag 설정(Owner, GitHub 화면): `ranikun-labs/oh-my-ai` → Settings → Rules → Rulesets → `protect-master-ref` → 미승인 변경 추가 승인 요구 항목(화면 라벨은 확인 필요, UNKNOWN) 켜기 → Save.
+4. 재검증(Owner): 전환 후 검증 1·2를 다시 실행한다. 모두 맞으면 재개한다.
+5. 기본 브랜치가 `dev`로 이미 바뀌었는데 `master` 보호가 맞지 않으면: Owner가 `default_branch`를 `master`로 되돌릴지 별도 승인으로 결정한다. 되돌리기 전까지 `protect-master-ref`를 임시로 끄지 않는다.
+6. 화면에서 flag를 켤 수 없으면: 결정 (b)를 Owner가 서면으로 남기고 재개한다.
+
+#### 충돌 평가: 전환 뒤 28459557의 flag가 dev에 적용되면
+
+- flag의 정확한 동작: UNKNOWN. 이름으로 보면 "승인된 리뷰 뒤에 추가로 붙는 변경(작성자와 연결되지 않은 변경)에 추가 승인을 요구한다"는 뜻으로 읽힌다. GitHub 공식 문서를 이번 작업에서 확인하지 않았다.
+- 계약과의 충돌 가능성: UNKNOWN. dev는 승인 0, rebase, AI 병합이다. AI 병합 경로가 "연결되지 않은 변경"으로 분류되면 dev 병합이 막힐 수 있다. 실제 동작은 Owner가 테스트 브랜치로 확인해야 한다.
+- 추천: 전환 전에 `28459557`의 include를 `refs/heads/master`로 바꾼다(master 보호 대상을 유지하고 dev에는 flag가 붙지 않는다). 이 변경은 Terraform 밖의 live 변경이므로 plan 차이가 생긴다. 그 차이는 Terraform의 include를 맞추는 3단계 PR에서 없앤다. 숨은 비용: 두 ruleset이 같은 대상을 보는 짧은 구간이 생기므로 한 번에 처리한다.
+- 대안: Owner가 flag를 dev에도 적용하는 것을 받아들이고 AI 병합 시험을 통과시킨다. 이 경우 Owner 결정으로 기록한다.
+
+#### 기록 사항(알려진 한계)
+
+- Settings Plan: #74에서 아직 실행하지 않았다. 모든 "0 변경"은 기대값이며 측정값이 아니다.
+- 테스트 CI: `test_oh_my_ai_branch_contract.py`와 `test_github_settings_repo_list.py`는 아직 CI에 없다(MINOR-74-01). `unittest discover` CI 단계를 추가하는 다른 PR이 병합되면 닫힌다.
+- `main`의 승인 0: 위 계약 항목 참고. 승인 강제는 거버넌스다.
 
 `main` 브랜치 생성은 Terraform이 하지 않는다. App의 Contents 권한은 read이고, 생성은 Owner가 16-4 번들에서 한다. 생성 SHA는 계약에 맞는지(안정 릴리스 기준) 먼저 확인한다.
 
