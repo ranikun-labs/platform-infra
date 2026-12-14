@@ -62,3 +62,21 @@ Operational notes for idle scale-to-zero:
 ### Known limitations
 
 - PITR 복원 시 소비된 초대 토큰이 부활할 위험이 있다. Owner가 이 위험을 수용했다(2026-12-14).
+
+## Beta invite SES sending domain (`ses-notify.tf`, RPL-426)
+
+- Location: this root, not `shared`. The only consumer is the beta Lambda role (`beta-devai-iam.tf`, #73). `shared` is reserved for network and physical DB in the ownership doc.
+- Gate: `notify_ses_enabled` (default `false`). Off creates no SES resources, so merging this change alone changes nothing in DEV.
+- Creates, when enabled: identity `notify.ranikunlabs.com` (Easy DKIM, RSA_2048_BIT), custom MAIL FROM `mail.notify.ranikunlabs.com` (`USE_DEFAULT_VALUE` on MX failure), configuration set (reputation metrics on, suppression for BOUNCE and COMPLAINT, sending on) with a CloudWatch event destination (SEND, DELIVERY, BOUNCE, COMPLAINT, REJECT). The identity uses the configuration set as its default.
+- Not created: DNS records (Cloudflare, entered by the Owner), SNS (M-20), receiving rules, any mail server.
+- From address: `invite@notify.ranikunlabs.com` (output `notify_ses_from_address`).
+- Reply-To: `beta_reply_to_address` (sensitive, default empty, PII). SES has no identity-level Reply-To, so the app sets Reply-To on each send. #73 passes this value to the Lambda env. It is never an output and must not appear in the repo.
+- Outputs: `notify_ses_identity_arn` (for #73 `beta_ses_identity_arn`), `notify_ses_dns_records` (6 records, non-sensitive), `notify_ses_configuration_set_name`.
+- PITR: unchanged. This change does not touch the beta DynamoDB table.
+- Not managed here: SES sending limits or production access. Those are account-level and must be checked in the console before real invites go out.
+
+Owner steps:
+
+1. Add to `DEV_PLATFORM_TFVARS_JSON`: `notify_ses_enabled` (true) and `beta_reply_to_address` (the admin email). Configuration values only.
+2. Review the plan (no secret values are printed), then approve the apply.
+3. Enter every record from `notify_ses_dns_records` in DNS (Cloudflare). Wait for the identity to verify before sending.

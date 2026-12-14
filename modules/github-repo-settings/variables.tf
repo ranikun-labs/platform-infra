@@ -39,6 +39,8 @@ variable "repositories" {
         allowed_merge_methods           = list(string)
       }))
       required_status_checks = optional(list(string), [])
+      # false면 이 ruleset을 리소스로 만들지도 import하지도 않는다(plan에서 0개). 2단계 정의의 기본 꺼짐 게이트다.
+      enabled = optional(bool, true)
     })), {})
   }))
 

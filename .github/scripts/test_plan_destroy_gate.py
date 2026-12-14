@@ -29,6 +29,7 @@ CALLERS = {
 SECRET_FOR_ROOT = {"shared": "DEV_SHARED_TFVARS_JSON", "platform": "DEV_PLATFORM_TFVARS_JSON"}
 MAIN_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
 ROLE_VAR = "vars.DEV_TERRAFORM_CI_ROLE_ARN"
+PLAN_ROLE_VAR = "vars.DEV_PLAN_ROLE_ARN"
 
 
 def read(path):
@@ -294,12 +295,17 @@ class CallerPlanJobTest(unittest.TestCase):
             other = [name for name in SECRET_FOR_ROOT.values() if name != secret][0]
             self.assertNotIn(other, plan, root)
 
-    def test_plan_job_runs_the_shared_action_with_the_ci_role_input(self):
+    def test_plan_job_runs_the_shared_action_with_the_plan_role_input(self):
         for root, path in CALLERS.items():
             plan = jobs(read(path))["plan"]
             self.assertIn("uses: ./.github/actions/dev-terraform-plan", plan, root)
-            self.assertIn(f"role_arn: ${{{{ {ROLE_VAR} }}}}", plan, root)
+            self.assertIn(f"role_arn: ${{{{ {PLAN_ROLE_VAR} }}}}", plan, root)
             self.assertIn(f"root: {root}\n", plan, root)
+
+    def test_plan_jobs_never_reference_the_apply_role_variable(self):
+        for root, path in CALLERS.items():
+            self.assertNotIn("DEV_TERRAFORM_CI_ROLE_ARN", read(path), root)
+        self.assertNotIn("DEV_TERRAFORM_CI_ROLE_ARN", read(ACTION), "action")
 
     def test_plan_outputs_feed_the_apply_job(self):
         for root, path in CALLERS.items():
@@ -415,6 +421,10 @@ class PlanActionTest(unittest.TestCase):
         self.assertIn("if: ${{ always() }}", self.text)
         self.assertIn('rm -f -- "${RUNNER_TEMP}/dev-${ROOT}/terraform.tfvars.json"', self.text)
 
+    def test_identity_check_logs_the_assumed_role_name_without_the_account(self):
+        # The G4 check reads this line in the job log. It prints the role name only, never the account ID.
+        self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', self.text)
+
     def test_no_public_artifact_and_no_pull_request_trigger(self):
         self.assertNotIn("upload-artifact", self.text)
         self.assertNotIn("download-artifact", self.text)
@@ -423,6 +433,29 @@ class PlanActionTest(unittest.TestCase):
     def test_no_read_only_plan_branch_remains(self):
         self.assertNotIn("READ_ONLY", self.text)
         self.assertNotIn("lock=false", self.text)
+
+
+class SplitTrustContractTest(unittest.TestCase):
+    """Static guard for the RPL-499 split. Proves the code, not the live IAM state (see README exit gate G5)."""
+
+    ROOT = REPO / "environments" / "dev" / "github-terraform-apply"
+
+    def setUp(self):
+        self.main = read(self.ROOT / "main.tf")
+        self.variables = read(self.ROOT / "variables.tf")
+
+    def test_split_defaults_to_false(self):
+        block = self.variables.split('variable "plan_role_split_enabled" {', 1)[1].split("\n}", 1)[0]
+        self.assertIn("default     = false", block)
+
+    def test_split_true_keeps_only_the_apply_subject_in_the_admin_trust(self):
+        start = self.main.index("ci_subjects = var.plan_role_split_enabled ? [")
+        true_part, rest = self.main[start:].split("] : [", 1)
+        false_part = rest.split("]", 1)[0]
+        self.assertIn("environment:dev-infra-apply", true_part)
+        self.assertNotIn("environment:dev-plan", true_part)
+        self.assertIn("environment:dev-infra-apply", false_part)
+        self.assertIn("environment:dev-plan", false_part)
 
 
 class PlanKeyValidationTest(unittest.TestCase):
@@ -536,14 +569,15 @@ class CallerChangeGateTest(unittest.TestCase):
 class RepositoryWideContractTest(unittest.TestCase):
     """Scans every workflow and action file, so a new workflow cannot quietly add a path to the CI role or the secrets."""
 
-    def test_the_ci_role_variable_is_read_only_by_the_plan_callers_and_the_apply(self):
+    def test_the_role_variables_are_split_between_the_plan_callers_and_the_apply(self):
         users = {name for name, text in all_workflow_files().items() if ROLE_VAR in text}
+        self.assertEqual(users, {".github/workflows/dev-terraform-apply.yml"})
+        plan_users = {name for name, text in all_workflow_files().items() if PLAN_ROLE_VAR in text}
         self.assertEqual(
-            users,
+            plan_users,
             {
                 ".github/workflows/dev-shared-plan.yml",
                 ".github/workflows/dev-platform-plan.yml",
-                ".github/workflows/dev-terraform-apply.yml",
             },
         )
 
@@ -622,6 +656,756 @@ class RepositoryWideContractTest(unittest.TestCase):
         for name, text in dev_files().items():
             self.assertNotIn("READ_ONLY", text, name)
             self.assertNotIn("lock=false", text, name)
+
+
+class RoleSwitchRunbookTest(unittest.TestCase):
+    """RPL-499 runbook guards: no automatic restore of the admin trust, and the G2 ARN check never prints the ARN."""
+
+    README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
+    # Restore or apply-on-failure wording that must not come back. Checked per line that names plan_role_split_enabled.
+    RESTORE_WORDS = re.compile(r"restor|rollback|roll back|apply again|, apply|on fail|apply to", re.I)
+
+    def setUp(self):
+        self.readme = read(self.README)
+
+    def test_no_auto_restore_or_apply_on_failure_wording_remains(self):
+        for number, line in enumerate(self.readme.splitlines(), 1):
+            if "plan_role_split_enabled" in line:
+                self.assertIsNone(self.RESTORE_WORDS.search(line), f"README line {number}: {line}")
+        for phrase in (
+            "set `plan_role_split_enabled = false` and apply again",
+            "set `plan_role_split_enabled = false`, apply",
+            "This restores the `dev-plan` trust",
+            "**Rollback:** set `plan_role_split_enabled",
+        ):
+            self.assertNotIn(phrase, self.readme)
+
+    def test_failure_path_is_stop_then_cause_then_owner_approval(self):
+        self.assertIn("On fail: stop.", self.readme)
+        self.assertIn("do not apply any change automatically", self.readme)
+        self.assertIn("separate Owner approval", self.readme)
+        self.assertIn("no scripted rollback apply", self.readme)
+
+    def test_g2_compares_the_full_arn_privately_and_records_only_match_or_mismatch(self):
+        g2 = self.readme.split("- **G2:**", 1)[1].split("- **G3:**", 1)[0]
+        self.assertNotIn("compare the role name only", g2)
+        self.assertIn('role_out=$(terraform output -raw plan_role_arn)', g2)
+        self.assertIn('role_var=$(gh variable get DEV_PLAN_ROLE_ARN', g2)
+        self.assertIn('if [[ "$role_out" == "$role_var" ]]; then echo MATCH; else echo MISMATCH; fi', g2)
+        self.assertNotRegex(g2, r"echo[^\n]*\$\{?role_(out|var)\b")
+        self.assertIn("Do not run it with `set -x`", g2)
+
+    def test_no_workflow_or_action_echoes_a_role_arn(self):
+        files = dict(all_workflow_files())
+        files[self.README.relative_to(REPO).as_posix()] = self.readme
+        pattern = re.compile(r"echo[^\n]*\$\{?(\{\{\s*)?(EXPECTED_ROLE_ARN|CI_ROLE_ARN|role_arn|inputs\.role_arn|role_out|role_var)\b")
+        for name, text in files.items():
+            self.assertNotRegex(text, pattern, name)
+        self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', read(ACTION))
+
+
+CHECKER = HERE / "check_g5_admin_trust.py"
+G5_README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
+SUB = "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:"
+OTHER_REPO_SUB = "repo:ranikun-labs@211108135/other-repo@999:environment:"
+EXPECTED_ACCT = "000000000000"
+OTHER_ACCT = "111111111111"
+PROVIDER = f"arn:aws:iam::{EXPECTED_ACCT}:oidc-provider/token.actions.githubusercontent.com"
+ADMIN_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-ci"
+ADMIN_OLD_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-ci-old"
+ADMIN_OTHER_ACCT_ARN = f"arn:aws:iam::{OTHER_ACCT}:role/ranikun-dev-terraform-ci"
+PLAN_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-plan"
+
+
+def statement(*envs, action="sts:AssumeRoleWithWebIdentity", provider=PROVIDER, aud="sts.amazonaws.com",
+              subs=None, operator="StringEquals", effect="Allow"):
+    subs = [SUB + e for e in envs] if subs is None else subs
+    return {"Effect": effect, "Action": action, "Principal": {"Federated": provider},
+            "Condition": {operator: {"token.actions.githubusercontent.com:aud": aud,
+                                     "token.actions.githubusercontent.com:sub": subs}}}
+
+
+def doc(*statements):
+    return {"Version": "2012-10-17", "Statement": list(statements)}
+
+
+def trust_doc(*envs):
+    return doc(statement(*envs))
+
+
+def event(name, arn, subject, err=None, req=True, ident=True):
+    ev = {"eventName": name}
+    if req:
+        ev["requestParameters"] = {"roleArn": arn}
+    if ident:
+        ev["userIdentity"] = {"type": "WebIdentityUser", "userName": subject}
+    if err:
+        ev["errorCode"] = err
+    return {"CloudTrailEvent": json.dumps(ev)}
+
+
+def lookup(*events):
+    return {"Events": [event(name, arn, SUB + env, err) for name, arn, env, err in events]}
+
+
+def run_checker(mode, payload, acct=EXPECTED_ACCT):
+    """Run the checker with EXPECTED_AWS_ACCOUNT_ID=acct (None = unset). A str payload is sent verbatim."""
+    env = {k: v for k, v in os.environ.items() if k != "EXPECTED_AWS_ACCOUNT_ID"}
+    if acct is not None:
+        env["EXPECTED_AWS_ACCOUNT_ID"] = acct
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(["python3", "-I", str(CHECKER), mode], input=text, env=env,
+                          capture_output=True, text=True, check=False)
+
+
+def cloudtrail_instruction_ok(text):
+    """A G5 CloudTrail instruction is valid only if it filters on AssumeRoleWithWebIdentity AND the admin role."""
+    return ("AssumeRoleWithWebIdentity" in text and "ranikun-dev-terraform-ci" in text
+            and "roleArn" in text and "check_g5_admin_trust.py cloudtrail" in text)
+
+
+class G5AdminTrustCheckerTest(unittest.TestCase):
+    """RPL-499 G5: live-read checker for the admin trust and admin-role CloudTrail denials."""
+
+    def test_trust_after_split_passes(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply"))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "PASS")
+
+    def test_counterexample_trust_still_containing_dev_plan_fails(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply", "dev-plan"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.splitlines()[-1], "FAIL")
+
+    def test_trust_missing_apply_subject_fails(self):
+        self.assertEqual(run_checker("trust", trust_doc()).returncode, 1)
+
+    def test_trust_output_has_no_account_id_or_subject_prefix(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply", "dev-plan"))
+        self.assertNotIn("000000000000", r.stdout)
+        self.assertNotIn("repo:", r.stdout)
+
+    def test_cloudtrail_admin_role_dev_plan_denied_passes(self):
+        r = run_checker("cloudtrail", lookup(("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    def test_cloudtrail_admin_role_dev_plan_success_fails(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied"),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", None)))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+
+    def test_cloudtrail_denials_on_other_roles_or_subjects_are_not_evidence(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", PLAN_ARN, "dev-plan", "AccessDenied"),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-infra-apply", "AccessDenied"),
+            ("AssumeRole", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_success_on_plan_role_does_not_fail_admin_check(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", PLAN_ARN, "dev-plan", None),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual(r.returncode, 0)
+
+    # --- RPL-499 MAJOR-01: exact trust contract (counterexamples must FAIL) ---
+
+    def _assert_trust_fails(self, payload):
+        r = run_checker("trust", payload)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "FAIL")
+        self.assertNotIn("000000000000", r.stdout)
+        self.assertNotIn("repo:", r.stdout)
+
+    def test_trust_wildcard_sub_next_to_apply_subject_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "dev-infra-apply", SUB + "*"])))
+
+    def test_trust_wildcard_only_sub_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "*"])))
+
+    def test_trust_string_like_operator_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "dev-infra-apply"], operator="StringLike")))
+
+    def test_trust_extra_allow_statement_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply"), statement("dev-infra-apply")))
+
+    def test_trust_deny_statement_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", effect="Deny")))
+
+    def test_trust_wrong_aud_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", aud="sts.example.com")))
+
+    def test_trust_wrong_provider_fails(self):
+        self._assert_trust_fails(doc(statement(
+            "dev-infra-apply", provider="arn:aws:iam::000000000000:oidc-provider/example.com")))
+
+    def test_trust_action_assume_role_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", action="sts:AssumeRole")))
+
+    def test_trust_sub_for_other_repo_with_apply_environment_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[OTHER_REPO_SUB + "dev-infra-apply"])))
+
+    def test_trust_exact_apply_subject_passes_with_real_contract(self):
+        r = run_checker("trust", doc(statement("dev-infra-apply")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    # --- RPL-499 MAJOR-01: CloudTrail counterexamples ---
+
+    def test_cloudtrail_similar_role_name_is_not_counted(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_OLD_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_dev_plan_subject_from_other_repo_is_not_counted(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_ARN, OTHER_REPO_SUB + "dev-plan")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_event_missing_request_parameters_is_not_pass(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied", req=False),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.splitlines()[-1], "UNKNOWN")
+
+    def test_cloudtrail_event_missing_user_identity_is_not_pass(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied", ident=False)]})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.splitlines()[-1], "UNKNOWN")
+
+    def test_cloudtrail_malformed_input_is_not_pass(self):
+        r = run_checker("cloudtrail", "{not json")
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
+
+    def test_cloudtrail_success_on_admin_dev_plan_still_fails_with_unknown_event(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan"),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", req=False)]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+
+
+    # --- RPL-499 MAJOR-01 residual: account binding (other-account counterexamples must not PASS or FAIL) ---
+
+    def test_trust_provider_of_other_account_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", provider=(
+            f"arn:aws:iam::{OTHER_ACCT}:oidc-provider/token.actions.githubusercontent.com"))))
+
+    def test_cloudtrail_same_name_role_in_other_account_only_is_no_evidence(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_OTHER_ACCT_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_other_account_success_does_not_block_correct_account_denial(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_OTHER_ACCT_ARN, SUB + "dev-plan"),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+        self.assertIn("events counted: 1", r.stdout)
+
+    def test_caller_account_mismatch_fails(self):
+        r = run_checker("caller", {"Account": OTHER_ACCT})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+        self.assertNotIn(OTHER_ACCT, r.stdout)
+        self.assertNotIn(EXPECTED_ACCT, r.stdout)
+
+    def test_caller_account_match_passes(self):
+        r = run_checker("caller", {"Account": EXPECTED_ACCT})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    def test_cloudtrail_malformed_subject_on_admin_role_is_unknown(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, "not-a-github-subject", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
+
+    def test_missing_expected_account_is_unknown_not_pass(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply"), acct=None)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
+
+
+class G5RunbookVerificationTest(unittest.TestCase):
+    """RPL-499 G5 README: actual trust read and admin-role-scoped CloudTrail check, with explicit pass/fail."""
+
+    def setUp(self):
+        text = read(G5_README)
+        self.g5 = text.split("**G5 exit gate", 1)[1].split("2. **Plan role still works.**", 1)[0]
+
+    def test_g5_reads_the_live_admin_trust_and_checks_dev_plan_absent(self):
+        self.assertIn("aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.AssumeRolePolicyDocument", self.g5)
+        self.assertIn("check_g5_admin_trust.py trust", self.g5)
+        self.assertIn("`dev-infra-apply` present and `dev-plan` absent", self.g5)
+        self.assertIn("`dev-plan` still present", self.g5)
+
+    def test_g5_cloudtrail_instruction_is_scoped_to_admin_role(self):
+        lines = [l for l in self.g5.splitlines() if "cloudtrail lookup-events" in l]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertTrue(cloudtrail_instruction_ok(line + self.g5), line)
+        self.assertIn("NO_EVIDENCE` is not a pass", self.g5)
+        self.assertIn("ignored", self.g5)
+
+    def test_unscoped_cloudtrail_instruction_is_rejected(self):
+        old = ("`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue="
+               "AssumeRoleWithWebIdentity --start-time <G5 time>`. Look for `errorCode` `AccessDenied` on the admin role.")
+        self.assertFalse(cloudtrail_instruction_ok(old))
+        self.assertNotIn("Look for `errorCode` `AccessDenied` on the admin role.", self.g5)
+
+    def test_g5_failure_path_keeps_stop_and_owner_escalation(self):
+        self.assertGreaterEqual(self.g5.count("On fail: stop."), 2)
+        self.assertNotRegex(self.g5, re.compile(r"plan_role_split_enabled = false", re.I))
+
+
+class G2SnippetExitStatusTest(unittest.TestCase):
+    """RPL-499 MINOR-01: the G2 MATCH check must not report MATCH when a read failed or returned an empty value.
+
+    Runs the README snippet itself with stub `terraform` and `gh` commands. Stub values use a fake ARN.
+    """
+
+    ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-plan"
+
+    def setUp(self):
+        text = read(RoleSwitchRunbookTest.README)
+        g2 = text.split("- **G2:**", 1)[1].split("- **G3:**", 1)[0]
+        self.snippet = g2.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.tmp = tempfile.TemporaryDirectory()
+        for name, body in {
+            "terraform": 'if [ "$1" != output ]; then exit 9; fi\nprintf %s "$STUB_TF_OUT"; exit "$STUB_TF_RC"\n',
+            "gh": 'printf %s "$STUB_GH_OUT"; exit "$STUB_GH_RC"\n',
+        }.items():
+            path = Path(self.tmp.name) / name
+            path.write_text("#!/bin/bash\n" + body)
+            path.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_snippet(self, tf_out, tf_rc, gh_out, gh_rc):
+        env = {"PATH": self.tmp.name + os.pathsep + "/usr/bin:/bin", "STUB_TF_OUT": tf_out, "STUB_TF_RC": str(tf_rc),
+               "STUB_GH_OUT": gh_out, "STUB_GH_RC": str(gh_rc), "HOME": self.tmp.name}
+        return subprocess.run(["bash", "-c", self.snippet], env=env, capture_output=True, text=True, check=False)
+
+    def assert_no_match(self, r):
+        self.assertNotIn("MATCH", r.stdout.replace("MISMATCH", ""))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn(self.ARN, r.stdout + r.stderr)
+
+    def test_terraform_output_failure_is_not_match(self):
+        self.assert_no_match(self.run_snippet("", 1, self.ARN, 0))
+
+    def test_gh_variable_failure_is_not_match(self):
+        self.assert_no_match(self.run_snippet(self.ARN, 0, "", 1))
+
+    def test_both_commands_succeed_with_empty_values_is_not_match(self):
+        self.assert_no_match(self.run_snippet("", 0, "", 0))
+
+    def test_one_side_empty_with_success_status_is_not_match(self):
+        self.assert_no_match(self.run_snippet(self.ARN, 0, "", 0))
+
+    def test_equal_non_empty_values_report_match(self):
+        r = self.run_snippet(self.ARN, 0, self.ARN, 0)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "MATCH"))
+
+    def test_different_non_empty_values_report_mismatch(self):
+        r = self.run_snippet(self.ARN, 0, self.ARN + "x", 0)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "MISMATCH"))
+
+    def test_snippet_checks_both_exit_statuses_and_non_empty_values_statically(self):
+        for token in ("rc_out=$?", "rc_var=$?", "$rc_out -ne 0", "$rc_var -ne 0", '-z "$role_out"', '-z "$role_var"',
+                      "exit 1"):
+            self.assertIn(token, self.snippet)
+        self.assertNotRegex(self.snippet, r"echo[^\n]*\$\{?role_(out|var)\b")
+
+
+SUMMARY_SCRIPT = HERE / "settings_plan_summary.sh"
+
+
+def terraform_commands(block):
+    """Every terraform init/plan/show/apply command in a job block, including backslash-continued lines."""
+    return re.findall(r"^\s*terraform (?:init|plan|show|apply)\b(?:[^\n]*\\\n)*[^\n]*", block, flags=re.M)
+
+
+def summarize(plan):
+    """Run settings_plan_summary.sh on a plan-shaped object. Returns (returncode, stdout, stderr)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan.json"
+        path.write_text(plan if isinstance(plan, str) else json.dumps(plan))
+        done = subprocess.run(
+            ["bash", str(SUMMARY_SCRIPT), str(path)],
+            env={"PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+
+class GithubSettingsPublicLogTest(unittest.TestCase):
+    """The GitHub settings plan and apply run in a PUBLIC repository (see the workflow headers).
+
+    Rules pinned here:
+    - Every terraform command in the plan and apply jobs writes its output to a private file.
+    - A failure prints a fixed message and the exit code only. Error titles and log tails are never printed.
+    - The Job Summary shows addresses, kinds, and changed attribute NAMES. Values never appear.
+    - The reviewed plan, its detail, and its digests live under plans/github-settings/ in the state bucket.
+    - The apply job accepts only a key that belongs to its own run and to the plan job's attempt.
+    """
+
+    PLAN = WORKFLOWS / "dev-github-settings-plan.yml"
+    APPLY = WORKFLOWS / "dev-github-settings-apply.yml"
+    FAKE_SECRET = "FAKE-SECRET-VALUE-0123456789"
+
+    def setUp(self):
+        self.plan = read(self.PLAN)
+        self.apply = read(self.APPLY)
+
+    def sample_plan(self):
+        """A plan-shaped object with a fake secret value in changed attributes. The secret must never be printed."""
+        return {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [
+                {
+                    "address": "github_repository_ruleset.main",
+                    "type": "github_repository_ruleset",
+                    "change": {
+                        "actions": ["update"],
+                        "before": {"enforcement": "active", "required_approving_review_count": 1, "bypass_actors": [], "name": "a"},
+                        "after": {
+                            "enforcement": "disabled",
+                            "required_approving_review_count": 0,
+                            "bypass_actors": [{"actor_id": 1}],
+                            "name": self.FAKE_SECRET,
+                        },
+                    },
+                },
+                {
+                    "address": "github_repository_environment.dev",
+                    "type": "github_repository_environment",
+                    "change": {"actions": ["no-op"], "importing": {"id": "x"}, "before": {}, "after": {}},
+                },
+                {
+                    "address": "github_repository.app",
+                    "type": "github_repository",
+                    "change": {"actions": ["update"], "before": {"description": "old"}, "after": {"description": self.FAKE_SECRET}},
+                },
+                {
+                    "address": "github_branch.dev",
+                    "type": "github_branch",
+                    "change": {"actions": ["no-op"], "before": {}, "after": {}},
+                },
+                {
+                    "address": "github_branch_default.x",
+                    "type": "github_branch_default",
+                    "change": {"actions": ["create", "delete"], "before": {}, "after": {}},
+                },
+            ]
+        }
+
+    def test_no_error_title_or_log_tail_reaches_the_public_log(self):
+        for text in (self.plan, self.apply):
+            self.assertNotIn("│", text)
+            self.assertNotIn("tail -n", text)
+            self.assertNotIn("cut -c1-200", text)
+            self.assertNotIn("upload-artifact", text)
+            self.assertNotIn("download-artifact", text)
+        for label, text in (("plan", self.plan), ("apply", self.apply)):
+            for line in text.splitlines():
+                if ">&2" in line:
+                    self.assertNotRegex(line, r"\.txt|\.log|\$log|cat |summary\.err", label)
+
+    def test_every_terraform_command_in_plan_and_apply_writes_to_a_private_file(self):
+        kinds = set()
+        targets = [
+            ("plan.yml:plan", jobs(self.plan)["plan"]),
+            ("apply.yml:plan", jobs(self.apply)["plan"]),
+            ("apply.yml:apply", jobs(self.apply)["apply"]),
+        ]
+        for label, block in targets:
+            commands = terraform_commands(block)
+            self.assertTrue(commands, label)
+            for cmd in commands:
+                self.assertRegex(cmd, r'>\s*"[^"]+"', f"{label}: {cmd}")
+                self.assertRegex(cmd, r'2>', f"{label}: stderr must have its own private file: {cmd}")
+                kinds.add(cmd.split()[1])
+        self.assertEqual(kinds, {"init", "plan", "show", "apply"})
+
+    def test_summary_is_addresses_kinds_and_attribute_names_without_values(self):
+        code, out, _ = summarize(self.sample_plan())
+        self.assertEqual(code, 0)
+        self.assertNotIn(self.FAKE_SECRET, out)
+        self.assertIn("| update | 2 |", out)
+        self.assertIn("| import | 1 |", out)
+        self.assertIn("| replace | 1 |", out)
+        self.assertIn("`github_repository.app` | update | update |", out)
+        self.assertIn("| `github_repository_environment.dev` | import | (속성 변경 없음) |", out)
+        self.assertIn("required_approving_review_count (수치 감소)", out)
+        self.assertIn("bypass_actors (목록 항목 증가)", out)
+        self.assertIn("enforcement (enforcement 변경, 강화·완화 검토)", out)
+        self.assertIn("name (값 변경, 방향 판단 필요)", out)
+        self.assertNotIn("github_branch.dev", out)  # no-op resources are counted, not listed
+        self.assertNotIn("description (", out)  # not a protected resource: its attribute names are not in the protected table
+
+    def test_invalid_plan_json_fails_closed_with_no_stdout(self):
+        code, out, _ = summarize("{ not json")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+
+    def test_summary_and_gate_output_are_filtered_in_both_workflows(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("settings_plan_summary.sh", text)
+            self.assertIn("grep -E '^(Resource actions: |Destructive changes |Exempt task-definition |NAT-free |Blocked: )'", text)
+            self.assertNotIn("changed attributes", text)
+            self.assertIn("DESTROY_POLICY: block", text)
+
+    def test_stage_writes_only_under_the_settings_prefix_and_outputs_key_digest_and_attempt(self):
+        stage = jobs(self.apply)["plan"]
+        self.assertIn('prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', stage)
+        for suffix in ("tfplan", "txt", "json"):
+            self.assertIn(f'"s3://${{STATE_BUCKET}}/${{prefix}}.{suffix}"', stage)
+        # S3에 저장된 digest 목록은 신뢰 근거가 될 수 없어 올리지 않는다(기준은 plan job 출력뿐).
+        self.assertNotIn('"s3://${STATE_BUCKET}/${prefix}.sha256"', stage)
+        self.assertNotIn("plan.sha256", stage)
+        self.assertIn("plan_sha256: ${{ steps.stage.outputs.sha256 }}", self.apply)
+        self.assertIn("plan_key: ${{ steps.stage.outputs.key }}", self.apply)
+        self.assertIn("plan_attempt: ${{ github.run_attempt }}", self.apply)
+        self.assertNotIn("plans/platform", self.apply)
+        self.assertNotIn("plans/shared", self.apply)
+
+    def test_stage_runs_after_the_destroy_gate(self):
+        plan = jobs(self.apply)["plan"]
+        self.assertLess(
+            plan.index("- name: Destroy gate on the saved plan (block)"),
+            plan.index("- name: Store the reviewed plan"),
+        )
+
+    def test_apply_fetches_by_key_and_checks_the_digest_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_KEY: ${{ needs.plan.outputs.plan_key }}", apply_job)
+        self.assertIn(r"^plans/github-settings/[0-9]+-[0-9]+\.tfplan$", apply_job)
+        download = apply_job.index('aws s3 cp --no-progress -- "s3://${STATE_BUCKET}/${EXPECTED_PLAN_KEY}"')
+        digest = apply_job.index("Reviewed plan digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file")
+        self.assertLess(download, digest)
+        self.assertLess(digest, apply_step)
+
+    def test_apply_accepts_only_the_key_of_its_own_run_and_the_plan_attempt(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_ATTEMPT: ${{ needs.plan.outputs.plan_attempt }}", apply_job)
+        check_line = re.search(r'\[\[ "\$EXPECTED_PLAN_KEY" == [^\n]*?\]\]', apply_job).group(0)
+        script = "set -euo pipefail\n" + check_line
+
+        def accepts(run_id, run_attempt, plan_attempt, key):
+            done = subprocess.run(
+                ["bash", "-c", script],
+                env={
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_RUN_ID": run_id,
+                    "GITHUB_RUN_ATTEMPT": run_attempt,
+                    "EXPECTED_PLAN_ATTEMPT": plan_attempt,
+                    "EXPECTED_PLAN_KEY": key,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return done.returncode == 0
+
+        key = "plans/github-settings/123-2.tfplan"
+        self.assertTrue(accepts("123", "2", "2", key))  # normal run
+        self.assertTrue(accepts("123", "3", "2", key))  # apply-only rerun: github.run_attempt is 3, the plan attempt is still 2
+        self.assertFalse(accepts("999", "2", "2", key))  # a key from another run
+        self.assertFalse(accepts("123", "3", "3", key))  # the outputs claim attempt 3, but the key was written by attempt 2
+
+    def test_stderr_of_every_show_json_stays_private_even_when_it_holds_a_secret(self):
+        """Counterexample: a fake terraform writes a fake secret to stdout and stderr, then fails.
+
+        Each show -json command line is taken from the workflow text and run as the workflow runs it.
+        The fake secret must reach neither the captured stdout nor the captured stderr (the public log).
+        Before the stderr redirect existed, the secret went to the job log, and this test failed.
+        """
+        lines = []
+        for text in (self.plan, self.apply):
+            lines += re.findall(r"^\s*terraform show -json [^\n]*$", text, flags=re.M)
+        self.assertEqual(len(lines), 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_dir = Path(tmp) / "bin"
+            fake_dir.mkdir()
+            fake = fake_dir / "terraform"
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo {self.FAKE_SECRET}\n"
+                f"echo {self.FAKE_SECRET} >&2\n"
+                "exit 1\n"
+            )
+            fake.chmod(0o755)
+            runner = Path(tmp) / "runner"
+            runner.mkdir()
+            env = {
+                "PATH": f"{fake_dir}{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(runner),
+                "GITHUB_WORKSPACE": tmp,
+                "plan_file": str(runner / "plan.tfplan"),
+            }
+            for line in lines:
+                script = "set -euo pipefail\n" + line.strip() + "\n"
+                done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 1, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stdout, line)
+                self.assertNotIn(self.FAKE_SECRET, done.stderr, line)
+                self.assertIn("terraform show -json 실패(exit 1)", done.stderr, line)
+
+    def test_apply_checks_detail_and_json_digests_against_trusted_outputs_before_apply(self):
+        apply_job = jobs(self.apply)["apply"]
+        self.assertIn("EXPECTED_PLAN_DETAIL_SHA256: ${{ needs.plan.outputs.plan_detail_sha256 }}", apply_job)
+        self.assertIn("EXPECTED_PLAN_JSON_SHA256: ${{ needs.plan.outputs.plan_json_sha256 }}", apply_job)
+        self.assertIn("plan_detail_sha256: ${{ steps.stage.outputs.detail_sha256 }}", self.apply)
+        self.assertIn("plan_json_sha256: ${{ steps.stage.outputs.json_sha256 }}", self.apply)
+        detail = apply_job.index("Reviewed plan detail digest does not match")
+        json_check = apply_job.index("Reviewed plan JSON digest does not match")
+        apply_step = apply_job.index("Apply the reviewed plan file")
+        self.assertLess(detail, apply_step)
+        self.assertLess(json_check, apply_step)
+
+    def test_apply_job_stores_its_init_log_as_well_as_the_apply_log(self):
+        self.assertIn("for name in apply-init apply; do", self.apply)
+        self.assertIn('"s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"', self.apply)
+
+    def test_summary_fails_closed_on_empty_input(self):
+        code, out, err = summarize("")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("empty input", err)
+
+    def test_summary_fails_closed_on_bad_structure(self):
+        bad = [
+            {"foo": 1},
+            [],
+            {"format_version": "1.2", "planned_values": {}, "resource_changes": {"x": 1}},
+            {"format_version": "0.9", "planned_values": {}},
+            {"format_version": "1.2", "resource_changes": []},
+        ]
+        for plan in bad:
+            code, out, err = summarize(plan)
+            self.assertEqual(code, 3, plan)
+            self.assertEqual(out, "", plan)
+            self.assertIn("bad structure", err, plan)
+
+    def test_summary_fails_closed_on_an_unsupported_action(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["forget"]}}],
+        }
+        code, out, err = summarize(plan)
+        self.assertEqual(code, 4)
+        self.assertEqual(out, "")
+        self.assertIn("unsupported action", err)
+
+    def test_a_real_noop_plan_is_a_zero_change_success(self):
+        plan = {
+            "format_version": "1.2",
+            "planned_values": {},
+            "resource_changes": [{"address": "github_branch.dev", "change": {"actions": ["no-op"]}}],
+        }
+        code, out, _ = summarize(plan)
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 1 |", out)
+        self.assertIn("| update | 0 |", out)
+        self.assertNotIn("`github_branch.dev` | no-op", out)
+        code, out, _ = summarize({"format_version": "1.2", "planned_values": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 0 |", out)
+
+    def test_approval_gates_and_concurrency_are_unchanged(self):
+        for text in (self.plan, self.apply):
+            self.assertIn("environment: dev-github-settings", text)
+            self.assertIn("group: dev-github-settings-plan", text)
+        self.assertIn("if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}", self.apply)
+        self.assertIn("workflow_dispatch:", self.apply)
+        self.assertNotIn("pull_request", self.apply)
+
+
+SUPPORTED_ACTIONS = [
+    (["no-op"], "no-op"),
+    (["read"], None),
+    (["create"], "create"),
+    (["update"], "update"),
+    (["delete"], "delete"),
+    (["create", "delete"], "replace"),
+    (["delete", "create"], "replace"),
+]
+
+
+def action_plan(actions, rtype="github_repository"):
+    return {
+        "format_version": "1.2",
+        "planned_values": {},
+        "resource_changes": [{"address": f"{rtype}.dev", "type": rtype, "change": {"actions": actions}}],
+    }
+
+
+class SummaryActionContractTest(unittest.TestCase):
+    """Exact array matching for change.actions, and a strict type check for resource_changes."""
+
+    def test_non_array_resource_changes_is_bad_structure(self):
+        # false and null used to pass: jq's `//` turns both into [], so a broken plan looked like a no-op (exit 0).
+        for value in ("abc", {"x": 1}, False, None, 0, True):
+            with self.subTest(value=value):
+                plan = {"format_version": "1.2", "planned_values": {}, "resource_changes": value}
+                code, out, err = summarize(plan)
+                self.assertEqual(code, 3)
+                self.assertEqual(out, "")
+                self.assertIn("bad structure", err)
+
+    def test_missing_resource_changes_is_still_a_zero_change_plan(self):
+        code, out, _ = summarize({"format_version": "1.2", "planned_values": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 0 |", out)
+
+    def test_each_supported_actions_array_is_accepted_and_classified(self):
+        for actions, kind in SUPPORTED_ACTIONS:
+            with self.subTest(actions=actions):
+                code, out, err = summarize(action_plan(actions))
+                self.assertEqual(code, 0, err)
+                self.assertIn("| other | 0 |", out)
+                if kind is not None:
+                    self.assertIn(f"| {kind} | 1 |", out)
+
+    def test_unsupported_actions_arrays_exit_4(self):
+        # ["create,delete"] is one element holding a comma. A joined-string check let it through as a replace.
+        for actions in (["update", "delete"], ["create", "update"], ["create,delete"], ["delete", "delete"],
+                        ["create", "delete", "create"], ["forget"], []):
+            with self.subTest(actions=actions):
+                code, out, err = summarize(action_plan(actions))
+                self.assertEqual(code, 4)
+                self.assertEqual(out, "")
+                self.assertIn("unsupported action", err)
+
+
+class ApplyLogUploadOrderTest(unittest.TestCase):
+    """The apply job may say a log is kept only after its S3 upload succeeded, and must say which logs are discarded."""
+
+    def setUp(self):
+        self.apply_job = jobs(read(WORKFLOWS / "dev-github-settings-apply.yml"))["apply"]
+        start = self.apply_job.index("- name: Keep the private apply and init logs")
+        self.upload = self.apply_job[start:]
+        self.apply_step = self.apply_job[self.apply_job.index("- name: Apply the reviewed plan file"):start]
+
+    def test_kept_message_is_printed_only_after_a_checked_upload(self):
+        self.assertLess(self.upload.index("aws s3 cp"), self.upload.index("S3 비공개 prefix에 보관했다"))
+        self.assertIn('|| status=$?', self.upload)
+        self.assertIn('if [[ "$status" -ne 0 ]]; then', self.upload)
+        self.assertIn('exit "$status"', self.upload)
+        self.assertIn("업로드 실패", self.upload)
+
+    def test_apply_step_no_longer_claims_the_log_is_saved(self):
+        self.assertNotIn("저장했다", self.apply_step)
+        self.assertNotIn("보관했다", self.apply_step)
+
+    def test_discarded_logs_are_named_as_runner_local_and_deleted_at_job_end(self):
+        self.assertIn("폐기", self.upload)
+        self.assertIn("job 종료 시", self.upload)
+        self.assertNotIn("저장했다", self.upload)
 
 
 if __name__ == "__main__":

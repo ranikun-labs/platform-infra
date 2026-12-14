@@ -31,6 +31,8 @@ variable "repositories" {
       update                 = optional(bool, false)
       pull_request           = optional(object({ required_approving_review_count = optional(number, 0), allowed_merge_methods = list(string) }))
       required_status_checks = optional(list(string), [])
+      # false면 이 ruleset을 리소스로 만들지도 import하지도 않는다(plan에서 0개). 2단계 정의의 기본 꺼짐 게이트다.
+      enabled = optional(bool, true)
     })), {})
   }))
 
@@ -157,6 +159,71 @@ variable "repositories" {
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = false
+    }
+    # RPL-499 1단계(import만): oh-my-ai. 기본 브랜치 master, dev 브랜치 존재(c67497c). 토큰 대상에 Owner가 App 설치 범위를 넓힌 뒤에만 plan 한다.
+    # 값은 2026-12-14 live 조회값이다(repos/ranikun-labs/oh-my-ai, rulesets/28459557). 이 커밋은 변경 0을 목표로 하며 새 ruleset을 만들지 않는다.
+    # protect-master(28459557)의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 모델링하지 못한다(아래 모듈 주석 참고).
+    # 브랜치 계약(Owner 확정, RPL-499): dev = 기본 브랜치 예정·AI 통합 브랜치, dev로 들어가는 PR은 rebase만(protect-dev).
+    #   main = 안정 릴리스 브랜치, dev -> main PR은 merge commit만(protect-main). master = 레거시, 보호 유지(protect-master-ref).
+    # 위험: 기본 브랜치를 dev로 바꾸면 28459557(~DEFAULT_BRANCH)이 dev로 재지정된다.
+    #   그 전에 protect-master-ref(refs/heads/master)가 enabled 상태로 apply돼 있어야 master 보호가 남는다(순서: runbook 16-3).
+    #   막힌 속성: 28459557의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 표현하지 못한다.
+    #   protect-master-ref도 표현하지 못하므로, 전환 전에 Owner가 결정한다(runbook 16-3 "보호 속성 보존 점검"). 이 값은 측정값이 아니라 기대값이다.
+    # protect-master-ref·protect-dev·protect-main의 enabled 값은 이 커밋에서 바꾸지 않는다(켜는 변경은 Owner Apply 게이트).
+    "oh-my-ai" = {
+      default_branch         = "master"
+      dev_branch_exists      = true
+      create_dev_branch      = false
+      dev_ruleset_enabled    = false
+      dev_ruleset_create     = false
+      required_status_checks = []
+      environments           = []
+      extra_rulesets = {
+        "protect-master" = {
+          ruleset_id             = 28459557
+          include                = ["~DEFAULT_BRANCH"]
+          exclude                = []
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        # 2단계 정의(RPL-499): 명시 대상 ruleset. enabled = false라 plan은 변하지 않는다.
+        # 켜는 변경은 Owner Apply 게이트다. 28459557(~DEFAULT_BRANCH)은 바꾸지 않아 보호 공백이 없다.
+        # 기본 브랜치 전환 전 필수 항목: 이 ruleset을 enabled = true로 apply해야 한다(아래 순서 참고).
+        "protect-master-ref" = {
+          include                = ["refs/heads/master"]
+          exclude                = []
+          enabled                = false
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        "protect-dev" = {
+          include                = ["refs/heads/dev"]
+          exclude                = []
+          enabled                = false
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        # main은 Merge commit만 허용한다(dev -> main 승격 PR). rebase를 허용하면 계약 위반이다.
+        "protect-main" = {
+          include                = ["refs/heads/main"]
+          exclude                = []
+          enabled                = false
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["merge"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+      }
     }
   }
 }
