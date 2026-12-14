@@ -1,6 +1,7 @@
 name: DEV shared Terraform plan and gated apply
 # tfvars secret rule: DEV_SHARED_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
-# Role: AWS jobs use DEV_TERRAFORM_CI_ROLE_ARN. The plan job runs in dev-plan and reads the tfvars secret in that job only.
+# Role: the plan job uses DEV_PLAN_ROLE_ARN (read-only plan role, RPL-499). The apply job uses its own role in dev-terraform-apply.yml.
+# The plan job runs in dev-plan and reads the tfvars secret in that job only.
 # Apply runs only after approval in dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS
 # credentials (2026-12-08 C안).
 
@@ -70,7 +71,7 @@ jobs:
         uses: ./.github/actions/dev-terraform-plan
         with:
           root: shared
-          role_arn: ${{ vars.DEV_TERRAFORM_CI_ROLE_ARN }}
+          role_arn: ${{ vars.DEV_PLAN_ROLE_ARN }}
           # Static read in this job, which runs in environment dev-plan. The action gets it as an input (masked in logs).
           tfvars_json: ${{ secrets.DEV_SHARED_TFVARS_JSON }}
           # Live DEV is NAT-free. The push plan always uses the live shape.

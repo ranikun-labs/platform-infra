@@ -247,7 +247,8 @@ resource "aws_iam_role_policy" "github_settings_state" {
 
 # ---- Plan-only role for the DEV plan job (RPL-499). DEV ONLY, never PROD. ----------------------------------------------
 # Used only by the plan job of dev-platform-plan.yml and dev-shared-plan.yml (environment dev-plan, main push). The
-# workflows still pass DEV_TERRAFORM_CI_ROLE_ARN until the separate workflow switch PR. This root creates the role only.
+# plan workflows pass DEV_PLAN_ROLE_ARN only after the workflow switch PR is merged (after this root is applied and the
+# variable is set). Until then they pass DEV_TERRAFORM_CI_ROLE_ARN. This root creates the role only.
 #   * Trust: the same OIDC provider, aud sts.amazonaws.com, ONE subject: environment dev-plan (immutable IDs).
 #   * Permissions: AWS managed ReadOnlyAccess, plus the inline policy below. ReadOnlyAccess contains s3:Get* and s3:List*
 #     on every bucket, so the inline Allow alone is NOT a limit. The effective limit is the explicit Deny statements:
