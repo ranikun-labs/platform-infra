@@ -50,12 +50,14 @@ Operational notes for idle scale-to-zero:
 ### Runbook: PITR 복원 시
 
 - Scope: any PITR restore of `dev-platform-devai-beta`.
-- Before re-enabling traffic, bulk-invalidate every unconsumed invite token that existed at restore time:
+- Step 0 (hold): no service (Lambda or endpoint) may be connected to the restored table until safety is confirmed and recorded with Owner approval. The beta Lambda functions stay off until then.
+- Step 1 (invalidate unconsumed credentials): bulk-invalidate every unconsumed credential that existed at restore time:
   - `BetaInviteToken#` items.
+  - `BetaSignupTicket#` items.
   - Invite-issued state on `BetaApplication#` items.
-- Then reissue the invites through the operator flow.
-- This needs an operator-run, one-off procedure with Owner approval. It adds no new infrastructure.
-- The beta Lambda functions stay off until this is done.
+- Step 2 (re-reconcile revoked access): applications rejected or revoked after the restore point must be re-applied as revoked before anything else. A restore can bring back an approved state that was later revoked.
+- Step 3 (reissue): reissue invites through the operator flow only after steps 1 and 2 are done and recorded.
+- This is an operator-run, one-off procedure with Owner approval. It adds no new infrastructure.
 
 ### Known limitations
 
