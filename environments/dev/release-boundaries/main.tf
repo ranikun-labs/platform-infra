@@ -321,18 +321,8 @@ resource "aws_iam_policy" "core_task" {
 # Created here (not imported). The platform root references it by ARN only (variable lambda_permissions_boundary_arn).
 # Each role's identity policy is narrower than this ceiling. Log writes are capped to /aws/lambda/dev-platform-* only.
 # No CreateLogGroup: the platform root creates each log group (14-day retention) before its function exists.
-# Effective permission = identity policy AND this boundary. So the beta table and SES must be allowed here too.
-# Beta (#73) scope: only the three item actions #73 uses, on the beta table ARN only (no index), and SES send on the
-# notify identity and its configuration set, pinned to one FROM address. Names are fixed and must match
-# environments/dev/platform/ses-notify.tf (domain notify.ranikunlabs.com, configuration set dev-platform-beta-invite).
-# Owner Gate: this boundary is shared by all four beta roles. Applying it widens the ceiling, not any role's grant.
 
 locals {
-  lambda_beta_table_arn          = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-devai-beta"
-  lambda_beta_ses_identity_arn   = "arn:aws:ses:${local.region}:${local.acct}:identity/notify.ranikunlabs.com"
-  lambda_beta_ses_config_set_arn = "arn:aws:ses:${local.region}:${local.acct}:configuration-set/dev-platform-beta-invite"
-  lambda_beta_ses_from_address   = "invite@notify.ranikunlabs.com"
-
   lambda_boundary_document = {
     Version = "2012-10-17"
     Statement = [
@@ -341,21 +331,6 @@ locals {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem", "dynamodb:Query"]
         Resource = flatten([for arn in values(local.platform_table_arns) : [arn, "${arn}/index/*"]])
-      },
-      {
-        Sid      = "LambdaBetaTableItemCeiling"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-        Resource = [local.lambda_beta_table_arn]
-      },
-      {
-        Sid      = "LambdaBetaSesSendFromNotifyOnly"
-        Effect   = "Allow"
-        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
-        Resource = [local.lambda_beta_ses_identity_arn, local.lambda_beta_ses_config_set_arn]
-        Condition = {
-          StringEquals = { "ses:FromAddress" = local.lambda_beta_ses_from_address }
-        }
       },
       {
         Sid      = "LambdaOwnLogGroupsWrite"
@@ -371,6 +346,56 @@ resource "aws_iam_policy" "lambda" {
   name   = "dev-platform-lambda"
   path   = "/dev-boundary/"
   policy = jsonencode(local.lambda_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# ---- Beta permissions boundary (#73). Ceiling for the four DevAI beta Lambda execution roles ONLY (platform root,
+# beta-devai-iam.tf). Separate from the shared dev-platform-lambda above, which is unchanged: the U-10 roles use that
+# boundary and must not get beta grants. Scope: the beta table with item actions only (no index), SES send on the notify
+# identity and its configuration set with ses:FromAddress pinned, and the beta functions' own log groups only.
+# Names match environments/dev/platform/ses-notify.tf and beta-devai-dynamodb.tf. Creating this policy is an
+# administrator local apply of this root (Owner Gate). CI never applies this root.
+
+locals {
+  beta_table_arn                 = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-devai-beta"
+  beta_ses_identity_arn          = "arn:aws:ses:${local.region}:${local.acct}:identity/notify.ranikunlabs.com"
+  beta_ses_configuration_set_arn = "arn:aws:ses:${local.region}:${local.acct}:configuration-set/dev-platform-beta-invite"
+
+  beta_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "BetaTableItemCeiling"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = [local.beta_table_arn]
+      },
+      {
+        Sid      = "BetaSesSendFromNotifyOnly"
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+        Resource = [local.beta_ses_identity_arn, local.beta_ses_configuration_set_arn]
+        Condition = {
+          StringEquals = { "ses:FromAddress" = "invite@notify.ranikunlabs.com" }
+        }
+      },
+      {
+        Sid      = "BetaOwnLogGroupsWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:${local.region}:${local.acct}:log-group:/aws/lambda/dev-platform-devai-beta-*:*"]
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "beta_lambda" {
+  name   = "dev-platform-beta-lambda"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.beta_boundary_document)
 
   lifecycle {
     prevent_destroy = true

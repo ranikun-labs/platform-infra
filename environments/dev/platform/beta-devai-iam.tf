@@ -1,5 +1,6 @@
 # DevAI MCP Private Beta: execution roles for the four beta Lambda functions (definitions only; no function is in this change).
-# Same pattern as lambda-dynamodb-iam.tf: permissions boundary = lambda_permissions_boundary_arn, own log group only,
+# Same pattern as lambda-dynamodb-iam.tf, but the permissions boundary is beta_permissions_boundary_arn (dev-platform-beta-lambda),
+# never the shared lambda_permissions_boundary_arn. Own log group only,
 # log group created by Terraform (no logs:CreateLogGroup), role name <function>-exec, policy name <function>-dynamodb.
 # Allow-list per role. Every role also carries an explicit Deny (scan, query, delete, batch, transaction, PartiQL,
 # table admin, and any other table). Gated by beta_infra_enabled: off creates nothing. Policy JSON outputs are computed
@@ -122,13 +123,13 @@ resource "aws_iam_role" "beta_devai" {
   for_each             = local.beta_enabled_functions
   name                 = "${each.value}-exec"
   assume_role_policy   = local.u10_lambda_assume_role_json
-  permissions_boundary = var.lambda_permissions_boundary_arn
+  permissions_boundary = var.beta_permissions_boundary_arn
   tags                 = var.tags
 
   lifecycle {
     precondition {
-      condition     = var.lambda_permissions_boundary_arn != null
-      error_message = "lambda_permissions_boundary_arn is required when beta_infra_enabled is true."
+      condition     = var.beta_permissions_boundary_arn != null
+      error_message = "beta_permissions_boundary_arn is required when beta_infra_enabled is true."
     }
   }
 }
@@ -143,10 +144,6 @@ resource "aws_iam_role_policy" "beta_devai" {
     precondition {
       condition     = !local.beta_ses_enabled || var.beta_ses_from_address != ""
       error_message = "beta_ses_from_address is required when beta_ses_identity_arn is set."
-    }
-    precondition {
-      condition     = !local.beta_ses_enabled || var.beta_ses_configuration_set_arn != ""
-      error_message = "beta_ses_configuration_set_arn is required when beta_ses_identity_arn is set."
     }
   }
 }

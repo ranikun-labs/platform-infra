@@ -135,7 +135,10 @@ output "notify_ses_dns_records" {
   value       = local.ses_notify_enabled ? local.ses_dns_records : null
 
   precondition {
-    condition     = !local.ses_notify_enabled || length(coalesce(local.ses_dkim_tokens, [])) == 3
-    error_message = "Easy DKIM must return exactly 3 tokens. Refusing to publish a partial DNS record set."
+    condition = !local.ses_notify_enabled || (
+      length(coalesce(local.ses_dkim_tokens, [])) == 3 &&
+      alltrue([for t in coalesce(local.ses_dkim_tokens, []) : t != ""])
+    )
+    error_message = "Easy DKIM must return exactly 3 non-empty tokens. Refusing to publish a partial DNS record set."
   }
 }

@@ -38,14 +38,19 @@ Operational notes for idle scale-to-zero:
   - one DynamoDB table `dev-platform-devai-beta` (partition key `pk` only, no GSI, on-demand with the M-14 caps, TTL attribute `ttl`, PITR on, deletion protection on, AWS-owned key);
   - four Lambda execution roles `dev-platform-devai-beta-{apply,operator,invite-accept,signup-link}-exec` with the platform Lambda permissions boundary, one inline policy each, and their `/aws/lambda/<function>` log groups (14 days).
 - Access is allow-listed by key prefix (`dynamodb:LeadingKeys`): `BetaApplication#`, `BetaInviteToken#`, `BetaInviteSend#`, `BetaSignupTicket#`. Every role carries an explicit Deny for Scan, Query, DeleteItem, batch, transaction, PartiQL, table admin, and any other table. The beta roles never reference the oauth-state, account-status, snapshot-session-revocation or identity-handoff tables.
-- SES is optional. `beta_ses_identity_arn`, `beta_ses_configuration_set_arn` and `beta_ses_from_address` must be set together. When set, only the operator role gets `ses:SendEmail` and `ses:SendRawEmail` on the identity ARN and its configuration set ARN only, with `ses:FromAddress` pinned. No wildcard resource or action. When empty, no SES statement exists.
-- Effective permission is the role policy AND the platform Lambda permissions boundary (`dev-platform-lambda`, release-boundaries). The boundary now also allows the beta table (`GetItem`, `PutItem`, `UpdateItem` only, no index) and SES send on `notify.ranikunlabs.com` and `dev-platform-beta-invite`, with `ses:FromAddress = invite@notify.ranikunlabs.com`. Changing the identity or the FROM address therefore needs a boundary change too. Applying the boundary is an Owner Gate.
+- SES is optional. `beta_ses_identity_arn`, `beta_ses_configuration_set_arn` and `beta_ses_from_address` are validated as all set or all empty. The identity and configuration set ARNs must share this DEV account and region. When set, only the operator role gets `ses:SendEmail` and `ses:SendRawEmail` on the identity ARN and its configuration set ARN only, with `ses:FromAddress` pinned. No wildcard resource or action. When empty, no SES statement exists.
+- Effective permission is the role policy AND the beta permissions boundary `dev-platform-beta-lambda` (release-boundaries, output `beta_lambda_boundary_arn`). It is separate from the shared `dev-platform-lambda`, which is unchanged. The beta boundary allows only: the beta table `GetItem`, `PutItem`, `UpdateItem` (no index); SES send on `notify.ranikunlabs.com` and `dev-platform-beta-invite` with `ses:FromAddress = invite@notify.ranikunlabs.com`; and the beta functions' own log groups. Changing the identity, configuration set or FROM address needs a matching boundary change too. Creating the boundary is an administrator local apply of release-boundaries (Owner Gate).
 - Off by default: with `beta_infra_enabled = false` the plan creates nothing. The policy JSON outputs are still computed for review.
-- Enabling needs the Owner Apply gate. Do not set `beta_infra_enabled = true` in any environment without it. Enabling also needs `lambda_permissions_boundary_arn`, or the plan fails on purpose.
+- Enabling needs the Owner Apply gate. Do not set `beta_infra_enabled = true` in any environment without it. Enabling also needs `beta_permissions_boundary_arn` (release-boundaries output `beta_lambda_boundary_arn`), or the plan fails on purpose.
 - Before enabling, run U-10 in two steps:
   1. IAM policy simulator: an allow/deny matrix per role, covering each allowed action and key prefix and each explicit Deny. It must match the matrix in `tests/beta-devai.tftest.hcl`.
   2. One live DEV call, after the Owner Apply gate.
 - Not in this change: the Lambda functions themselves, the invocation path, alarms, and any SNS topic. Until the function PR lands, the roles have no caller.
+- Verification counts (#73), kept separate on purpose:
+  - New AWS resources created by merging this change: 0. Nothing is applied.
+  - Platform root plan with `beta_infra_enabled = false`: 0 resource changes (outputs may be added).
+  - release-boundaries plan: 1 addition, `aws_iam_policy.beta_lambda` (`dev-platform-beta-lambda`). It is not 0. The shared `dev-platform-lambda` policy: no change.
+  - The full plan of each root is therefore not 0 across the repo. Each root's count is stated above.
 - Teardown: deletion protection blocks `terraform destroy` of the table. Turn it off in a separate reviewed change first. This is intentional.
 
 ### Runbook: PITR 복원 시

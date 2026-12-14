@@ -18,6 +18,11 @@ output "core_task_boundary_arn" {
   value       = aws_iam_policy.core_task.arn
 }
 
+output "beta_lambda_boundary_arn" {
+  description = "ARN of the DevAI beta Lambda permissions boundary (dev-platform-beta-lambda). Set as beta_permissions_boundary_arn in the platform root (dev) after an administrator applies this root (Owner Gate)."
+  value       = aws_iam_policy.beta_lambda.arn
+}
+
 output "lambda_boundary_arn" {
   description = "ARN of the U-10 Lambda permissions boundary (dev-platform-lambda). Set as lambda_permissions_boundary_arn in the platform root (dev) after this root is applied."
   value       = aws_iam_policy.lambda.arn

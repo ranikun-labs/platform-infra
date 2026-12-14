@@ -5,6 +5,7 @@ mock_provider "aws" {
 }
 
 variables {
+  beta_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda"
   core_task_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-core-task"
   aws_region                         = "ap-northeast-2"
   aws_account_id                     = "111122223333"
@@ -128,8 +129,8 @@ run "beta_roles_boundary_and_trust" {
   }
 
   assert {
-    condition     = alltrue([for k, r in aws_iam_role.beta_devai : r.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"])
-    error_message = "Every beta Lambda role must use the dev-platform-lambda permissions boundary (sibling pattern)."
+    condition     = alltrue([for k, r in aws_iam_role.beta_devai : r.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda"])
+    error_message = "Every beta Lambda role must use the dev-platform-beta-lambda permissions boundary, not the shared dev-platform-lambda."
   }
 
   assert {
@@ -299,7 +300,7 @@ run "beta_ses_identity_requires_from_address" {
     beta_ses_from_address           = ""
   }
 
-  expect_failures = [aws_iam_role_policy.beta_devai]
+  expect_failures = [var.beta_ses_configuration_set_arn]
 }
 
 run "beta_ses_identity_requires_configuration_set" {
@@ -313,7 +314,7 @@ run "beta_ses_identity_requires_configuration_set" {
     beta_ses_configuration_set_arn  = ""
   }
 
-  expect_failures = [aws_iam_role_policy.beta_devai]
+  expect_failures = [var.beta_ses_configuration_set_arn]
 }
 
 run "beta_ses_configuration_set_rejects_wildcard" {
@@ -333,7 +334,20 @@ run "beta_ses_identity_rejects_wildcard" {
     beta_ses_identity_arn = "arn:aws:ses:ap-northeast-2:111122223333:identity/*"
   }
 
+  # Only the invalid input is reported: a validation that references an invalid variable is not evaluated.
   expect_failures = [var.beta_ses_identity_arn]
+}
+
+run "beta_ses_inputs_must_share_account_and_region" {
+  command = plan
+
+  variables {
+    beta_ses_identity_arn          = "arn:aws:ses:ap-northeast-2:999999999999:identity/example.com"
+    beta_ses_configuration_set_arn = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/dev-platform-beta-invite"
+    beta_ses_from_address          = "beta-noreply@example.com"
+  }
+
+  expect_failures = [var.beta_ses_configuration_set_arn]
 }
 
 run "beta_ses_from_address_rejects_wildcard" {
@@ -346,12 +360,26 @@ run "beta_ses_from_address_rejects_wildcard" {
   expect_failures = [var.beta_ses_from_address]
 }
 
-run "beta_enabled_requires_lambda_boundary" {
+run "beta_roles_isolated_from_shared_boundary" {
   command = plan
 
   variables {
     beta_infra_enabled              = true
-    lambda_permissions_boundary_arn = null
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k, r in aws_iam_role.beta_devai : r.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda" && r.permissions_boundary != "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"])
+    error_message = "Beta roles must use only the beta boundary, even when the shared lambda boundary input is set."
+  }
+}
+
+run "beta_enabled_requires_beta_boundary" {
+  command = plan
+
+  variables {
+    beta_infra_enabled            = true
+    beta_permissions_boundary_arn = null
   }
 
   expect_failures = [aws_iam_role.beta_devai]
