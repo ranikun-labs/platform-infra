@@ -46,3 +46,17 @@ Operational notes for idle scale-to-zero:
   2. One live DEV call, after the Owner Apply gate.
 - Not in this change: the Lambda functions themselves, the invocation path, alarms, and any SNS topic. Until the function PR lands, the roles have no caller.
 - Teardown: deletion protection blocks `terraform destroy` of the table. Turn it off in a separate reviewed change first. This is intentional.
+
+### Runbook: PITR 복원 시
+
+- Scope: any PITR restore of `dev-platform-devai-beta`.
+- Before re-enabling traffic, bulk-invalidate every unconsumed invite token that existed at restore time:
+  - `BetaInviteToken#` items.
+  - Invite-issued state on `BetaApplication#` items.
+- Then reissue the invites through the operator flow.
+- This needs an operator-run, one-off procedure with Owner approval. It adds no new infrastructure.
+- The beta Lambda functions stay off until this is done.
+
+### Known limitations
+
+- PITR 복원 시 소비된 초대 토큰이 부활할 위험이 있다. Owner가 이 위험을 수용했다(2026-12-14).
