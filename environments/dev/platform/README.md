@@ -31,3 +31,18 @@ Operational notes for idle scale-to-zero:
 - The plan action (`.github/actions/dev-terraform-plan`, called from the `plan` job in `dev-platform-plan.yml`) passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.
+
+## DevAI MCP Private Beta: table and Lambda roles (off by default)
+
+- What this adds, only when `beta_infra_enabled = true`:
+  - one DynamoDB table `dev-platform-devai-beta` (partition key `pk` only, no GSI, on-demand with the M-14 caps, TTL attribute `ttl`, PITR on, deletion protection on, AWS-owned key);
+  - four Lambda execution roles `dev-platform-devai-beta-{apply,operator,invite-accept,signup-link}-exec` with the platform Lambda permissions boundary, one inline policy each, and their `/aws/lambda/<function>` log groups (14 days).
+- Access is allow-listed by key prefix (`dynamodb:LeadingKeys`): `BetaApplication#`, `BetaInviteToken#`, `BetaInviteSend#`, `BetaSignupTicket#`. Every role carries an explicit Deny for Scan, Query, DeleteItem, batch, transaction, PartiQL, table admin, and any other table. The beta roles never reference the oauth-state, account-status, snapshot-session-revocation or identity-handoff tables.
+- SES is optional. `beta_ses_identity_arn` and `beta_ses_from_address` must be set together. When set, only the operator role gets `ses:SendEmail` and `ses:SendRawEmail` on that one identity, with `ses:FromAddress` pinned. When empty, no SES statement exists.
+- Off by default: with `beta_infra_enabled = false` the plan creates nothing. The policy JSON outputs are still computed for review.
+- Enabling needs the Owner Apply gate. Do not set `beta_infra_enabled = true` in any environment without it. Enabling also needs `lambda_permissions_boundary_arn`, or the plan fails on purpose.
+- Before enabling, run U-10 in two steps:
+  1. IAM policy simulator: an allow/deny matrix per role, covering each allowed action and key prefix and each explicit Deny. It must match the matrix in `tests/beta-devai.tftest.hcl`.
+  2. One live DEV call, after the Owner Apply gate.
+- Not in this change: the Lambda functions themselves, the invocation path, alarms, and any SNS topic. Until the function PR lands, the roles have no caller.
+- Teardown: deletion protection blocks `terraform destroy` of the table. Turn it off in a separate reviewed change first. This is intentional.

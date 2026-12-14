@@ -1,0 +1,323 @@
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+}
+
+variables {
+  core_task_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-core-task"
+  aws_region                         = "ap-northeast-2"
+  aws_account_id                     = "111122223333"
+  name_prefix                        = "test-dev"
+  vpc_id                             = "vpc-0123456789abcdef0"
+  private_subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+  public_subnet_ids                  = ["subnet-0123456789abcdef2", "subnet-0123456789abcdef3"]
+  cluster_arn                        = "arn:aws:ecs:ap-northeast-2:111122223333:cluster/test-dev"
+  namespace_id                       = "ns-0123456789abcdef0"
+  namespace_name                     = "dev.internal"
+  certificate_arn                    = "arn:aws:acm:ap-northeast-2:111122223333:certificate/11111111-1111-1111-1111-111111111111"
+  alb_ingress_cidrs                  = ["192.0.2.0/24"]
+  gateway_readiness_path             = "/actuator/health/readiness"
+  gateway_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/gateway"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+  core_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+}
+
+# DevAI MCP Private Beta (beta_infra_enabled). Plan only with the mock provider: no AWS calls, no apply.
+# Policy JSON outputs are computed even when off, so the matrix runs below read them from the off-plan as well.
+
+run "beta_off_by_default_creates_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_dynamodb_table.beta_devai) == 0 && length(aws_iam_role.beta_devai) == 0 && length(aws_iam_role_policy.beta_devai) == 0 && length(aws_cloudwatch_log_group.beta_devai) == 0
+    error_message = "beta_infra_enabled defaults to false: no beta table, role, role policy or log group may be planned."
+  }
+
+  assert {
+    condition     = output.beta_devai_table_name == null && length(output.beta_devai_role_arns) == 0 && length(output.beta_devai_policy_json) == 4
+    error_message = "Off: no table name and no role ARNs. The four policy documents are still computed for review."
+  }
+}
+
+run "beta_enabled_creates_one_table_and_four_roles" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.beta_devai) == 1 && length(aws_iam_role.beta_devai) == 4 && length(aws_iam_role_policy.beta_devai) == 4 && length(aws_cloudwatch_log_group.beta_devai) == 4
+    error_message = "Enabled: exactly 1 table, 4 roles, 4 role policies and 4 log groups."
+  }
+
+  assert {
+    condition     = sort(keys(aws_iam_role.beta_devai)) == sort(["apply", "operator", "invite_accept", "signup_link"])
+    error_message = "Role keys must be apply, operator, invite_accept, signup_link."
+  }
+
+  assert {
+    condition     = aws_iam_role.beta_devai["apply"].name == "dev-platform-devai-beta-apply-exec" && aws_iam_role.beta_devai["operator"].name == "dev-platform-devai-beta-operator-exec" && aws_iam_role.beta_devai["invite_accept"].name == "dev-platform-devai-beta-invite-accept-exec" && aws_iam_role.beta_devai["signup_link"].name == "dev-platform-devai-beta-signup-link-exec"
+    error_message = "Role names follow <env>-platform-devai-beta-<function>-exec (sibling U-10 naming)."
+  }
+}
+
+run "beta_table_shape_matches_section_17_2_conventions" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.beta_devai[0].name == "dev-platform-devai-beta" && aws_dynamodb_table.beta_devai[0].hash_key == "pk" && aws_dynamodb_table.beta_devai[0].range_key == null && length(aws_dynamodb_table.beta_devai[0].global_secondary_index) == 0
+    error_message = "Beta table: name dev-platform-devai-beta, partition key pk only, no sort key, no GSI."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.beta_devai[0].attribute) == 1 && alltrue([for a in aws_dynamodb_table.beta_devai[0].attribute : a.name == "pk" && a.type == "S"])
+    error_message = "Only one key attribute: pk (S). No other attribute definitions."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.beta_devai[0].billing_mode == "PAY_PER_REQUEST" && aws_dynamodb_table.beta_devai[0].on_demand_throughput[0].max_read_request_units == 100 && aws_dynamodb_table.beta_devai[0].on_demand_throughput[0].max_write_request_units == 20
+    error_message = "PAY_PER_REQUEST with the M-14 on-demand caps (100 RRU, 20 WRU)."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.beta_devai[0].ttl[0].attribute_name == "ttl" && aws_dynamodb_table.beta_devai[0].ttl[0].enabled == true
+    error_message = "TTL attribute must be ttl and enabled."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.beta_devai[0].point_in_time_recovery[0].enabled == true && aws_dynamodb_table.beta_devai[0].deletion_protection_enabled == true && length(aws_dynamodb_table.beta_devai[0].server_side_encryption) == 0
+    error_message = "PITR and deletion protection on; no customer SSE block (AWS-owned key, DEC-117, as dynamodb-platform.tf)."
+  }
+}
+
+run "beta_roles_boundary_and_trust" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k, r in aws_iam_role.beta_devai : r.permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"])
+    error_message = "Every beta Lambda role must use the dev-platform-lambda permissions boundary (sibling pattern)."
+  }
+
+  assert {
+    condition     = alltrue([for k, r in aws_iam_role.beta_devai : jsondecode(r.assume_role_policy).Statement[0].Principal.Service == ["lambda.amazonaws.com"] && jsondecode(r.assume_role_policy).Statement[0].Action == ["sts:AssumeRole"]])
+    error_message = "Every beta role must be assumable only by lambda.amazonaws.com."
+  }
+}
+
+# Matrix: the exact set of (action, key prefix) pairs each role may use. Anything else is implicitly denied.
+run "beta_allowed_action_and_prefix_matrix_per_role" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition = alltrue([for k, want in {
+      apply = ["dynamodb:GetItem BetaApplication#*", "dynamodb:PutItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
+      operator = [
+        "dynamodb:GetItem BetaApplication#*", "dynamodb:PutItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*",
+        "dynamodb:GetItem BetaInviteToken#*", "dynamodb:PutItem BetaInviteToken#*", "dynamodb:UpdateItem BetaInviteToken#*",
+        "dynamodb:GetItem BetaInviteSend#*", "dynamodb:PutItem BetaInviteSend#*", "dynamodb:UpdateItem BetaInviteSend#*",
+      ]
+      invite_accept = ["dynamodb:GetItem BetaInviteToken#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*", "dynamodb:PutItem BetaSignupTicket#*"]
+      signup_link   = ["dynamodb:GetItem BetaSignupTicket#*", "dynamodb:PutItem BetaSignupTicket#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
+    } : toset(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : [for a in try(s.Action, []) : [for p in try(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], []) : "${a} ${p}"] if s.Effect == "Allow" && startswith(a, "dynamodb:")]])) == toset(want)])
+    error_message = "Allowed (action, prefix) pairs per role must equal the matrix exactly (apply: BetaApplication# only; invite-accept: no PutItem on BetaApplication#; signup-link: no BetaInviteToken#)."
+  }
+
+  assert {
+    condition     = !strcontains(output.beta_devai_policy_json["apply"], "BetaInviteToken") && !strcontains(output.beta_devai_policy_json["apply"], "BetaInviteSend") && !strcontains(output.beta_devai_policy_json["apply"], "BetaSignupTicket")
+    error_message = "Counterexample: beta-apply has no access to BetaInviteToken#, BetaInviteSend# or BetaSignupTicket#."
+  }
+
+  assert {
+    condition     = !contains(flatten([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : [for a in try(s.Action, []) : "${a} ${try(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"][0], "")}" if s.Effect == "Allow"]]), "dynamodb:PutItem BetaApplication#*")
+    error_message = "Counterexample: invite-accept cannot PutItem BetaApplication#."
+  }
+
+  assert {
+    condition     = !strcontains(output.beta_devai_policy_json["signup_link"], "BetaInviteToken") && !strcontains(output.beta_devai_policy_json["signup_link"], "BetaInviteSend")
+    error_message = "signup-link has no access to invite tokens or invite sends."
+  }
+}
+
+run "beta_denies_present_in_every_role" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : alltrue([for a in [
+      "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
+      "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement",
+      "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction",
+    ] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
+    error_message = "Every beta role must explicitly deny DeleteItem, Scan, Query, BatchGetItem, BatchWriteItem, TransactWriteItems, TransactGetItems and the PartiQL actions."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : length([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s if s.Effect == "Deny" && try(contains(s.NotResource, "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta"), false) && contains(s.Action, "dynamodb:*")]) == 1])
+    error_message = "Every beta role must deny all dynamodb actions on any resource other than the beta table (NotResource)."
+  }
+}
+
+run "beta_policies_never_reference_other_platform_tables" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.beta_devai_policy_json : !strcontains(p, "oauth-state") && !strcontains(p, "account-status") && !strcontains(p, "snapshot-session-revocation") && !strcontains(p, "identity-handoff")])
+    error_message = "No beta policy may reference the oauth-state, account-status, snapshot-session-revocation or identity-handoff table ARNs."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.beta_devai_policy_json : alltrue([for s in jsondecode(p).Statement : s.Sid == "OwnLogGroupWrite" || s.Sid == "SesSendFromOneIdentity" || s.Sid == "DenyForbiddenDataActions" || s.Sid == "DenyAllOtherTables" || try(contains(s.Resource, "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta"), false)])])
+    error_message = "Every Allow statement must be scoped to the beta table only (or to the own log group)."
+  }
+}
+
+run "beta_log_groups_scoped_to_own_function" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition = alltrue([for k, fn in {
+      apply         = "dev-platform-devai-beta-apply"
+      operator      = "dev-platform-devai-beta-operator"
+      invite_accept = "dev-platform-devai-beta-invite-accept"
+      signup_link   = "dev-platform-devai-beta-signup-link"
+    } : jsondecode(output.beta_devai_policy_json[k]).Statement[0].Resource == ["arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/${fn}:*"] && jsondecode(output.beta_devai_policy_json[k]).Statement[0].Action == ["logs:CreateLogStream", "logs:PutLogEvents"]])
+    error_message = "Each role: CreateLogStream and PutLogEvents only, on its own /aws/lambda/<function>:* group."
+  }
+}
+
+run "beta_ses_absent_when_identity_empty" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.beta_devai_policy_json : !strcontains(p, "\"ses:")])
+    error_message = "beta_ses_identity_arn defaults to empty: no SES statement in any beta role."
+  }
+}
+
+run "beta_ses_scoped_to_one_identity_and_from_address" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    beta_ses_identity_arn           = "arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"
+    beta_ses_from_address           = "beta-noreply@example.com"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if startswith(try(s.Action[0], ""), "ses:")]) == 1
+    error_message = "Operator role: exactly one SES statement when the identity is set."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Resource == ["arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"] && s.Condition.StringEquals["ses:FromAddress"] == "beta-noreply@example.com" && s.Action == ["ses:SendEmail", "ses:SendRawEmail"] if startswith(try(s.Action[0], ""), "ses:")])
+    error_message = "SES statement: SendEmail and SendRawEmail only, on the one identity ARN, with ses:FromAddress pinned."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : !strcontains(output.beta_devai_policy_json[k], "\"ses:")])
+    error_message = "SES is only granted to the operator role."
+  }
+}
+
+run "beta_ses_identity_requires_from_address" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    beta_ses_identity_arn           = "arn:aws:ses:ap-northeast-2:111122223333:identity/example.com"
+    beta_ses_from_address           = ""
+  }
+
+  expect_failures = [aws_iam_role_policy.beta_devai]
+}
+
+run "beta_ses_identity_rejects_wildcard" {
+  command = plan
+
+  variables {
+    beta_ses_identity_arn = "arn:aws:ses:ap-northeast-2:111122223333:identity/*"
+  }
+
+  expect_failures = [var.beta_ses_identity_arn]
+}
+
+run "beta_ses_from_address_rejects_wildcard" {
+  command = plan
+
+  variables {
+    beta_ses_from_address = "*@example.com"
+  }
+
+  expect_failures = [var.beta_ses_from_address]
+}
+
+run "beta_enabled_requires_lambda_boundary" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = null
+  }
+
+  expect_failures = [aws_iam_role.beta_devai]
+}
