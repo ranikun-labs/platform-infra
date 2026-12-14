@@ -708,10 +708,13 @@ CHECKER = HERE / "check_g5_admin_trust.py"
 G5_README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
 SUB = "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:"
 OTHER_REPO_SUB = "repo:ranikun-labs@211108135/other-repo@999:environment:"
-PROVIDER = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
-ADMIN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-ci"
-ADMIN_OLD_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-ci-old"
-PLAN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-plan"
+EXPECTED_ACCT = "000000000000"
+OTHER_ACCT = "111111111111"
+PROVIDER = f"arn:aws:iam::{EXPECTED_ACCT}:oidc-provider/token.actions.githubusercontent.com"
+ADMIN_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-ci"
+ADMIN_OLD_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-ci-old"
+ADMIN_OTHER_ACCT_ARN = f"arn:aws:iam::{OTHER_ACCT}:role/ranikun-dev-terraform-ci"
+PLAN_ARN = f"arn:aws:iam::{EXPECTED_ACCT}:role/ranikun-dev-terraform-plan"
 
 
 def statement(*envs, action="sts:AssumeRoleWithWebIdentity", provider=PROVIDER, aud="sts.amazonaws.com",
@@ -745,8 +748,13 @@ def lookup(*events):
     return {"Events": [event(name, arn, SUB + env, err) for name, arn, env, err in events]}
 
 
-def run_checker(mode, payload):
-    return subprocess.run(["python3", "-I", str(CHECKER), mode], input=json.dumps(payload),
+def run_checker(mode, payload, acct=EXPECTED_ACCT):
+    """Run the checker with EXPECTED_AWS_ACCOUNT_ID=acct (None = unset). A str payload is sent verbatim."""
+    env = {k: v for k, v in os.environ.items() if k != "EXPECTED_AWS_ACCOUNT_ID"}
+    if acct is not None:
+        env["EXPECTED_AWS_ACCOUNT_ID"] = acct
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(["python3", "-I", str(CHECKER), mode], input=text, env=env,
                           capture_output=True, text=True, check=False)
 
 
@@ -867,8 +875,7 @@ class G5AdminTrustCheckerTest(unittest.TestCase):
         self.assertEqual(r.stdout.splitlines()[-1], "UNKNOWN")
 
     def test_cloudtrail_malformed_input_is_not_pass(self):
-        r = subprocess.run(["python3", "-I", str(CHECKER), "cloudtrail"], input="{not json",
-                           capture_output=True, text=True, check=False)
+        r = run_checker("cloudtrail", "{not json")
         self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
 
     def test_cloudtrail_success_on_admin_dev_plan_still_fails_with_unknown_event(self):
@@ -876,6 +883,44 @@ class G5AdminTrustCheckerTest(unittest.TestCase):
             event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan"),
             event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", req=False)]})
         self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+
+
+    # --- RPL-499 MAJOR-01 residual: account binding (other-account counterexamples must not PASS or FAIL) ---
+
+    def test_trust_provider_of_other_account_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", provider=(
+            f"arn:aws:iam::{OTHER_ACCT}:oidc-provider/token.actions.githubusercontent.com"))))
+
+    def test_cloudtrail_same_name_role_in_other_account_only_is_no_evidence(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_OTHER_ACCT_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_other_account_success_does_not_block_correct_account_denial(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_OTHER_ACCT_ARN, SUB + "dev-plan"),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+        self.assertIn("events counted: 1", r.stdout)
+
+    def test_caller_account_mismatch_fails(self):
+        r = run_checker("caller", {"Account": OTHER_ACCT})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+        self.assertNotIn(OTHER_ACCT, r.stdout)
+        self.assertNotIn(EXPECTED_ACCT, r.stdout)
+
+    def test_caller_account_match_passes(self):
+        r = run_checker("caller", {"Account": EXPECTED_ACCT})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    def test_cloudtrail_malformed_subject_on_admin_role_is_unknown(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, "not-a-github-subject", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
+
+    def test_missing_expected_account_is_unknown_not_pass(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply"), acct=None)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
 
 
 class G5RunbookVerificationTest(unittest.TestCase):
