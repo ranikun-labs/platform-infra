@@ -345,14 +345,26 @@ jobs:
             echo "terraform apply 실패(exit ${status}). 상세는 비공개 S3 prefix의 apply 로그를 참조한다. 원문은 공개 로그에 쓰지 않는다." >&2
             exit "$status"
           fi
-          echo 'terraform apply 완료(exit 0). 상세 로그는 비공개 S3 prefix에 저장했다.'
+          echo 'terraform apply 완료(exit 0). 로그 보관 결과는 다음 단계에서 확인한다.'
       - name: Keep the private apply and init logs in the state bucket (no output printed)
+        # 보관(retained): apply-init, apply 로그는 업로드가 성공한 뒤에만 "보관했다"고 출력한다. state 버킷의 비공개 prefix에 있다.
+        # 폐기(discarded): 비어 있는 로그와 reviewed/ 아래 사본 등 나머지 러너 임시 파일은 올리지 않는다. job 종료 시 러너 임시 경로와 함께 정리된다.
         if: ${{ always() && steps.settings-role.outcome == 'success' }}
         run: |
           set -euo pipefail
           prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           for name in apply-init apply; do
             file="${RUNNER_TEMP}/${name}.txt"
-            [[ -s "$file" ]] || continue
-            aws s3 cp --no-progress -- "$file" "s3://${STATE_BUCKET}/${prefix}.${name}-log.txt"
+            if [[ ! -s "$file" ]]; then
+              echo "비어 있는 ${name} 로그는 보관하지 않고 폐기한다(러너 임시 경로, job 종료 시 정리)."
+              continue
+            fi
+            status=0
+            # 업로드 출력은 버린다. 실패 시 메시지는 고정 문구와 종료 코드만 쓴다.
+            aws s3 cp --no-progress -- "$file" "s3://${STATE_BUCKET}/${prefix}.${name}-log.txt" >/dev/null 2>&1 || status=$?
+            if [[ "$status" -ne 0 ]]; then
+              echo "비공개 ${name} 로그 업로드 실패(exit ${status}). 이 로그는 보관되지 않았다. 원문은 공개 로그에 쓰지 않는다." >&2
+              exit "$status"
+            fi
+            echo "비공개 ${name} 로그를 S3 비공개 prefix에 보관했다(내용은 출력하지 않는다)."
           done

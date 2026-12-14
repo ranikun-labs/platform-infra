@@ -25,15 +25,16 @@ if ! jq -e '
   type == "object"
   and ((.format_version // "") | type == "string" and startswith("1."))
   and ((.planned_values // null) | type == "object")
-  and (((.resource_changes // []) | type) == "array")
+  and (if has("resource_changes") then (.resource_changes | type) == "array" else true end)
   and ([(.resource_changes // [])[] | ((.address | type) == "string") and ((.change.actions | type) == "array")] | all)
 ' "$plan_json" >/dev/null 2>&1; then
   echo 'settings_plan_summary: bad structure (not a Terraform plan JSON with format 1.x).' >&2
   exit 3
 fi
+# Exact match on the whole actions array. A joined string would let ["create,delete"] (one element) pass as a replace.
 unsupported=$(jq -r '
-  [(.resource_changes // [])[] | .change.actions | sort | join(",")]
-  | map(select(. != "no-op" and . != "read" and . != "create" and . != "update" and . != "delete" and . != "create,delete"))
+  def supported: [["no-op"], ["read"], ["create"], ["update"], ["delete"], ["create", "delete"], ["delete", "create"]];
+  [(.resource_changes // [])[] | .change.actions as $a | select(supported | any(. == $a) | not)]
   | length
 ' "$plan_json")
 if [[ "$unsupported" != 0 ]]; then
@@ -49,7 +50,7 @@ jq -r '
     elif .change.actions == ["create"] then "create"
     elif .change.actions == ["update"] then "update"
     elif .change.actions == ["delete"] then "delete"
-    elif (.change.actions | sort) == ["create", "delete"] then "replace"
+    elif (.change.actions == ["create", "delete"] or .change.actions == ["delete", "create"]) then "replace"
     elif .change.actions == ["no-op"] then "no-op"
     else "other" end;
   def hint($k; $bv; $av):

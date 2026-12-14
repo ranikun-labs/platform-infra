@@ -930,5 +930,88 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
         self.assertNotIn("pull_request", self.apply)
 
 
+SUPPORTED_ACTIONS = [
+    (["no-op"], "no-op"),
+    (["read"], None),
+    (["create"], "create"),
+    (["update"], "update"),
+    (["delete"], "delete"),
+    (["create", "delete"], "replace"),
+    (["delete", "create"], "replace"),
+]
+
+
+def action_plan(actions, rtype="github_repository"):
+    return {
+        "format_version": "1.2",
+        "planned_values": {},
+        "resource_changes": [{"address": f"{rtype}.dev", "type": rtype, "change": {"actions": actions}}],
+    }
+
+
+class SummaryActionContractTest(unittest.TestCase):
+    """Exact array matching for change.actions, and a strict type check for resource_changes."""
+
+    def test_non_array_resource_changes_is_bad_structure(self):
+        # false and null used to pass: jq's `//` turns both into [], so a broken plan looked like a no-op (exit 0).
+        for value in ("abc", {"x": 1}, False, None, 0, True):
+            with self.subTest(value=value):
+                plan = {"format_version": "1.2", "planned_values": {}, "resource_changes": value}
+                code, out, err = summarize(plan)
+                self.assertEqual(code, 3)
+                self.assertEqual(out, "")
+                self.assertIn("bad structure", err)
+
+    def test_missing_resource_changes_is_still_a_zero_change_plan(self):
+        code, out, _ = summarize({"format_version": "1.2", "planned_values": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("| no-op | 0 |", out)
+
+    def test_each_supported_actions_array_is_accepted_and_classified(self):
+        for actions, kind in SUPPORTED_ACTIONS:
+            with self.subTest(actions=actions):
+                code, out, err = summarize(action_plan(actions))
+                self.assertEqual(code, 0, err)
+                self.assertIn("| other | 0 |", out)
+                if kind is not None:
+                    self.assertIn(f"| {kind} | 1 |", out)
+
+    def test_unsupported_actions_arrays_exit_4(self):
+        # ["create,delete"] is one element holding a comma. A joined-string check let it through as a replace.
+        for actions in (["update", "delete"], ["create", "update"], ["create,delete"], ["delete", "delete"],
+                        ["create", "delete", "create"], ["forget"], []):
+            with self.subTest(actions=actions):
+                code, out, err = summarize(action_plan(actions))
+                self.assertEqual(code, 4)
+                self.assertEqual(out, "")
+                self.assertIn("unsupported action", err)
+
+
+class ApplyLogUploadOrderTest(unittest.TestCase):
+    """The apply job may say a log is kept only after its S3 upload succeeded, and must say which logs are discarded."""
+
+    def setUp(self):
+        self.apply_job = jobs(read(WORKFLOWS / "dev-github-settings-apply.yml"))["apply"]
+        start = self.apply_job.index("- name: Keep the private apply and init logs")
+        self.upload = self.apply_job[start:]
+        self.apply_step = self.apply_job[self.apply_job.index("- name: Apply the reviewed plan file"):start]
+
+    def test_kept_message_is_printed_only_after_a_checked_upload(self):
+        self.assertLess(self.upload.index("aws s3 cp"), self.upload.index("S3 비공개 prefix에 보관했다"))
+        self.assertIn('|| status=$?', self.upload)
+        self.assertIn('if [[ "$status" -ne 0 ]]; then', self.upload)
+        self.assertIn('exit "$status"', self.upload)
+        self.assertIn("업로드 실패", self.upload)
+
+    def test_apply_step_no_longer_claims_the_log_is_saved(self):
+        self.assertNotIn("저장했다", self.apply_step)
+        self.assertNotIn("보관했다", self.apply_step)
+
+    def test_discarded_logs_are_named_as_runner_local_and_deleted_at_job_end(self):
+        self.assertIn("폐기", self.upload)
+        self.assertIn("job 종료 시", self.upload)
+        self.assertNotIn("저장했다", self.upload)
+
+
 if __name__ == "__main__":
     unittest.main()
