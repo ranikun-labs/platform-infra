@@ -150,16 +150,18 @@ run "beta_allowed_action_and_prefix_matrix_per_role" {
 
   assert {
     condition = alltrue([for k, want in {
-      apply = ["dynamodb:GetItem BetaApplication#*", "dynamodb:PutItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
+      # Evidence: oh-my-ai PR #452 (see the evidence table in the PR description). Every pair has a code call.
+      apply = ["dynamodb:GetItem BetaApplication#*", "dynamodb:PutItem BetaApplication#*"]
       operator = [
-        "dynamodb:GetItem BetaApplication#*", "dynamodb:PutItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*",
-        "dynamodb:GetItem BetaInviteToken#*", "dynamodb:PutItem BetaInviteToken#*", "dynamodb:UpdateItem BetaInviteToken#*",
+        "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*",
+        "dynamodb:PutItem BetaInviteToken#*",
         "dynamodb:GetItem BetaInviteSend#*", "dynamodb:PutItem BetaInviteSend#*", "dynamodb:UpdateItem BetaInviteSend#*",
+        "dynamodb:PutItem BetaSignupTicket#*",
       ]
       invite_accept = ["dynamodb:GetItem BetaInviteToken#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*", "dynamodb:PutItem BetaSignupTicket#*"]
-      signup_link   = ["dynamodb:GetItem BetaSignupTicket#*", "dynamodb:PutItem BetaSignupTicket#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
+      signup_link   = ["dynamodb:GetItem BetaSignupTicket#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
     } : toset(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : [for a in try(s.Action, []) : [for p in try(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], []) : "${a} ${p}"] if s.Effect == "Allow" && startswith(a, "dynamodb:")]])) == toset(want)])
-    error_message = "Allowed (action, prefix) pairs per role must equal the matrix exactly (apply: BetaApplication# only; invite-accept: no PutItem on BetaApplication#; signup-link: no BetaInviteToken#)."
+    error_message = "Allowed (action, prefix) pairs per role must equal the evidence matrix exactly (apply: no UpdateItem; operator: no PutItem on BetaApplication#; invite-accept: no PutItem on BetaApplication#; signup-link: no PutItem on BetaSignupTicket#)."
   }
 
   assert {
@@ -189,15 +191,40 @@ run "beta_denies_present_in_every_role" {
   assert {
     condition = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : alltrue([for a in [
       "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
-      "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement",
-      "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction",
+      "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete",
     ] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
-    error_message = "Every beta role must explicitly deny DeleteItem, Scan, Query, BatchGetItem, BatchWriteItem, TransactWriteItems, TransactGetItems and the PartiQL actions."
+    error_message = "Every beta role must explicitly deny DeleteItem, Scan, Query, BatchGetItem, BatchWriteItem and the four PartiQL actions (real IAM names)."
   }
 
   assert {
     condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : length([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s if s.Effect == "Deny" && try(contains(s.NotResource, "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta"), false) && contains(s.Action, "dynamodb:*")]) == 1])
     error_message = "Every beta role must deny all dynamodb actions on any resource other than the beta table (NotResource)."
+  }
+}
+
+# No beta role uses a transaction (PR #452 makes none). Transactions are authorized per item action, so the transactional
+# calls are denied by DenyTransactionalItemCalls, and no Allow may grant a transaction-related action or ConditionCheckItem.
+run "beta_no_transaction_path_and_no_non_iam_action_names" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : !anytrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : contains(["dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems", "dynamodb:TransactGetItems", "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement", "dynamodb:ExecuteTransaction"], a) || startswith(a, "dynamodb:PartiQL")])])])
+    error_message = "No beta role may Allow ConditionCheckItem, a transaction action, or a PartiQL action (none is used by PR #452)."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : anytrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Sid == "DenyTransactionalItemCalls" && s.Effect == "Deny" && contains(s.Action, "dynamodb:PutItem") && contains(s.Action, "dynamodb:UpdateItem") && try(contains(keys(s.Condition["ForAnyValue:StringEquals"]), "dynamodb:EnclosingOperation"), false)])])
+    error_message = "Every beta role must deny item actions inside TransactWriteItems or TransactGetItems (EnclosingOperation)."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : !strcontains(output.beta_devai_policy_json[k], "\"dynamodb:TransactWriteItems\"") && !strcontains(output.beta_devai_policy_json[k], "\"dynamodb:ExecuteStatement\"")])
+    error_message = "TransactWriteItems and ExecuteStatement are not IAM actions: a Deny on them matches nothing. Use the item actions with EnclosingOperation and the PartiQL* actions."
   }
 }
 

@@ -21,14 +21,22 @@ locals {
   beta_log_group_arn = { for k, fn in local.beta_functions : k => "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:/aws/lambda/${fn}:*" }
 
   # Allow specs: one entry per Sid. Each Sid has one action set and one prefix set, so actions never leak across prefixes.
+  # Each action is backed by a call in oh-my-ai PR #452 (feat/RPL-464-beta-invite-modules). Evidence table: PR description.
+  # No transactional call exists in #452, so no transactional allow is granted (see DenyTransactionalItemCalls).
   beta_allow_specs = {
     apply = [
-      { sid = "ApplicationReadWrite", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaApplication#*"] },
+      # application-store.mjs: putIfAbsent (submit), get (idempotent re-read, status view). No UpdateItem path.
+      { sid = "ApplicationGetPut", actions = ["dynamodb:GetItem", "dynamodb:PutItem"], prefixes = ["BetaApplication#*"] },
     ]
     operator = [
-      { sid = "OperatorApplicationReadWrite", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaApplication#*"] },
-      { sid = "OperatorInviteTokenReadWrite", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaInviteToken#*"] },
-      { sid = "OperatorInviteSendReadWrite", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaInviteSend#*"] },
+      # operator.mjs reissue/recover (get, updateIf, rollback), invite-send.mjs (get, updateIf), decideApplication (updateIf).
+      { sid = "OperatorApplicationGetUpdate", actions = ["dynamodb:GetItem", "dynamodb:UpdateItem"], prefixes = ["BetaApplication#*"] },
+      # operator.mjs:172 and invite-store.mjs:63 (issue): putIfAbsent of the token lookup. Never read or updated.
+      { sid = "OperatorInviteTokenPut", actions = ["dynamodb:PutItem"], prefixes = ["BetaInviteToken#*"] },
+      # invite-send.mjs:83 putIfAbsent, :92 and :136 get, :60 updateIf.
+      { sid = "OperatorInviteSendGetPutUpdate", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaInviteSend#*"] },
+      # operator.mjs:245 putIfAbsent: Owner-triggered ticket replacement (recoverSignupTicket). Confirmed in PR #452.
+      { sid = "OperatorSignupTicketPut", actions = ["dynamodb:PutItem"], prefixes = ["BetaSignupTicket#*"] },
     ]
     invite_accept = [
       { sid = "InviteAcceptTokenGet", actions = ["dynamodb:GetItem"], prefixes = ["BetaInviteToken#*"] },
@@ -36,7 +44,8 @@ locals {
       { sid = "InviteAcceptSignupTicketPut", actions = ["dynamodb:PutItem"], prefixes = ["BetaSignupTicket#*"] },
     ]
     signup_link = [
-      { sid = "SignupLinkTicketGetPut", actions = ["dynamodb:GetItem", "dynamodb:PutItem"], prefixes = ["BetaSignupTicket#*"] },
+      # signup-store.mjs:27 get. No ticket write in this role: tickets are written by invite_accept and operator only.
+      { sid = "SignupLinkTicketGet", actions = ["dynamodb:GetItem"], prefixes = ["BetaSignupTicket#*"] },
       { sid = "SignupLinkApplicationGetUpdate", actions = ["dynamodb:GetItem", "dynamodb:UpdateItem"], prefixes = ["BetaApplication#*"] },
     ]
   }
@@ -53,18 +62,20 @@ locals {
     }
   }] }
 
-  # Real IAM action names. There is no "PartiQL*" prefix action: PartiQL is ExecuteStatement, BatchExecuteStatement, ExecuteTransaction.
+  # Real IAM action names (AWS service authorization reference, DynamoDB actions table). TransactWriteItems,
+  # TransactGetItems, ExecuteStatement, BatchExecuteStatement and ExecuteTransaction are NOT IAM actions: a Deny on them
+  # matches nothing. Transactions are authorized per item action, so they are denied by DenyTransactionalItemCalls below.
+  # PartiQL is authorized as PartiQLSelect, PartiQLInsert, PartiQLUpdate and PartiQLDelete.
   beta_denied_data_actions = [
     "dynamodb:DeleteItem",
     "dynamodb:Scan",
     "dynamodb:Query",
     "dynamodb:BatchGetItem",
     "dynamodb:BatchWriteItem",
-    "dynamodb:TransactWriteItems",
-    "dynamodb:TransactGetItems",
-    "dynamodb:ExecuteStatement",
-    "dynamodb:BatchExecuteStatement",
-    "dynamodb:ExecuteTransaction",
+    "dynamodb:PartiQLSelect",
+    "dynamodb:PartiQLInsert",
+    "dynamodb:PartiQLUpdate",
+    "dynamodb:PartiQLDelete",
     "dynamodb:DeleteTable",
     "dynamodb:UpdateTable",
     "dynamodb:UpdateTimeToLive",
@@ -76,6 +87,15 @@ locals {
       Effect   = "Deny"
       Action   = local.beta_denied_data_actions
       Resource = [local.beta_table_arn]
+    },
+    {
+      # Item actions made inside a transaction carry dynamodb:EnclosingOperation. No beta role uses transactions, so an
+      # explicit Deny on those calls is the enforcement. A Deny does not cancel a needed path: none exists in PR #452.
+      Sid       = "DenyTransactionalItemCalls"
+      Effect    = "Deny"
+      Action    = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
+      Resource  = [local.beta_table_arn]
+      Condition = { "ForAnyValue:StringEquals" = { "dynamodb:EnclosingOperation" = ["TransactWriteItems", "TransactGetItems"] } }
     },
     {
       # Any dynamodb action on any table other than this one (NotResource), for every beta role.
