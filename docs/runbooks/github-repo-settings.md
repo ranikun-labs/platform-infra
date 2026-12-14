@@ -165,7 +165,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
    - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다.
    - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(`dev_ruleset_ids`가 비어 있으면 나오지 않아야 한다). 승인하지 않는다.
    - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
-3. 2번 조건을 만족하고(import만 또는 변경 0), 0~0-2번 확인이 끝났으면 apply를 승인한다. 확인 전에는 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
+3. 2번 조건을 만족하고(import만 또는 변경 0), 0~0-2번 확인이 끝났고, 내려받은 `.txt`·`.json`의 SHA-256이 plan job Job Summary의 `SHA-256(상세 .txt)`·`SHA-256(plan .json)` 값과 같을 때만 apply를 승인한다(S3에 저장된 digest와 비교하지 않는다). 확인 전에는 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
 
 ## 9. 승인 대기가 길어질 때
 
@@ -213,11 +213,11 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - `prevent_destroy`와 `ignore_changes`는 1단계 리소스 범위를 제한한다. 기본값이 실제 설정과 다르면 첫 plan에 나온다. 승인하지 않는다.
 - PR 단계에서는 plan을 실행하지 않는다. 실제 변경은 수동 실행의 Job Summary에서 본다.
 - apply 승인이 두 번 필요하다(plan job, apply job).
-- plan 파일과 상세는 Artifact로 넘기지 않는다(공개 저장소). apply workflow의 plan job이 state 버킷의 `plans/github-settings/<run>-<attempt>.(tfplan|txt|json|sha256)`에 둔다.
+- plan 파일과 상세는 Artifact로 넘기지 않는다(공개 저장소). apply workflow의 plan job이 state 버킷의 `plans/github-settings/<run>-<attempt>.(tfplan|txt|json)`에 둔다.
 - 로그 저장: apply workflow의 plan job은 `init-log.txt`, `plan-log.txt`를, apply job은 `apply-init-log.txt`, `apply-log.txt`를 같은 prefix에 저장한다(실패해도 저장한다). 보고 전용 plan workflow(`dev-github-settings-plan.yml`)는 로그를 저장하지 않는다. 그 실패 로그는 러너에서 폐기된다(한계).
 - 공개 로그에는 고정 문구와 종료 코드만 남는다. 원문과 오류 제목은 공개하지 않는다.
 - 상세 확인(AWS 접근 권한이 있는 Owner): plan job Job Summary의 `SHA-256(상세 .txt)`와 `SHA-256(plan .json)`을 적어 두고, `aws s3 cp "s3://$STATE_BUCKET/plans/github-settings/<run>-<attempt>.txt" plan.txt`로 받은 파일의 digest가 같은지 `sha256sum plan.txt`로 확인한다. `STATE_BUCKET`은 state 버킷 이름을 담은 변수다.
-- 무결성: S3의 `.txt`·`.json`·`.sha256`은 tfplan과 같은 쓰기 경계에 있어 함께 바뀔 수 있다. 그래서 `.sha256` 파일은 신뢰 근거가 아니다. 신뢰 근거는 plan job의 Job Summary와 job output의 digest다. apply job은 `.txt`·`.json`을 내려받아 이 digest와 대조하고, 어긋나면 apply 전에 멈춘다(필수 선행 조건).
+- 무결성: S3의 `.txt`·`.json`은 tfplan과 같은 쓰기 경계에 있어 함께 바뀔 수 있다. 그래서 S3에 저장된 어떤 digest 파일도 신뢰 근거가 아니며, plan job은 digest 목록 파일을 S3에 올리지 않는다. 신뢰 근거는 plan job의 Job Summary와 job output의 digest다. apply job은 `.txt`·`.json`을 내려받아 이 digest와 대조하고, 어긋나면 apply 전에 멈춘다(필수 선행 조건).
 - 파일에는 비밀값이 없다(App 개인키와 토큰은 `ephemeral`로 빠진다). state 값은 plan 상세에 포함될 수 있으므로 버킷 접근 범위를 Owner가 확인한다.
 - prefix 권한(`plans/github-settings/*`)은 IAM root 변경을 Owner가 apply한 뒤에만 작동한다(선행 apply 필요).
 - lifecycle 만료(설정 시 7일) 안에 검토한다. 만료된 객체는 apply 단계에서 실패로 멈춘다(fail-closed).
