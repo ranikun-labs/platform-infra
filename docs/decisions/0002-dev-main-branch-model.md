@@ -1,7 +1,7 @@
 # 0002. dev/main 브랜치 모델: dev는 통합 브랜치, main은 안정 브랜치이자 유일한 Apply 기준
 
 - 상태: 제안 (Owner 승인 대기). 이 PR은 문서와 가드 테스트만 바꾼다. ruleset, 기본 브랜치, environment, 워크플로, Terraform은 바꾸지 않는다.
-- 관련: RPL-499, ADR 0001 (PR 경로 AWS 금지, 잔여 위험 #2)
+- 관련: RPL-499, ADR 0001 (PR 경로 AWS 금지, 잔여 위험 #2), #71 (plan job을 읽기 전용 plan role로 전환, 병합 완료 dc655af), G5 (admin role 차단, 미완료)
 - 열린 PR (base `main`, dev로 옮길지 Owner가 개별 결정): #66, #73, #74. 오래된 draft: #7, #11–#14.
 
 ## 결론
@@ -29,7 +29,9 @@
 - 예외 (정정): `dev-ecs-release.yml`의 `publish`, `deploy` job은 `id-token: write`가 있고 main 게이트가 없다. 이 저장소 안에 호출자가 없어 게이트를 확인할 수 없다. 호출자가 다른 저장소에 있는지는 확인하지 못했다. 가드 테스트의 예외 목록에 이유와 함께 올렸다.
 - PR 경로에는 AWS가 없다 (ADR 0001). `terraform-validate.yml`은 `pull_request`와 `push`에서 돌지만 AWS를 호출하지 않는다.
 - `dev-platform-plan.yml`, `dev-shared-plan.yml`의 push 트리거는 `branches: [main]`이다. dev push에서 이 둘은 시작되지 않는다. 저장소에 `schedule:`도 없다.
-- OIDC 신뢰: `sub`는 environment에 묶여 있다 (`dev-plan`, `dev-infra-apply`, `dev-github-settings`, `repo:…:environment:dev-<workload>-<op>`). 브랜치 조건과 `job_workflow_ref` 조건은 없다. 그래서 신뢰 정책은 바꿀 필요가 없다.
+- OIDC 신뢰: `sub`는 environment에 묶여 있다 (`dev-plan`, `dev-infra-apply`, `dev-github-settings`, `repo:…:environment:dev-<workload>-<op>`). 브랜치 조건과 `job_workflow_ref` 조건은 없다.
+  - 이 ADR은 신뢰 정책을 바꾸지 않는다.
+  - 단, admin role(`ranikun-dev-terraform-ci`)의 신뢰에는 아직 `dev-plan` sub가 남아 있다. 제거는 G5에서 한다 (아래 G5 절).
   - 의미: 신뢰는 브랜치를 막지 않는다. 브랜치를 막는 것은 job 게이트와 environment의 deployment branch 정책이다 (단계 a).
 - Settings Plan/Apply는 main 전용을 유지한다.
 - GitHub Settings Manager App의 설치 범위에 `platform-infra`가 없다 (자기 보호 경계). 따라서 ruleset과 기본 브랜치는 Terraform 밖에 있고 Owner가 UI 또는 `gh api`로 바꾼다.
@@ -39,13 +41,50 @@
 - 기본 브랜치를 `dev`로 바꾸기 전에 `protect-main`(28547545)의 include를 `refs/heads/main`으로 먼저 고친다.
   - 이유: `protect-main`의 include는 `~DEFAULT_BRANCH`다. 기본 브랜치를 먼저 바꾸면 보호가 `dev`로 옮겨가고 `main`은 보호가 풀린다.
   - 순서: 단계 b를 끝낸 뒤 단계 f를 한다.
-- 잔여 위험 (ADR 0001 #2, 이 모델에서 더 커진다)
-  - `protect-main`의 필수 승인 수가 0이다. 쓰기 권한자는 `dev` → `main` PR을 승인 없이 병합할 수 있다.
-  - 병합된 `main` 코드가 `dev-plan`에서 관리자 자격으로 실행된다. 승인 단계가 없다.
-  - 추천 (Owner 결정): `dev-plan` environment에 required reviewer를 건다.
-    - 이유: 승인 주체가 사람 한 명으로 고정되고, 병합 권한과 AWS 실행 승인이 분리된다.
-    - 버리는 것: main push마다 승인 클릭 1회가 추가된다.
-  - 대안은 `protect-main` 승인 수 1 이상이다. 1인 운영에서는 Owner가 자기 PR을 병합할 수 없게 되므로 bypass 대상이 필요하다. 그러면 우회 경로가 생긴다. 추천하지 않는다.
+- 현재 코드 상태 (`dc655af`, #71 병합 후, 코드 기준 확인)
+  - `dev-platform-plan.yml`의 plan job과 `dev-shared-plan.yml`의 plan job은 `DEV_PLAN_ROLE_ARN`(읽기 전용 plan role)을 맡는다. 두 job 모두 `dev-plan` environment에서 돈다.
+  - `dev-shared-plan.yml`의 diagnostics job도 `dev-plan` environment에서 돈다. AWS 역할을 맡지 않고 OIDC 메타데이터만 출력한다.
+  - apply job (`dev-terraform-apply.yml`, `dev-infra-apply`)만 `DEV_TERRAFORM_CI_ROLE_ARN`(admin role)을 맡는다.
+  - 이전 문장 "dev-plan이 관리자 자격으로 실행된다"는 #71 이후 plan job에는 맞지 않는다. 대신 admin role이 아직 `dev-plan` 경로에서 맡아질 수 있다는 것이 남은 위험이다.
+- 아직 닫히지 않은 것 (G5 미완료, 운영 상태 기준)
+  - admin role의 신뢰 정책에 `dev-plan` sub가 남아 있다. 따라서 admin role은 `dev-plan` 경로에서 아직 맡을 수 있다.
+  - 이미 발급된 admin 세션은 만료되지 않았다.
+  - `check_g5_admin_trust.py`의 trust 검사는 `dev-plan`이 없어야 PASS다. 지금 상태에서는 FAIL이 예상된다. 이 PR에서는 AWS를 조회하지 않아 실행 결과는 없다 (NOT_RUN).
+- 이 경로의 위험
+  - `protect-main`의 필수 승인 수가 0이다. 쓰기 권한자는 workflow 변경을 승인 없이 `main`에 병합할 수 있다.
+  - 병합된 workflow가 `dev-plan` job에서 admin role을 맡도록 바꾸면 승인 없이 실행된다. 현재 코드에는 그런 job이 없다. 위험은 병합된 workflow 변경이다.
+  - `dev-plan`의 deployment branch 정책은 확인하지 못했다 (UNKNOWN, 단계 a).
+  - 이 위험은 dev/main 전환이 새로 만든 것이 아니다. ADR 0001 #2에서 이미 있던 것이다. dev 병합은 AWS를 쓰지 않으므로 이 경로를 늘리지 않는다.
+- 임시 승인 게이트 (G5가 닫히기 전에만 제안)
+  - 조건: G5 닫힘 확인 전이고 admin role이 `dev-plan` 경로에서 여전히 맡아질 수 있을 때.
+  - 제안: `dev-plan` environment에 required reviewer를 임시로 건다. Owner 1명이 main push의 plan 실행을 승인한다.
+  - 목적: admin 접근이 열린 기간 동안 승인 없이 실행되는 경로를 막는다.
+  - 제거: G5 닫힘 확인 직후 required reviewer를 제거한다. 확인: `gh api repos/$REPO/environments/dev-plan --jq '.protection_rules'`에 `required_reviewers`가 없다.
+  - 한계: 임시 게이트는 admin trust를 제거하지 않는다. job 시작만 막는다. G5를 대신하지 않는다.
+  - 비용: G5 전까지 main push마다 승인 클릭 1회와 plan 대기 시간이 든다. 이 비용은 dev/main 전환이 아니라 현재 G5 상태에서 생긴다.
+  - 목표 상태: `dev-plan`은 자동 실행하고, 실제 Apply(`dev-infra-apply`)는 Owner 승인을 유지한다.
+- 영구 게이트 (Owner 판단, 이 ADR은 추천하지 않는다)
+  - G5 닫힘 조건을 모두 통과한 뒤에 Owner가 영구 `dev-plan` 승인 게이트가 필요한지 판단한다.
+  - `protect-main` 승인 수 1 이상은 추천하지 않는다. 1인 운영에서는 Owner가 자기 PR을 병합할 수 없게 되므로 bypass 대상이 필요하고, 그러면 우회 경로가 생긴다.
+
+## G5 닫힘 조건 (admin role 차단)
+
+아래 다섯 가지가 모두 통과해야 G5가 닫힌다. 하나라도 NO_EVIDENCE(증거 없음)면 통과가 아니다.
+
+1. admin role 접근이 거부된다. 확인: 신뢰 정책 검사 PASS (`aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.AssumeRolePolicyDocument --output json | check_g5_admin_trust.py trust`, 계정 ID는 비공개 환경변수로만 넘긴다). CloudTrail에서 `dev-plan` sub의 `AssumeRoleWithWebIdentity` 시도가 `AccessDenied`로만 남는다 (`cloudtrail` 모드 PASS).
+2. 기존 세션이 만료됐다. 확인: 무효화 시각 이전에 발급된 admin 세션의 호출이 거부된다. 무효화 방법은 Owner가 고른다.
+3. plan role이 동작한다. 확인: main push의 `dev-plan` plan job이 `DEV_PLAN_ROLE_ARN`으로 성공하고 plan 결과가 나온다.
+4. state와 tfvars 접근이 의도대로다. 확인: plan role은 state와 `plans/` 경로만 쓴다. tfvars는 AWS가 아니라 `dev-plan` environment secret이며, plan job만 읽는지 workflow 코드로 확인한다.
+5. main 보호 경계가 유지된다. 확인: `gh api repos/$REPO/rules/branches/main --jq '[.[].type]'`에 `deletion`, `non_fast_forward`, `pull_request`가 있다 (단계 b 확인).
+
+G5가 닫힌 뒤: 임시 게이트를 제거한다. 영구 게이트는 Owner가 따로 판단한다.
+
+## 승인 병목 (dev/main 전환이 새로 추가하는 승인은 없다)
+
+- dev PR은 승인 0, rebase merge만 쓴다 (`protect-develop` 값 유지). Owner 승인이 필요 없다.
+- dev에는 AWS 자격이 없다. dev push에서 plan과 apply는 시작되지 않는다 (`branches: [main]`과 job 게이트). `terraform-validate`만 돈다.
+- Owner 접점은 두 곳뿐이다: (1) `dev` → `main` 병합 (Owner 승인, merge commit), (2) `dev-infra-apply`의 Apply 승인.
+- G5 전의 임시 게이트는 이 전환과 무관하다. 현재 G5 상태에서 생기는 비용이다.
 - environment의 deployment branch 정책은 확인하지 못했다 (UNKNOWN). 이 환경에서 API가 403을 반환했다. 단계 a에서 확인한다.
 - `dev-ecs-release.yml`의 호출자 (UNKNOWN, 다른 저장소일 수 있음). 호출자 저장소의 게이트는 이 PR에서 확인하지 못했다.
 
@@ -129,16 +168,19 @@
 - environment deployment branch 정책 (API 403). 단계 a에서 확인한다.
 - `dev-ecs-release.yml` 호출자 (다른 저장소 포함). 확인하지 않았다.
 - CloudTrail에 `sub`가 그대로 남는지 (ADR 0001 미확인 항목과 같다).
+- G5 상태: admin role 신뢰, 기존 세션, CloudTrail 기록을 이 PR에서 AWS로 조회하지 않았다 (NOT_RUN). G5 닫힘 여부는 미확인이다.
+- `dev-plan`의 현재 required reviewer 설정: 확인하지 않았다 (UNKNOWN).
 - 이 PR에서는 어떤 GitHub 쓰기 API도 호출하지 않았다. 위 값은 읽기 결과와 코드 기준이다.
 
 ## 트레이드오프
 
 - 두 브랜치를 쓰면 `main`에 직접 넣는 hotfix가 `dev`와 어긋난다. hotfix는 PR로 `main`에 넣고, 같은 변경을 `dev`로 되돌려 넣는다 (비용: 역병합 작업).
-- 1인 운영이면 승인 수 요구는 병합을 막는다. 승인 위치를 `dev-plan`으로 두는 것이 이 문제를 피한다.
+- 1인 운영이면 `protect-main` 승인 수 요구는 Owner의 병합을 막는다. 그래서 승인 게이트는 임시로 `dev-plan`에 두고, G5 후 제거한다 (위 임시 승인 게이트 절).
 - 기본 브랜치를 바꾸는 것은 코드 변경이 아니지만 UI에서 한 번 바뀌는 설정이다. Terraform 밖이므로 이 저장소의 PR로는 되돌아오지 않는다. 되돌리기 명령은 단계 f에 적었다.
 
 ## 재검토 조건
 
 - 쓰기 권한자가 Owner 외에 추가될 때 (승인 주체 구조 변경)
-- `dev-plan`의 required reviewer 또는 `protect-main` 승인 수가 위 추천과 다르게 확인될 때
+- G5 닫힘 조건 5개 중 하나라도 실패하거나 NO_EVIDENCE일 때 (임시 게이트를 유지한다)
+- G5가 닫힌 뒤 영구 `dev-plan` 승인 게이트가 필요한지 Owner가 판단할 때
 - `dev-ecs-release.yml` 호출자가 확인되어 게이트를 검증해야 할 때
