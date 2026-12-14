@@ -31,6 +31,8 @@ variable "repositories" {
       update                 = optional(bool, false)
       pull_request           = optional(object({ required_approving_review_count = optional(number, 0), allowed_merge_methods = list(string) }))
       required_status_checks = optional(list(string), [])
+      # false면 이 ruleset을 리소스로 만들지도 import하지도 않는다(plan에서 0개). 2단계 정의의 기본 꺼짐 게이트다.
+      enabled = optional(bool, true)
     })), {})
   }))
 
@@ -174,6 +176,38 @@ variable "repositories" {
           ruleset_id             = 28459557
           include                = ["~DEFAULT_BRANCH"]
           exclude                = []
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        # 2단계 정의(RPL-499): 명시 대상 ruleset. enabled = false라 plan은 변하지 않는다.
+        # 켜는 변경은 Owner Apply 게이트다. 28459557(~DEFAULT_BRANCH)은 바꾸지 않아 보호 공백이 없다.
+        "protect-master-ref" = {
+          include                = ["refs/heads/master"]
+          exclude                = []
+          enabled                = false
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        "protect-dev" = {
+          include                = ["refs/heads/dev"]
+          exclude                = []
+          enabled                = false
+          deletion               = true
+          non_fast_forward       = true
+          update                 = false
+          pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+          required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
+        }
+        "protect-main" = {
+          include                = ["refs/heads/main"]
+          exclude                = []
+          enabled                = false
           deletion               = true
           non_fast_forward       = true
           update                 = false

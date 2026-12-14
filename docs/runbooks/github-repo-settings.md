@@ -264,8 +264,12 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ### 16-2. 2단계: 명시 대상 ruleset 정의 (별도 커밋, Owner Apply 게이트)
 
-- 정의만 추가한다. 새 ruleset은 기본값 `enabled = false`라 plan에 나오지 않는다.
-- 켜기는 별도 Owner Apply 게이트다. 28459557(`~DEFAULT_BRANCH`)은 이 단계에서 바꾸지 않아 보호 공백이 없다.
+- 정의만 추가한다: `protect-master-ref`(refs/heads/master), `protect-dev`(refs/heads/dev), `protect-main`(refs/heads/main). 본문은 protect-master와 같다(deletion, non_fast_forward, PR 승인 0, rebase만, 필수 체크 2개, bypass 0).
+- 각 항목은 `enabled = false`라 리소스가 0개다. plan은 바뀌지 않는다(1단계 plan과 같다).
+- 켜는 변경(`enabled = true`)은 별도 커밋과 별도 Owner Apply 게이트다. 켜기 전 확인: dev·main에 대한 PR 체크가 이 두 이름으로 보고되는지(baseline-all-tests 워크플로가 dev·main PR에서 실행된다), 직접 push를 쓰는 자동화가 없는지.
+- 28459557(`~DEFAULT_BRANCH`)은 이 단계에서 바꾸지 않아 보호 공백이 없다. 중복 적용(master 두 겹)은 허용한다.
+- 숨은 비용: dev·main이 PR 전용이 되면 직접 push 흐름이 막힌다.
+- 되돌리기 한계: 모듈의 extra ruleset은 `prevent_destroy = true`다. `enabled = false`로 바꾸면 삭제 대신 plan이 오류로 멈춘다(삭제되지 않는다). 실제로 지우려면 별도 PR에서 lifecycle을 풀고 삭제 plan을 Owner가 승인해야 한다. 임시 해제용 수동 절차는 쓰지 않는다.
 
 ### 16-3. 3단계: 기본 브랜치 전환 (나중, 정의만)
 

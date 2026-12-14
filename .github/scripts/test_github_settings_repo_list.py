@@ -79,9 +79,34 @@ class GithubSettingsRepoListTest(unittest.TestCase):
         self.assertIn("update                 = false", block)
         self.assertIn('pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }', block)
         self.assertIn('required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]', block)
-        # 이 ruleset만 가진다(commit 1에는 새 ruleset이 없다).
+        # import되는 ruleset_id는 하나뿐이다(protect-master). 2단계 정의는 ruleset_id가 없고 enabled = false다.
         self.assertEqual(block.count("ruleset_id"), 1)
-        self.assertEqual(len(re.findall(r'^        "[a-z-]+" = \{', block, flags=re.MULTILINE)), 1)
+        self.assertIn('"protect-master" = {', block)
+
+    def test_stage2_explicit_rulesets_defined_and_disabled(self):
+        block = oh_my_ai_block(self.variables)
+        expected = {
+            "protect-master-ref": "refs/heads/master",
+            "protect-dev": "refs/heads/dev",
+            "protect-main": "refs/heads/main",
+        }
+        for name, ref in expected.items():
+            with self.subTest(ruleset=name):
+                start = block.index(f'        "{name}" = {{')
+                end = block.index("\n        }\n", start) + len("\n        }\n")
+                entry = block[start:end]
+                self.assertIn(f'include                = ["{ref}"]', entry)
+                self.assertIn("enabled                = false", entry)
+                self.assertNotIn("ruleset_id", entry)
+                self.assertIn("deletion               = true", entry)
+                self.assertIn("non_fast_forward       = true", entry)
+                self.assertIn("update                 = false", entry)
+                self.assertIn('pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }', entry)
+                self.assertIn('required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]', entry)
+        # 28459557 본문은 2단계에서도 그대로다.
+        self.assertIn('include                = ["~DEFAULT_BRANCH"]', block)
+        self.assertEqual(block.count("enabled                = false"), 3)
+        self.assertNotIn("enabled                = true", block)
 
 
 if __name__ == "__main__":

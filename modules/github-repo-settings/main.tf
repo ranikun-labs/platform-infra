@@ -157,7 +157,7 @@ locals {
   extra_rulesets = {
     for item in flatten([
       for repo, cfg in var.repositories : [
-        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, name = name, rs = rs }
+        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, name = name, rs = rs } if rs.enabled
       ]
     ]) : item.key => item
   }
