@@ -248,3 +248,24 @@ variable "core_task_permissions_boundary_arn" {
     error_message = "core_task_permissions_boundary_arn must be the dev-platform-core-task boundary ARN under /dev-boundary/."
   }
 }
+
+# DevAI beta invite SES domain (ses-notify.tf). Off by default: merging creates nothing until the Owner sets it true in the
+# tfvars secret and applies. Config value only.
+variable "notify_ses_enabled" {
+  type        = bool
+  default     = false
+  description = "Create the notify.ranikunlabs.com SES identity, MAIL FROM, configuration set and CloudWatch event destination for beta invites."
+}
+
+# PII: the Reply-To admin mailbox. Set only in DEV_PLATFORM_TFVARS_JSON, never in the repo. Not used by any SES resource
+# (SES has no identity-level Reply-To); the app sets Reply-To per send and #73 passes this value to the Lambda env.
+variable "beta_reply_to_address" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "Reply-To admin email for beta invite mail. Empty until the Owner sets it in the tfvars secret. Sensitive (PII)."
+  validation {
+    condition     = var.beta_reply_to_address == "" || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.beta_reply_to_address))
+    error_message = "beta_reply_to_address must be an email address or empty."
+  }
+}
