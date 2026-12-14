@@ -768,8 +768,11 @@ class GithubSettingsPublicLogTest(unittest.TestCase):
     def test_stage_writes_only_under_the_settings_prefix_and_outputs_key_digest_and_attempt(self):
         stage = jobs(self.apply)["plan"]
         self.assertIn('prefix="plans/github-settings/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', stage)
-        for suffix in ("tfplan", "txt", "json", "sha256"):
+        for suffix in ("tfplan", "txt", "json"):
             self.assertIn(f'"s3://${{STATE_BUCKET}}/${{prefix}}.{suffix}"', stage)
+        # S3에 저장된 digest 목록은 신뢰 근거가 될 수 없어 올리지 않는다(기준은 plan job 출력뿐).
+        self.assertNotIn('"s3://${STATE_BUCKET}/${prefix}.sha256"', stage)
+        self.assertNotIn("plan.sha256", stage)
         self.assertIn("plan_sha256: ${{ steps.stage.outputs.sha256 }}", self.apply)
         self.assertIn("plan_key: ${{ steps.stage.outputs.key }}", self.apply)
         self.assertIn("plan_attempt: ${{ github.run_attempt }}", self.apply)
