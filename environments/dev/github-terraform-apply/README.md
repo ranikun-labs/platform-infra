@@ -91,12 +91,17 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 **G5 exit gate (all must hold, record each result in the PR or the run log):**
 
 1. **Admin role denies the plan job.** A dev-plan OIDC token must get `AccessDenied` (`Not authorized to perform sts:AssumeRoleWithWebIdentity`) on `ranikun-dev-terraform-ci`.
+   - Trust read (read-only, run first after the G5 apply): `aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.AssumeRolePolicyDocument --output json | python3 -I .github/scripts/check_g5_admin_trust.py trust`
+     - It prints only the GitHub environment names in the admin trust, then `PASS` or `FAIL`. No ARN or account ID is printed.
+     - Pass: `dev-infra-apply` present and `dev-plan` absent (`PASS`, exit 0). Fail: `dev-plan` still present or `dev-infra-apply` missing (`FAIL`, exit 1). On fail: stop. Do not run further G5 steps and do not apply any change automatically. Identify the cause, then escalate to the Owner.
    - Method (no new role): an Owner-approved one-off workflow in a separate PR, not this PR. This PR does not add the step, because the plan job must not reference `DEV_TERRAFORM_CI_ROLE_ARN` (checked by a test).
      - It runs once on a main push in environment `dev-plan`, using the existing OIDC provider and the existing `DEV_TERRAFORM_CI_ROLE_ARN` variable.
      - Step: `aws-actions/configure-aws-credentials` with `role-to-assume` = that variable. This step is expected to fail.
      - Pass: the step fails with the authorization error above. Fail: the step succeeds. On fail: stop. Do not run further G5 steps and do not apply any change automatically. Identify the cause, then escalate to the Owner.
      - Then remove the one-off workflow in a separate PR.
-   - Corroboration: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity --start-time <G5 time>`. Look for `errorCode` `AccessDenied` on the admin role. Confirm the field names on a real event first.
+   - CloudTrail check (read-only): only `AssumeRoleWithWebIdentity` events whose `requestParameters.roleArn` is the admin role `ranikun-dev-terraform-ci` and whose subject is environment `dev-plan` count. Events for other roles (for example `ranikun-dev-terraform-plan`) are ignored.
+     - Command: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity --start-time <G5 time> --output json | python3 -I .github/scripts/check_g5_admin_trust.py cloudtrail`
+     - Pass: prints `PASS` (at least one such event, every one with `errorCode` `AccessDenied`). Fail: prints `FAIL` (any such event without `AccessDenied`). `NO_EVIDENCE` is not a pass: the denied attempt is not in CloudTrail yet, so re-check later. On fail: stop, as in the failure handling below.
    - Static proof only (in CI): `SplitTrustContractTest` in `test_plan_destroy_gate.py` checks that the split branch of `ci_subjects` drops `dev-plan`. It does not check live IAM.
 2. **Plan role still works.** A main-push plan after G5 passes, and the G4 log line shows `assumed-role/ranikun-dev-terraform-plan`.
 3. **Apply path still works.** A main push with a real change goes through `dev-infra-apply` to the admin role, and the apply job passes its identity check. If the plan has no change, the apply is skipped, and this check is NOT_RUN. Do not count a skipped apply as a pass.

@@ -704,5 +704,116 @@ class RoleSwitchRunbookTest(unittest.TestCase):
         self.assertIn('echo "Verified assumed role: assumed-role/${expected_role}"', read(ACTION))
 
 
+CHECKER = HERE / "check_g5_admin_trust.py"
+G5_README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
+SUB = "repo:example@1/platform-infra@2:environment:"
+ADMIN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-ci"
+PLAN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-plan"
+
+
+def trust_doc(*envs):
+    return {"Version": "2012-10-17", "Statement": [{
+        "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
+        "Principal": {"Federated": "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"},
+        "Condition": {"StringEquals": {
+            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+            "token.actions.githubusercontent.com:sub": [SUB + e for e in envs]}}}]}
+
+
+def lookup(*events):
+    return {"Events": [{"CloudTrailEvent": json.dumps({
+        "eventName": name, "requestParameters": {"roleArn": arn},
+        "userIdentity": {"type": "WebIdentityUser", "userName": SUB + env}, **({"errorCode": err} if err else {})})}
+        for name, arn, env, err in events]}
+
+
+def run_checker(mode, payload):
+    return subprocess.run(["python3", "-I", str(CHECKER), mode], input=json.dumps(payload),
+                          capture_output=True, text=True, check=False)
+
+
+def cloudtrail_instruction_ok(text):
+    """A G5 CloudTrail instruction is valid only if it filters on AssumeRoleWithWebIdentity AND the admin role."""
+    return ("AssumeRoleWithWebIdentity" in text and "ranikun-dev-terraform-ci" in text
+            and "roleArn" in text and "check_g5_admin_trust.py cloudtrail" in text)
+
+
+class G5AdminTrustCheckerTest(unittest.TestCase):
+    """RPL-499 G5: live-read checker for the admin trust and admin-role CloudTrail denials."""
+
+    def test_trust_after_split_passes(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply"))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "PASS")
+
+    def test_counterexample_trust_still_containing_dev_plan_fails(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply", "dev-plan"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.splitlines()[-1], "FAIL")
+
+    def test_trust_missing_apply_subject_fails(self):
+        self.assertEqual(run_checker("trust", trust_doc()).returncode, 1)
+
+    def test_trust_output_has_no_account_id_or_subject_prefix(self):
+        r = run_checker("trust", trust_doc("dev-infra-apply", "dev-plan"))
+        self.assertNotIn("000000000000", r.stdout)
+        self.assertNotIn("repo:", r.stdout)
+
+    def test_cloudtrail_admin_role_dev_plan_denied_passes(self):
+        r = run_checker("cloudtrail", lookup(("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    def test_cloudtrail_admin_role_dev_plan_success_fails(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied"),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", None)))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+
+    def test_cloudtrail_denials_on_other_roles_or_subjects_are_not_evidence(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", PLAN_ARN, "dev-plan", "AccessDenied"),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-infra-apply", "AccessDenied"),
+            ("AssumeRole", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_success_on_plan_role_does_not_fail_admin_check(self):
+        r = run_checker("cloudtrail", lookup(
+            ("AssumeRoleWithWebIdentity", PLAN_ARN, "dev-plan", None),
+            ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied")))
+        self.assertEqual(r.returncode, 0)
+
+
+class G5RunbookVerificationTest(unittest.TestCase):
+    """RPL-499 G5 README: actual trust read and admin-role-scoped CloudTrail check, with explicit pass/fail."""
+
+    def setUp(self):
+        text = read(G5_README)
+        self.g5 = text.split("**G5 exit gate", 1)[1].split("2. **Plan role still works.**", 1)[0]
+
+    def test_g5_reads_the_live_admin_trust_and_checks_dev_plan_absent(self):
+        self.assertIn("aws iam get-role --role-name ranikun-dev-terraform-ci --query Role.AssumeRolePolicyDocument", self.g5)
+        self.assertIn("check_g5_admin_trust.py trust", self.g5)
+        self.assertIn("`dev-infra-apply` present and `dev-plan` absent", self.g5)
+        self.assertIn("`dev-plan` still present", self.g5)
+
+    def test_g5_cloudtrail_instruction_is_scoped_to_admin_role(self):
+        lines = [l for l in self.g5.splitlines() if "cloudtrail lookup-events" in l]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertTrue(cloudtrail_instruction_ok(line + self.g5), line)
+        self.assertIn("NO_EVIDENCE` is not a pass", self.g5)
+        self.assertIn("ignored", self.g5)
+
+    def test_unscoped_cloudtrail_instruction_is_rejected(self):
+        old = ("`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue="
+               "AssumeRoleWithWebIdentity --start-time <G5 time>`. Look for `errorCode` `AccessDenied` on the admin role.")
+        self.assertFalse(cloudtrail_instruction_ok(old))
+        self.assertNotIn("Look for `errorCode` `AccessDenied` on the admin role.", self.g5)
+
+    def test_g5_failure_path_keeps_stop_and_owner_escalation(self):
+        self.assertGreaterEqual(self.g5.count("On fail: stop."), 2)
+        self.assertNotRegex(self.g5, re.compile(r"plan_role_split_enabled = false", re.I))
+
+
 if __name__ == "__main__":
     unittest.main()
