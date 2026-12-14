@@ -5,8 +5,10 @@
 # (BetaApplication#, BetaInviteToken#, BetaInviteSend#, BetaSignupTicket#); IAM scopes access with dynamodb:LeadingKeys.
 # Caps, encryption and deletion protection follow dynamodb-platform.tf: on-demand caps (M-14), AWS-owned key
 # (no server_side_encryption block, DEC-117), deletion protection on.
-# PITR is on, like oauth-state. Trade-off: a PITR restore can revive consumed one-time invite tokens (the reason
-# identity-handoff turns PITR off). Accepted for beta applicant data. Revisit if invite tokens need single use across restores.
+# PITR is on, like oauth-state, and stays on (Owner decision, 2026-12-14). Trade-off: a PITR restore can revive consumed
+# one-time invite tokens (the reason identity-handoff turns PITR off). This is NOT accepted unconditionally. After any
+# restore, every invite and signup ticket/token must be invalidated, and role and permission assignments must be
+# re-reconciled before the feature is re-enabled. These conditions remain in force (see the PITR runbook in README).
 # TTL attribute is "ttl". DynamoDB deletes expired rows lazily, so application code must check expiry itself.
 
 variable "beta_infra_enabled" {

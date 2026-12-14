@@ -52,17 +52,18 @@ Operational notes for idle scale-to-zero:
 
 - Scope: any PITR restore of `dev-platform-devai-beta`.
 - Step 0 (hold): no service (Lambda or endpoint) may be connected to the restored table until safety is confirmed and recorded with Owner approval. The beta Lambda functions stay off until then.
-- Step 1 (invalidate unconsumed credentials): bulk-invalidate every unconsumed credential that existed at restore time:
-  - `BetaInviteToken#` items.
-  - `BetaSignupTicket#` items.
-  - Invite-issued state on `BetaApplication#` items.
-- Step 2 (re-reconcile revoked access): applications rejected or revoked after the restore point must be re-applied as revoked before anything else. A restore can bring back an approved state that was later revoked.
+- Step 1 (invalidate every invite and signup credential): after any restore, invalidate all of them, consumed or not:
+  - every `BetaInviteToken#` item.
+  - every `BetaSignupTicket#` item.
+  - invite-issued state on `BetaApplication#` items.
+- Step 2 (re-reconcile role and permission assignments): applications rejected or revoked after the restore point must be re-applied as revoked before anything else. A restore can bring back an approved state that was later revoked. Role and permission assignments must also be re-reconciled before the feature is re-enabled.
 - Step 3 (reissue): reissue invites through the operator flow only after steps 1 and 2 are done and recorded.
 - This is an operator-run, one-off procedure with Owner approval. It adds no new infrastructure.
+- PITR stays enabled. These conditions remain in force after every restore; the restore risk is not accepted unconditionally.
 
 ### Known limitations
 
-- PITR 복원 시 소비된 초대 토큰이 부활할 위험이 있다. Owner가 이 위험을 수용했다(2026-12-14).
+- PITR 복원 시 소비된 초대 토큰이 부활할 수 있다. PITR은 계속 켜 둔다(Owner 결정, 2026-12-14). 이 위험은 무조건 수용된 것이 아니다. 어떤 복원이든 뒤에는 모든 초대·가입 티켓·토큰을 무효화하고, 역할·권한 배정을 재조정한 뒤에야 기능을 다시 켠다. 이 조건은 계속 유효하다.
 
 ## Beta invite SES sending domain (`ses-notify.tf`, RPL-426)
 
