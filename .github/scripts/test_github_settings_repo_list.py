@@ -85,12 +85,13 @@ class GithubSettingsRepoListTest(unittest.TestCase):
 
     def test_stage2_explicit_rulesets_defined_and_disabled(self):
         block = oh_my_ai_block(self.variables)
+        # protect-main은 dev -> main 승격이라 merge commit만 허용한다(RPL-499 브랜치 계약). 나머지는 rebase.
         expected = {
-            "protect-master-ref": "refs/heads/master",
-            "protect-dev": "refs/heads/dev",
-            "protect-main": "refs/heads/main",
+            "protect-master-ref": ("refs/heads/master", "rebase"),
+            "protect-dev": ("refs/heads/dev", "rebase"),
+            "protect-main": ("refs/heads/main", "merge"),
         }
-        for name, ref in expected.items():
+        for name, (ref, method) in expected.items():
             with self.subTest(ruleset=name):
                 start = block.index(f'        "{name}" = {{')
                 end = block.index("\n        }\n", start) + len("\n        }\n")
@@ -101,7 +102,7 @@ class GithubSettingsRepoListTest(unittest.TestCase):
                 self.assertIn("deletion               = true", entry)
                 self.assertIn("non_fast_forward       = true", entry)
                 self.assertIn("update                 = false", entry)
-                self.assertIn('pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }', entry)
+                self.assertIn(f'pull_request           = {{ required_approving_review_count = 0, allowed_merge_methods = ["{method}"] }}', entry)
                 self.assertIn('required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]', entry)
         # 28459557 본문은 2단계에서도 그대로다.
         self.assertIn('include                = ["~DEFAULT_BRANCH"]', block)
