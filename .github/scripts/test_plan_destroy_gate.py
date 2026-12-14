@@ -706,25 +706,43 @@ class RoleSwitchRunbookTest(unittest.TestCase):
 
 CHECKER = HERE / "check_g5_admin_trust.py"
 G5_README = REPO / "environments" / "dev" / "github-terraform-apply" / "README.md"
-SUB = "repo:example@1/platform-infra@2:environment:"
+SUB = "repo:ranikun-labs@211108135/platform-infra@1416285118:environment:"
+OTHER_REPO_SUB = "repo:ranikun-labs@211108135/other-repo@999:environment:"
+PROVIDER = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
 ADMIN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-ci"
+ADMIN_OLD_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-ci-old"
 PLAN_ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-plan"
 
 
+def statement(*envs, action="sts:AssumeRoleWithWebIdentity", provider=PROVIDER, aud="sts.amazonaws.com",
+              subs=None, operator="StringEquals", effect="Allow"):
+    subs = [SUB + e for e in envs] if subs is None else subs
+    return {"Effect": effect, "Action": action, "Principal": {"Federated": provider},
+            "Condition": {operator: {"token.actions.githubusercontent.com:aud": aud,
+                                     "token.actions.githubusercontent.com:sub": subs}}}
+
+
+def doc(*statements):
+    return {"Version": "2012-10-17", "Statement": list(statements)}
+
+
 def trust_doc(*envs):
-    return {"Version": "2012-10-17", "Statement": [{
-        "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
-        "Principal": {"Federated": "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"},
-        "Condition": {"StringEquals": {
-            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-            "token.actions.githubusercontent.com:sub": [SUB + e for e in envs]}}}]}
+    return doc(statement(*envs))
+
+
+def event(name, arn, subject, err=None, req=True, ident=True):
+    ev = {"eventName": name}
+    if req:
+        ev["requestParameters"] = {"roleArn": arn}
+    if ident:
+        ev["userIdentity"] = {"type": "WebIdentityUser", "userName": subject}
+    if err:
+        ev["errorCode"] = err
+    return {"CloudTrailEvent": json.dumps(ev)}
 
 
 def lookup(*events):
-    return {"Events": [{"CloudTrailEvent": json.dumps({
-        "eventName": name, "requestParameters": {"roleArn": arn},
-        "userIdentity": {"type": "WebIdentityUser", "userName": SUB + env}, **({"errorCode": err} if err else {})})}
-        for name, arn, env, err in events]}
+    return {"Events": [event(name, arn, SUB + env, err) for name, arn, env, err in events]}
 
 
 def run_checker(mode, payload):
@@ -782,6 +800,83 @@ class G5AdminTrustCheckerTest(unittest.TestCase):
             ("AssumeRoleWithWebIdentity", ADMIN_ARN, "dev-plan", "AccessDenied")))
         self.assertEqual(r.returncode, 0)
 
+    # --- RPL-499 MAJOR-01: exact trust contract (counterexamples must FAIL) ---
+
+    def _assert_trust_fails(self, payload):
+        r = run_checker("trust", payload)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "FAIL")
+        self.assertNotIn("000000000000", r.stdout)
+        self.assertNotIn("repo:", r.stdout)
+
+    def test_trust_wildcard_sub_next_to_apply_subject_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "dev-infra-apply", SUB + "*"])))
+
+    def test_trust_wildcard_only_sub_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "*"])))
+
+    def test_trust_string_like_operator_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[SUB + "dev-infra-apply"], operator="StringLike")))
+
+    def test_trust_extra_allow_statement_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply"), statement("dev-infra-apply")))
+
+    def test_trust_deny_statement_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", effect="Deny")))
+
+    def test_trust_wrong_aud_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", aud="sts.example.com")))
+
+    def test_trust_wrong_provider_fails(self):
+        self._assert_trust_fails(doc(statement(
+            "dev-infra-apply", provider="arn:aws:iam::000000000000:oidc-provider/example.com")))
+
+    def test_trust_action_assume_role_fails(self):
+        self._assert_trust_fails(doc(statement("dev-infra-apply", action="sts:AssumeRole")))
+
+    def test_trust_sub_for_other_repo_with_apply_environment_fails(self):
+        self._assert_trust_fails(doc(statement(subs=[OTHER_REPO_SUB + "dev-infra-apply"])))
+
+    def test_trust_exact_apply_subject_passes_with_real_contract(self):
+        r = run_checker("trust", doc(statement("dev-infra-apply")))
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "PASS"))
+
+    # --- RPL-499 MAJOR-01: CloudTrail counterexamples ---
+
+    def test_cloudtrail_similar_role_name_is_not_counted(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_OLD_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_dev_plan_subject_from_other_repo_is_not_counted(self):
+        r = run_checker("cloudtrail", {"Events": [event(
+            "AssumeRoleWithWebIdentity", ADMIN_ARN, OTHER_REPO_SUB + "dev-plan")]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (2, "NO_EVIDENCE"))
+
+    def test_cloudtrail_event_missing_request_parameters_is_not_pass(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied", req=False),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied")]})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.splitlines()[-1], "UNKNOWN")
+
+    def test_cloudtrail_event_missing_user_identity_is_not_pass(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", "AccessDenied", ident=False)]})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.splitlines()[-1], "UNKNOWN")
+
+    def test_cloudtrail_malformed_input_is_not_pass(self):
+        r = subprocess.run(["python3", "-I", str(CHECKER), "cloudtrail"], input="{not json",
+                           capture_output=True, text=True, check=False)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, "UNKNOWN"))
+
+    def test_cloudtrail_success_on_admin_dev_plan_still_fails_with_unknown_event(self):
+        r = run_checker("cloudtrail", {"Events": [
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan"),
+            event("AssumeRoleWithWebIdentity", ADMIN_ARN, SUB + "dev-plan", req=False)]})
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (1, "FAIL"))
+
 
 class G5RunbookVerificationTest(unittest.TestCase):
     """RPL-499 G5 README: actual trust read and admin-role-scoped CloudTrail check, with explicit pass/fail."""
@@ -813,6 +908,67 @@ class G5RunbookVerificationTest(unittest.TestCase):
     def test_g5_failure_path_keeps_stop_and_owner_escalation(self):
         self.assertGreaterEqual(self.g5.count("On fail: stop."), 2)
         self.assertNotRegex(self.g5, re.compile(r"plan_role_split_enabled = false", re.I))
+
+
+class G2SnippetExitStatusTest(unittest.TestCase):
+    """RPL-499 MINOR-01: the G2 MATCH check must not report MATCH when a read failed or returned an empty value.
+
+    Runs the README snippet itself with stub `terraform` and `gh` commands. Stub values use a fake ARN.
+    """
+
+    ARN = "arn:aws:iam::000000000000:role/ranikun-dev-terraform-plan"
+
+    def setUp(self):
+        text = read(RoleSwitchRunbookTest.README)
+        g2 = text.split("- **G2:**", 1)[1].split("- **G3:**", 1)[0]
+        self.snippet = g2.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.tmp = tempfile.TemporaryDirectory()
+        for name, body in {
+            "terraform": 'if [ "$1" != output ]; then exit 9; fi\nprintf %s "$STUB_TF_OUT"; exit "$STUB_TF_RC"\n',
+            "gh": 'printf %s "$STUB_GH_OUT"; exit "$STUB_GH_RC"\n',
+        }.items():
+            path = Path(self.tmp.name) / name
+            path.write_text("#!/bin/bash\n" + body)
+            path.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_snippet(self, tf_out, tf_rc, gh_out, gh_rc):
+        env = {"PATH": self.tmp.name + os.pathsep + "/usr/bin:/bin", "STUB_TF_OUT": tf_out, "STUB_TF_RC": str(tf_rc),
+               "STUB_GH_OUT": gh_out, "STUB_GH_RC": str(gh_rc), "HOME": self.tmp.name}
+        return subprocess.run(["bash", "-c", self.snippet], env=env, capture_output=True, text=True, check=False)
+
+    def assert_no_match(self, r):
+        self.assertNotIn("MATCH", r.stdout.replace("MISMATCH", ""))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn(self.ARN, r.stdout + r.stderr)
+
+    def test_terraform_output_failure_is_not_match(self):
+        self.assert_no_match(self.run_snippet("", 1, self.ARN, 0))
+
+    def test_gh_variable_failure_is_not_match(self):
+        self.assert_no_match(self.run_snippet(self.ARN, 0, "", 1))
+
+    def test_both_commands_succeed_with_empty_values_is_not_match(self):
+        self.assert_no_match(self.run_snippet("", 0, "", 0))
+
+    def test_one_side_empty_with_success_status_is_not_match(self):
+        self.assert_no_match(self.run_snippet(self.ARN, 0, "", 0))
+
+    def test_equal_non_empty_values_report_match(self):
+        r = self.run_snippet(self.ARN, 0, self.ARN, 0)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "MATCH"))
+
+    def test_different_non_empty_values_report_mismatch(self):
+        r = self.run_snippet(self.ARN, 0, self.ARN + "x", 0)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "MISMATCH"))
+
+    def test_snippet_checks_both_exit_statuses_and_non_empty_values_statically(self):
+        for token in ("rc_out=$?", "rc_var=$?", "$rc_out -ne 0", "$rc_var -ne 0", '-z "$role_out"', '-z "$role_var"',
+                      "exit 1"):
+            self.assertIn(token, self.snippet)
+        self.assertNotRegex(self.snippet, r"echo[^\n]*\$\{?role_(out|var)\b")
 
 
 if __name__ == "__main__":
