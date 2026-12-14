@@ -1,8 +1,8 @@
 """Guard: every job that can get AWS credentials (id-token: write) runs only on main.
 
 Why: DEV AWS trust binds the GitHub OIDC `sub` to environments, not to branches (see
-docs/decisions/0001 and 0002). So a job on a PR or dev branch that is not gated would get the
-admin role. The `if:` gate on each AWS job is the only thing keeping dev and PR runs off AWS.
+docs/decisions/0001). So a job on a PR or any non-main branch that is not gated would get the
+admin role. The `if:` gate on each AWS job is the only thing keeping non-main and PR runs off AWS.
 
 Rules:
 - A job with effective `id-token: write` (its own permissions, or inherited from the workflow) must
