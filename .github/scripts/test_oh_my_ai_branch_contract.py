@@ -59,5 +59,42 @@ class OhMyAiBranchContractTest(unittest.TestCase):
         self.assertIn('include                = ["refs/heads/master"]', entry)
 
 
+    def test_stage2_rulesets_enabled_for_activation(self):
+        # RPL-499 2단계 활성화: 세 명시 ruleset이 켜져 있어야 module이 create 3을 만든다.
+        for name in ("protect-master-ref", "protect-dev", "protect-main"):
+            with self.subTest(ruleset=name):
+                entry = ruleset_entry(self.block, name)
+                self.assertIsNotNone(entry, f"{name} 항목이 없다")
+                self.assertIn("enabled                = true", entry)
+                self.assertNotIn("enabled                = false", entry)
+
+    def test_protect_master_unchanged(self):
+        # 28459557(protect-master)은 이 변경에서 바꾸지 않는다. enabled 줄이 없으면 module 기본값 true다.
+        entry = ruleset_entry(self.block, "protect-master")
+        self.assertIsNotNone(entry, "protect-master 항목이 없다")
+        self.assertIn("ruleset_id             = 28459557", entry)
+        self.assertIn('include                = ["~DEFAULT_BRANCH"]', entry)
+        self.assertNotIn("enabled", entry)
+
+    def test_zero_approvals_on_three_explicit_rulesets(self):
+        # 계약: dev는 승인 0(AI 병합), main은 승인 0(거버넌스로 강제), master-ref는 승인 0.
+        for name in ("protect-master-ref", "protect-dev", "protect-main"):
+            with self.subTest(ruleset=name):
+                entry = ruleset_entry(self.block, name)
+                self.assertIn("required_approving_review_count = 0", entry)
+
+    def test_required_checks_on_three_explicit_rulesets(self):
+        for name in ("protect-master-ref", "protect-dev", "protect-main"):
+            with self.subTest(ruleset=name):
+                entry = ruleset_entry(self.block, name)
+                self.assertIn('required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]', entry)
+
+    def test_module_creates_only_enabled_extra_rulesets(self):
+        # module 정적 확인: extra 리소스는 enabled인 항목만 for_each로 만든다(off면 0개).
+        module = (ROOT / "modules/github-repo-settings/main.tf").read_text(encoding="utf-8")
+        self.assertIn("if rs.enabled", module)
+        self.assertIn('resource "github_repository_ruleset" "extra" {\n  for_each    = local.extra_rulesets', module)
+
+
 if __name__ == "__main__":
     unittest.main()
