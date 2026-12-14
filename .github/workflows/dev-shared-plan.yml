@@ -27,7 +27,7 @@ permissions: {}
 
 jobs:
   diagnostics:
-    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     environment: dev-plan
     permissions:

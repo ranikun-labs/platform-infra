@@ -11,7 +11,7 @@ Rules:
   job that `uses:` the file must be gated. A workflow_call job with no in-repo caller is a violation
   unless it is listed in EXEMPT_JOBS with a reason.
 
-Event rule: the AWS job's if must also have an exact top-level conjunct `github.event_name == 'push'` or
+Event rule: the AWS job's if needs an exact top-level event conjunct, unless the workflow's triggers are limited to push, workflow_dispatch and workflow_call. In that case a ref-only gate is enough. The old conjunct text follows: `github.event_name == 'push'` or
 `github.event_name == 'workflow_dispatch'`. A workflow with a pull_request_target or workflow_run trigger is a
 violation for any AWS-capable job. A ref check alone is not enough, because pull_request_target can see refs/heads/main.
 
@@ -226,13 +226,28 @@ def _conjuncts(job):
     return [" ".join(c.split()) for c in conj]
 
 
-def _gated(job):
-    """Strict gate: exact ref conjunct AND an exact event conjunct (push or workflow_dispatch).
+SAFE_TRIGGERS = {"push", "workflow_dispatch", "workflow_call"}
 
-    The event conjunct is what blocks pull_request_target, where github.ref can still be refs/heads/main.
+
+def _triggers_limited(doc):
+    """True only when every trigger is in SAFE_TRIGGERS. Such a workflow cannot run for a pull_request event."""
+    on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
+    if not isinstance(on, dict) or not on:
+        return False
+    return set(on) <= SAFE_TRIGGERS
+
+
+def _gated(job, doc):
+    """Strict gate: exact ref conjunct, and either an exact event conjunct (push or workflow_dispatch)
+    or a workflow whose triggers are all in SAFE_TRIGGERS.
+
+    The event conjunct, or the trigger limit, is what blocks pull_request_target, where github.ref can still be
+    refs/heads/main. pull_request_target itself is rejected separately in violations().
     """
     conj = _conjuncts(job)
-    return conj is not None and GATE_ATOM in conj and any(c in EVENT_ATOMS for c in conj)
+    if conj is None or GATE_ATOM not in conj:
+        return False
+    return any(c in EVENT_ATOMS for c in conj) or _triggers_limited(doc)
 
 
 def _unsafe_triggers(doc):
@@ -270,13 +285,13 @@ def violations(name, doc, docs):
         if unsafe:
             out.append(f"{name}:{job_id}: AWS-capable job in a workflow with trigger(s) {sorted(unsafe)}")
             continue
-        if _gated(job):
+        if _gated(job, doc):
             continue
         if _is_workflow_call(doc):
             if (name, job_id) in EXEMPT_JOBS:
                 continue
             callers = _callers_of(name, docs)
-            if callers and all(_gated(cjob) for _, _, cjob in callers):
+            if callers and all(_gated(cjob, docs[cf]) for cf, _, cjob in callers):
                 continue
             where = "no in-repo caller" if not callers else "ungated in-repo caller(s)"
             out.append(f"{name}:{job_id}: AWS-capable reusable job without main gate ({where})")
@@ -327,6 +342,34 @@ def release_boundary_violations(text):
 
 
 # ---------- tests ----------
+
+class DiagnosticsSemanticsTest(unittest.TestCase):
+    """dev-shared-plan diagnostics must run for push and workflow_dispatch on main (its old semantics)."""
+
+    PATH = WORKFLOWS / "dev-shared-plan.yml"
+
+    def test_diagnostics_runs_for_push_and_dispatch_on_main(self):
+        text = self.PATH.read_text(encoding="utf-8")
+        for label, loader in LOADERS.items():
+            with self.subTest(parser=label):
+                doc = loader(text)
+                on = doc.get("on", doc.get(True))
+                self.assertEqual(set(on), {"push", "workflow_dispatch"})
+                self.assertIn("main", str(on["push"].get("branches")))
+                conj = _conjuncts(_jobs(doc)["diagnostics"])
+                self.assertIsNotNone(conj)
+                self.assertIn(GATE_ATOM, conj)
+                self.assertFalse(any("event_name" in c for c in conj), conj)
+                self.assertTrue(_gated(_jobs(doc)["diagnostics"], doc))
+
+    def test_pull_request_trigger_added_to_diagnostics_fails(self):
+        text = self.PATH.read_text(encoding="utf-8").replace("on:\n  push:\n", "on:\n  push:\n  pull_request:\n", 1)
+        for label, loader in LOADERS.items():
+            with self.subTest(parser=label):
+                doc = loader(text)
+                v = violations("dev-shared-plan.yml", doc, {"dev-shared-plan.yml": doc})
+                self.assertTrue(any("diagnostics" in x for x in v), v)
+
 
 class RepoWorkflowsTest(unittest.TestCase):
     def test_every_aws_capable_job_is_main_gated(self):
@@ -567,7 +610,21 @@ jobs:
         self.assertFalse(_has_aws_credentials(job, None))
 
 
+PR_DOC = {"on": {"push": None, "pull_request": None}}
+PUSH_DISPATCH_DOC = {"on": {"push": None, "workflow_dispatch": None}}
+
+
 class GateExpressionTest(unittest.TestCase):
+    def test_ref_only_gate_accepted_only_when_triggers_are_limited(self):
+        expr = {"if": "${{ github.ref == 'refs/heads/main' }}"}
+        self.assertTrue(_gated(expr, PUSH_DISPATCH_DOC))
+        self.assertFalse(_gated(expr, PR_DOC))
+
+    def test_pull_request_target_event_never_passes(self):
+        expr = {"if": "${{ github.event_name == 'pull_request_target' && github.ref == 'refs/heads/main' }}"}
+        self.assertFalse(_gated(expr, {"on": {"pull_request_target": None}}))
+        self.assertFalse(_gated(expr, PR_DOC))
+
     """Unit cases for the strict gate. Accepted forms are the ones the repo uses; everything else must fail."""
 
     ACCEPT = [
@@ -599,12 +656,12 @@ class GateExpressionTest(unittest.TestCase):
     def test_accepted_forms(self):
         for expr in self.ACCEPT:
             with self.subTest(expr=expr):
-                self.assertTrue(_gated({"if": expr}))
+                self.assertTrue(_gated({"if": expr}, PR_DOC))
 
     def test_rejected_forms(self):
         for expr in self.REJECT:
             with self.subTest(expr=expr):
-                self.assertFalse(_gated({"if": expr}))
+                self.assertFalse(_gated({"if": expr}, PR_DOC))
 
 
 class GateCounterexampleTest(unittest.TestCase):
@@ -791,11 +848,12 @@ jobs:
             with self.subTest(parser=label):
                 self.assertTrue(any("pull_request_target" in x for x in v), v)
 
-    def test_ref_only_gate_without_event_fails(self):
+    def test_ref_only_gate_with_pull_request_trigger_fails(self):
         text = """
 name: x
 on:
   push:
+  pull_request:
 jobs:
   plan:
     if: ${{ github.ref == 'refs/heads/main' }}
