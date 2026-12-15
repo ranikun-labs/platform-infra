@@ -2,9 +2,6 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
-  mock_data "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf" }
-  }
 }
 
 variables {
@@ -24,12 +21,12 @@ variables {
   name_prefix              = "ranikun-platform-dev"
 }
 
-# Default (disabled): no resources and no Secrets Manager lookup.
+# Default (disabled): no resources.
 run "disabled_creates_nothing" {
   command = plan
   assert {
-    condition     = length(aws_ecs_task_definition.core_db_check) == 0 && length(aws_iam_role.core_db_check_execution) == 0 && length(aws_cloudwatch_log_group.core_db_check) == 0 && length(aws_iam_role_policy.core_db_check_execution) == 0 && length(data.aws_secretsmanager_secret.core_db_check) == 0
-    error_message = "With core_db_readonly_check_enabled=false the check must create zero resources and read no secret."
+    condition     = length(aws_ecs_task_definition.core_db_check) == 0 && length(aws_iam_role.core_db_check_execution) == 0 && length(aws_cloudwatch_log_group.core_db_check) == 0 && length(aws_iam_role_policy.core_db_check_execution) == 0
+    error_message = "With core_db_readonly_check_enabled=false the check must create zero resources."
   }
   assert {
     condition     = length(aws_security_group.core_db_check) == 0 && length(aws_vpc_security_group_egress_rule.core_check_https) == 0
@@ -47,14 +44,14 @@ run "enabled_plans_resources" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
     }
   }
   assert {
@@ -82,8 +79,16 @@ run "enabled_plans_resources" {
     error_message = "Image must be the digest-pinned postgres:16-alpine index."
   }
   assert {
-    condition     = can(regex("\"valueFrom\":\"arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf:username::\"", aws_ecs_task_definition.core_db_check[0].container_definitions))
-    error_message = "DB user must come from the read-only secret, not from plain environment."
+    condition     = can(regex("\"valueFrom\":\"arn:aws:ssm:us-east-1:123456789012:parameter/dev/platform/core-db-check/password\"", aws_ecs_task_definition.core_db_check[0].container_definitions)) && !can(regex("secretsmanager|:password::|:username::", aws_ecs_task_definition.core_db_check[0].container_definitions))
+    error_message = "PGPASSWORD must come from the SSM parameter ARN (no JSON field ref, no Secrets Manager)."
+  }
+  assert {
+    condition     = length([for x in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].secrets : x.name if x.name == "PGUSER"]) == 0 && length([for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "PGUSER" && e.value == "core_readonly"]) == 1
+    error_message = "PGUSER is not secret: it must be a plain environment variable equal to expected_db_user."
+  }
+  assert {
+    condition     = toset(data.aws_iam_policy_document.core_check_execution.statement[0].actions) == toset(["ssm:GetParameters"]) && toset(data.aws_iam_policy_document.core_check_execution.statement[0].resources) == toset(["arn:aws:ssm:us-east-1:123456789012:parameter/dev/platform/core-db-check/password"]) && toset(data.aws_iam_policy_document.core_check_execution.statement[1].actions) == toset(["kms:Decrypt"]) && length(data.aws_iam_policy_document.core_check_execution.statement[1].condition) == 1 && one(data.aws_iam_policy_document.core_check_execution.statement[1].condition).variable == "kms:ViaService" && toset(one(data.aws_iam_policy_document.core_check_execution.statement[1].condition).values) == toset(["ssm.us-east-1.amazonaws.com"]) && toset(data.aws_iam_policy_document.core_check_execution.statement[2].actions) == toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+    error_message = "Execution policy must allow ssm:GetParameters on the one parameter ARN, kms:Decrypt via ssm only, and no secretsmanager action."
   }
 }
 
@@ -93,14 +98,14 @@ run "security_group_has_no_inbound" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
     }
   }
   assert {
@@ -122,14 +127,14 @@ run "enabled_boundary_is_input_only" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = merge({
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
       }, {
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
     })
@@ -145,14 +150,14 @@ run "boundary_default_is_null" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
     }
   }
   assert {
@@ -166,33 +171,33 @@ run "enabled_without_subnets_fails" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = merge({
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
     }, { subnet_ids = [] })
   }
   expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
 }
 
-run "enabled_without_secret_name_fails" {
+run "enabled_without_parameter_name_fails" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = merge({
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
-    }, { db_secret_name = "" })
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }, { db_password_parameter_name = "" })
   }
   expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
 }
@@ -205,10 +210,10 @@ run "reject_tag_image" {
   expect_failures = [var.core_db_readonly_check]
 }
 
-run "reject_secret_arn_as_name" {
+run "reject_parameter_arn_as_name" {
   command = plan
   variables {
-    core_db_readonly_check = { db_secret_name = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x" }
+    core_db_readonly_check = { db_password_parameter_name = "arn:aws:ssm:us-east-1:123456789012:parameter/x" }
   }
   expect_failures = [var.core_db_readonly_check]
 }
@@ -229,36 +234,6 @@ run "reject_bad_subnet_id" {
   expect_failures = [var.core_db_readonly_check]
 }
 
-run "reject_bad_kms_key" {
-  command = plan
-  variables {
-    core_db_readonly_check = { db_secret_kms_key_arn = "arn:aws:kms:us-east-1:123456789012:alias/example" }
-  }
-  expect_failures = [var.core_db_readonly_check]
-}
-
-run "reject_secret_from_other_account" {
-  command = plan
-  variables {
-    core_db_readonly_check_enabled = true
-    core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
-    }
-  }
-  override_data {
-    target = data.aws_secretsmanager_secret.core_db_check[0]
-    values = { arn = "arn:aws:secretsmanager:us-east-1:999999999999:secret:ranikun/dev/core/db-readonly-AbCdEf" }
-  }
-  expect_failures = [aws_ecs_task_definition.core_db_check]
-}
-
 # Gate and read-only transaction: the SQL is checked as strings (mock provider cannot run psql). Live behavior is covered
 # by tests/core-db-gate-repro.sh (real PostgreSQL 16), not by this file.
 run "gate_and_read_only_transaction" {
@@ -266,14 +241,14 @@ run "gate_and_read_only_transaction" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
-      expected_db_user     = "core_readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
     }
   }
   assert {
@@ -308,7 +283,7 @@ run "gate_and_read_only_transaction" {
 
   assert {
     condition     = length([for x in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].secrets : x.name if x.name == "PGPASSWORD"]) == 1
-    error_message = "PGPASSWORD must be injected from Secrets Manager (secrets)."
+    error_message = "PGPASSWORD must be injected from SSM (secrets)."
   }
 }
 
@@ -317,13 +292,13 @@ run "enabled_without_expected_user_fails" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      vpc_id               = "vpc-0123456789abcdef0"
-      vpc_cidr_ipv4        = "10.0.0.0/16"
-      subnet_ids           = ["subnet-0123456789abcdef0"]
-      db_security_group_id = "sg-0123456789abcdef0"
-      db_host              = "core-db.internal.example"
-      db_name              = "platform"
-      db_secret_name       = "ranikun/dev/core/db-readonly"
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
     }
   }
   expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
