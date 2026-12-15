@@ -227,6 +227,12 @@ run "beta_denies_present_in_every_role" {
     error_message = "Operator DenyTransactionalItemCalls must deny only EnclosingOperation TransactGetItems; TransactWriteItems is lifted (RPL-523 B475-DM01)."
   }
 
+  # RPL-523 D85-M01: the operator policy must not Allow ConditionCheckItem (no transaction condition-check right is granted).
+  assert {
+    condition     = !anytrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : a == "dynamodb:ConditionCheckItem" || a == "dynamodb:TransactWriteItems"])])
+    error_message = "Operator role must not Allow ConditionCheckItem or TransactWriteItems (RPL-523 D85-M01)."
+  }
+
   assert {
     condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : alltrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems", "TransactWriteItems"]) : true])])
     error_message = "Public beta roles must keep DenyTransactionalItemCalls for both TransactWriteItems and TransactGetItems (RPL-523 B475-DM01)."
