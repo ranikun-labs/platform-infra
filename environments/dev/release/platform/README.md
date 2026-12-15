@@ -6,16 +6,15 @@
 - 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
 
 ## 이번 변경으로 생기는 것
-- 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개이고, Secrets Manager 조회도 하지 않는다. 병합만으로는 AWS 리소스가 생기지 않는다.
+- 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개이다. 비밀번호 저장소(SSM)는 Terraform이 만들지도 읽지도 않는다. 병합만으로는 AWS 리소스가 생기지 않는다.
 - 상시 인프라는 없다. ECS 서비스·스케줄러·EventBridge 리소스를 만들지 않는다.
 - Terraform 코드와 mock 테스트만 추가한다. 이 변경으로 plan/apply를 실행하지 않았다.
 
 ## 리소스 (enabled = true 일 때)
-예상 Plan (create 9개, 기존 리소스 변경 0 가정):
+예상 Plan (create 8개, 기존 리소스 변경 0 가정):
 
 | 주소 | action |
 |---|---|
-| `data.aws_secretsmanager_secret.core_db_check[0]` | read (이름으로 ARN 조회, 값은 읽지 않음) |
 | `aws_security_group.core_db_check[0]` | create (인바운드 0개, 전용) |
 | `aws_vpc_security_group_egress_rule.core_check_https[0]` | create (아웃바운드 TCP 443 → 0.0.0.0/0) |
 | `aws_vpc_security_group_egress_rule.core_check_dns_udp[0]` | create (아웃바운드 UDP 53 → VPC CIDR) |
@@ -23,13 +22,13 @@
 | `aws_vpc_security_group_egress_rule.core_check_db[0]` | create (아웃바운드 DB 포트 → DB 보안그룹 참조) |
 | `aws_cloudwatch_log_group.core_db_check[0]` | create (`/ecs/dev-core-db-readonly-check`, 14일 보존) |
 | `aws_iam_role.core_db_check_execution[0]` | create (ECS 실행 역할, task role 없음) |
-| `aws_iam_role_policy.core_db_check_execution[0]` | create (시크릿 1개 `GetSecretValue`, 로그 스트림 쓰기, KMS 설정 시 키 1개 `Decrypt`) |
+| `aws_iam_role_policy.core_db_check_execution[0]` | create (SSM 파라미터 1개 `ssm:GetParameters`, `aws/ssm` 키 `kms:Decrypt`(`kms:ViaService = ssm.<region>`), 로그 스트림 쓰기) |
 | `aws_ecs_task_definition.core_db_check[0]` | create (Fargate, awsvpc, 256 CPU / 512 MiB) |
 
 - 출력 `core_db_readonly_check_task_family`: 비활성 시 null, 활성 시 `dev-core-db-readonly-check`.
 - 출력 `core_db_readonly_check_security_group_id`: 비활성 시 null.
 - 기존 `module.release` 리소스 변경은 mock 테스트에서만 확인했다. 실제 plan 결과는 NOT_RUN이다.
-- plan을 실행하는 역할에 `secretsmanager:DescribeSecret`이 필요한지는 **첫 Plan 때 확인한다.** 필요하면 별도 Owner Gate로 권한을 추가한다. 이 PR은 권한을 추가하지 않는다.
+- plan 단계에서 SSM이나 Secrets Manager를 조회하지 않는다. 파라미터 ARN은 이름·리전·계정에서 문자열로 만든다.
 
 ## 입력 (`core_db_readonly_check`, sensitive)
 - `image`: 기본값 `postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6`.
@@ -38,9 +37,8 @@
   - 태그는 거부한다.
 - `vpc_id`, `vpc_cidr_ipv4`(DNS 허용 범위), `subnet_ids`(공인 IP 서브넷, 인터넷 게이트웨이 경로가 있는 기존 서브넷), `db_security_group_id`: 활성화 시 필수.
 - `db_host`, `db_port`(기본 5432), `db_name`: 활성화 시 필수. 호스트명만 허용 (스킴·계정·경로 거부).
-- `db_secret_name`: 활성화 시 필수. **ARN이 아니라 시크릿 이름**이다. 루트가 `aws_secretsmanager_secret` data source로 ARN을 찾는다. 커밋에 ARN과 계정번호를 넣지 않는다. 시크릿 키는 `username`, `password`.
-- `expected_db_user`: 활성화 시 필수. 점검 전용 읽기 전용 DB 사용자 이름(일반 식별자). 게이트는 세션 사용자가 이 값과 다르면 실패한다.
-- `db_secret_kms_key_arn` (기본 null): 시크릿이 고객 관리형 KMS 키로 암호화된 경우에만 키 ARN 1개를 넣는다. null이면 `kms:Decrypt` 문장이 없다. `kms:ViaService = secretsmanager.<region>` 조건으로 제한한다.
+- `db_password_parameter_name`: 활성화 시 필수. **ARN이 아니라 `/`로 시작하는 SSM 파라미터 이름**이다 (예: `/dev/platform/core-db-check/password`). Terraform은 이 파라미터를 만들지도 읽지도 않고, 이름으로 ARN 문자열만 만든다. 값은 state에 들어가지 않는다.
+- `expected_db_user`: 활성화 시 필수. 점검 전용 읽기 전용 DB 사용자 이름(일반 식별자). 게이트는 세션 사용자가 이 값과 다르면 실패한다. 이 값은 비밀이 아니므로 `PGUSER` 일반 환경변수로도 쓴다.
 - `execution_permissions_boundary_arn` (기본 null): 실행 역할에 붙일 기존 boundary ARN 입력. 기존 boundary를 재사용하지 않았다. `release-boundaries`의 `core_task`는 Core ECS task용이라 맞지 않는다. 새 boundary는 만들지 않는다. 값은 **UNKNOWN(미지정)**이다.
 - `log_retention_days` (기본 14): 1·3·5·7·14·30만 허용.
 
@@ -74,12 +72,13 @@
 - 재현은 게이트 로직의 반례만 검증한다. 실제 RDS Aurora의 역할 구성(`rds_superuser` 등)과 PUBLIC 권한 설정은 다를 수 있으므로 활성화 후 실제 DB에서 한 번 더 확인해야 한다 (NOT_RUN).
 
 ### 비밀번호 주입
-- 비밀번호는 Secrets Manager에 있고, ECS가 시크릿 키 `password`를 `PGPASSWORD` 환경변수로 **주입**한다 (태스크 정의의 `secrets` 항목).
-- 태스크 정의, Terraform state, 로그에는 비밀번호 값이 없다. 태스크 정의에는 시크릿 ARN 참조만 있다.
-- `PGUSER`도 같은 방식으로 시크릿 키 `username`에서 주입한다.
+- 비밀번호는 SSM Parameter Store Standard SecureString(`aws/ssm` 키)에 있고, ECS가 그 파라미터 ARN을 `PGPASSWORD` 환경변수로 **주입**한다 (태스크 정의의 `secrets.valueFrom`, JSON 필드 참조 없음).
+- 태스크 정의, Terraform state, 로그에는 비밀번호 값이 없다. 태스크 정의에는 파라미터 ARN 참조만 있다.
+- `PGUSER`는 비밀이 아니므로 `expected_db_user` 값을 일반 환경변수로 넣는다.
+- 실행 역할 권한: 그 파라미터 1개에 대한 `ssm:GetParameters`, `aws/ssm` 키 `kms:Decrypt`(`kms:ViaService = ssm.<region>.amazonaws.com`), 로그 스트림 쓰기.
 
 ## Apply 순서 (Owner Gate, 각 단계 별도 승인)
-1. **전용 DB 사용자·시크릿·(boundary) 준비**: Core DB 관리자가 이 저장소 밖에서 읽기 전용 사용자를 만들고, 비밀번호를 Secrets Manager 시크릿(`username`, `password` 키)에만 넣는다. 권한 예시 (값은 placeholder):
+1. **전용 DB 사용자·SSM 파라미터·(boundary) 준비**: Core DB 관리자가 이 저장소 밖에서 읽기 전용 사용자를 만들고, Owner가 AWS 콘솔(Systems Manager > Parameter Store)에서 `db_password_parameter_name`과 같은 이름의 **Standard 티어 SecureString**(KMS 키 `alias/aws/ssm`)을 직접 만들어 비밀번호만 넣는다. Terraform이 만들지 않는다. 권한 예시 (값은 placeholder):
    ```sql
    CREATE ROLE core_readonly LOGIN CONNECTION LIMIT 2;  -- 비밀번호는 시크릿 생성 절차로 설정
    ALTER ROLE core_readonly SET default_transaction_read_only = on;
@@ -88,7 +87,7 @@
    GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly;
    ```
    - 쓰기·DDL·다른 스키마 권한이 없어야 한다. 게이트가 이를 다시 확인한다. 적용 후 `\dn+`, `\dp identity.*`로 확인한다 (NOT_RUN).
-2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 9개 리소스와 시크릿 조회 1개만 생긴다.
+2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 8개 리소스만 생긴다. SSM 파라미터는 1단계에서 이미 있어야 한다.
 3. **shared 루트에서 DB 인바운드 연결**: DB 보안그룹의 인바운드는 `environments/dev/shared`의 `database_ingress_security_group_ids` 맵이 소유한다. 2단계에서 나온 점검 SG ID(`core_db_readonly_check_security_group_id`)를 그 맵에 추가하는 별도 변경을 Owner가 승인한다. 이 루트는 DB 인바운드를 만들지 않는다.
 4. **별도 Owner 승인 후 RunTask**: 위 세 단계가 끝난 뒤에만 수동으로 점검 태스크를 실행한다.
 
@@ -134,7 +133,8 @@
 ## 알려진 한계 (PR Known limitations)
 - 실행 role boundary 없음: 실행 역할의 permissions boundary는 기본 null이다 (UNKNOWN). 실행 역할 정책은 시크릿 1개 읽기와 이 점검 로그 쓰기만 허용한다.
 - 점검 전용 boundary 분리를 제안한다 (Owner 결정): enabled 시 필수로 두고 `carelog` migrate 방식을 따른다. 비용은 0이다 (IAM 정책). `release-boundaries`를 관리자 로컬 apply로 만들어야 한다.
-- plan role의 `secretsmanager:DescribeSecret` 필요 여부는 첫 Plan 때 확인한다. 필요하면 별도 Owner Gate로 추가한다.
+- KMS `Decrypt`는 `aws/ssm` 키 ARN을 모르므로 리전·계정의 `key/*`에 `kms:ViaService = ssm.<region>` 조건만 건다. 같은 계정의 다른 키로 SSM을 통해 풀 수 있는 범위는 SSM 쪽 `GetParameters` 1개 파라미터 제한이 막는다.
+- 파라미터가 없거나 이름이 다르면 task 시작이 실패한다 (비밀 값 노출 없음). 활성화 후 첫 RunTask 때 확인한다 (NOT_RUN).
 - 443 아웃바운드는 `0.0.0.0/0`이다 (호스트 제한 불가). 인바운드는 없다.
 - DB 쪽 인바운드는 shared 루트 소유다. 이 루트에 없으므로 활성화 후 shared 루트 변경이 필요하다 (Owner Gate, Apply 순서 3단계).
 - 게이트와 점검 SQL은 mock으로 실행할 수 없다. 테스트는 SQL 문자열과 순서만 확인한다. 실제 동작은 NOT_RUN이다.
@@ -145,7 +145,7 @@
 ## 검증 (이 PR)
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
-- `terraform test` (mock provider, AWS 호출 없음): 20 passed (contract 4 + check 16). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
-- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0).
+- `terraform test` (mock provider, AWS 호출 없음): 18 passed (contract 4 + check 14). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
+- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0). 이 PR은 게이트 SQL을 바꾸지 않아 재실행하지 않았다 (NOT_RUN, 이전 PR #81 결과 유지).
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
