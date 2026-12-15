@@ -168,17 +168,16 @@ variable "repositories" {
       create_dev_branch   = false
       dev_ruleset_enabled = false
     }
-    # RPL-499 oh-my-ai-fe: 기본 브랜치를 main에서 dev로 바꾸고, dev 브랜치는 main HEAD에서 Terraform이 새로 만든다.
-    # 2026-12-15 live 조회: dev 브랜치 없음(404), 기본 브랜치 main, 저장소 private 무료 플랜이라 rulesets API 403.
-    # 그래서 rulesets_enabled = false로 두어 branch ruleset·보호 리소스를 0개로 고정한다(branch protection·ruleset은 만들지 않는다).
-    # 기대 Settings plan: github_branch.dev 생성 1, github_branch_default 변경 1(main -> dev). 그 외 0.
+    # RPL-499 oh-my-ai-fe(A안): Owner가 main에서 dev를 직접 생성한다(Apply 토큰이 Contents Read뿐이라 CreateRef 불가).
+    # Terraform은 imports.tf의 기존 import 블록으로 dev를 가져온다. 기본 브랜치를 main에서 dev로 바꾼다.
+    # 기대 plan: import 1(github_branch.dev), 변경 1(github_branch_default main -> dev), 생성 0, 삭제 0, 다른 저장소 0.
+    # 2026-12-15 live 조회: 저장소 private 무료 플랜이라 rulesets API 403. 그래서 rulesets_enabled = false로 두어 ruleset 리소스를 0개로 고정한다.
     # 적용 전 필수: App 설치 범위에 oh-my-ai-fe가 있어야 한다(없으면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다).
-    # 되돌리기: default_branch를 "main"으로 바꾸면 기본 브랜치가 main으로 돌아간다. 만든 dev 브랜치는 삭제하지 않는다(prevent_destroy).
+    # 되돌리기: default_branch를 "main"으로 바꾸면 기본 브랜치가 main으로 돌아간다. dev 브랜치는 삭제하지 않는다(prevent_destroy).
     "oh-my-ai-fe" = {
       default_branch    = "dev"
-      dev_branch_exists = false
-      create_dev_branch = true
-      dev_source_branch = "main"
+      dev_branch_exists = true
+      create_dev_branch = false
       rulesets_enabled  = false
       environments      = []
     }

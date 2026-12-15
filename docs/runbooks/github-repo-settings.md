@@ -231,7 +231,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ## 15. 남은 main 전용 저장소의 dev 흐름 전환 (RPL-499)
 
-- 대상: finance-harness-be(dev 브랜치를 Terraform이 새로 만든다), 문서·아키텍처 6개(harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation).
+- 대상: finance-harness-be(dev 브랜치는 Terraform이 아니라 Owner가 만들고 Terraform은 import만 한다, 아래 범위 정합화 참고), 문서·아키텍처 6개(harness-foundation-docs, finance-harness-docs, finance-harness-architecture, carelog-architecture, shared-ai-architecture, react-product-foundation).
 - 신규 7개의 dev 브랜치는 Terraform 밖에서 만들었고 import만 한다(`dev_branch_exists = true`, `create_dev_branch = false`).
 - 기본 브랜치: main 유지(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). react-product-foundation은 dev로 바꾸지 않는다. 이미 만든 dev 브랜치는 유지한다. design-system도 main을 유지한다.
 - dev-protection ruleset: 만들지 않는다(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). design-system도 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 만들지 않는다.
@@ -364,8 +364,14 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 목표: oh-my-ai-fe의 dev 브랜치를 main HEAD에서 만들고, 기본 브랜치를 dev로 바꾼다. 저장소 보호(ruleset·branch protection)는 만들지 않는다.
 
+A안(Owner 결정, RPL-499): dev 브랜치는 Owner가 GitHub UI에서 직접 만든다. Terraform은 dev를 만들지 않고, `imports.tf`의 기존 import 블록으로 가져온다.
+- 이유: 저장소 Apply 토큰의 Contents 권한이 읽기뿐이라 CreateRef(브랜치 생성)가 불가능하다. App 권한은 늘리지 않는다.
+- 순서(필수): 1) Owner가 dev를 만든다 -> 2) Terraform plan을 확인한다 -> 3) Owner가 apply 게이트를 승인한다.
+- Owner 절차 1단계: 저장소 Branches 화면 -> New branch -> 이름 `dev`, source `main`. 기본 브랜치는 이 단계에서 건드리지 않는다(기본 브랜치 변경은 Terraform이 한다).
+- 기본 브랜치 변경(main -> dev)이 기존 App 권한으로 실패하면 권한을 넓히지 않고 중단해 Owner에게 보고한다. 이 경우 다음 단계로 넘어가지 않는다.
+
 - 코드: `environments/dev/github-repo-settings/variables.tf`의 `oh-my-ai-fe` 블록. `rulesets_enabled = false`로 ruleset 리소스를 0개로 고정한다. 저장소 단위 옵션은 `repositories`의 `rulesets_enabled`(기본 `true`)다. 값이 false면 `dev_ruleset_enabled`·`dev_ruleset_create`·`extra_rulesets`를 쓸 수 없다(검증 실패).
-- 기대 Settings plan(예상치, 실제 plan은 NOT_RUN): 생성 1(`github_branch.dev`, source `main`), 변경 1(`github_branch_default`, `main` -> `dev`). 그 외 0.
+- 기대 Settings plan(예상치, 실제 plan은 NOT_RUN): import 1(`github_branch.dev`, 기존 dev를 상태에 편입), 변경 1(`github_branch_default`, `main` -> `dev`), 생성 0, 삭제 0, 다른 저장소 0.
 - 2026-12-15 live 조회: dev 브랜치 없음(404), 기본 브랜치 `main`, 저장소 private 무료 플랜이라 rulesets API가 403("Upgrade to GitHub Pro or make this repository public").
 - 다른 저장소: 토큰 대상 저장소 목록(plan·apply 워크플로)에 `oh-my-ai-fe`를 추가해 14개가 됐다. 나머지 13개 저장소의 값과 리소스 수는 바뀌지 않는다(`rulesets_enabled` 기본값 `true`는 기존 동작과 같다).
 - 순서 게이트(필수): App 설치 범위에 `ranikun-labs/oh-my-ai-fe`를 추가하기 전에는 병합하지 않는다. 추가 전 병합하면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다(fail-closed). App 권한(permissions)은 바꾸지 않는다.

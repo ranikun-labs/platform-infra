@@ -211,3 +211,46 @@ run "rulesets_disabled_creates_branch_only" {
     error_message = "기본 브랜치는 dev여야 한다."
   }
 }
+
+# RPL-499 MINOR-86-01: rulesets_enabled = false인데 ruleset을 요청하면 검증 단계에서 실패해야 한다.
+# 실패 경로 1: dev_ruleset_create(ID 없이 새 ruleset 생성 요청)를 켠 경우.
+run "rulesets_disabled_rejects_dev_ruleset_create" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai-fe" = {
+        default_branch      = "dev"
+        dev_branch_exists   = true
+        rulesets_enabled    = false
+        dev_ruleset_enabled = true
+        dev_ruleset_create  = true
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+# 실패 경로 2: extra_rulesets가 비어 있지 않은 경우.
+run "rulesets_disabled_rejects_extra_rulesets" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai-fe" = {
+        default_branch    = "dev"
+        dev_branch_exists = true
+        rulesets_enabled  = false
+        extra_rulesets = {
+          "protect-dev" = {
+            include      = ["refs/heads/dev"]
+            pull_request = { allowed_merge_methods = ["rebase"] }
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
