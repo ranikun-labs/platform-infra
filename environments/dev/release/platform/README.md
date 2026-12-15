@@ -49,15 +49,27 @@
 
 ## 점검 실행 내용 (컨테이너 명령 순서)
 1. RDS CA 번들을 고정 URL(`https://truststore.pki.rds.amazonaws.com/<aws_region>/<aws_region>-bundle.pem`)에서 `wget`으로 받는다. 실패하면 중단한다 (fail-closed).
-2. **게이트 SQL** (`psql -v ON_ERROR_STOP=1`, 별도 호출): 아래 조건 중 하나라도 위반하면 `RAISE EXCEPTION`으로 psql이 비정상 종료한다. 그러면 3단계는 실행되지 않는다.
-   - 세션 사용자가 `expected_db_user`와 같지 않다.
+2. **psql 세션 1개** (`psql -v ON_ERROR_STOP=1 -c`): `START TRANSACTION READ ONLY` 트랜잭션 안에서 게이트 DO 블록을 먼저 실행하고, 통과한 경우에만 점검 문장이 이어진다. 게이트가 예외를 내면 남은 문장은 건너뛰고 트랜잭션이 롤백되며 psql이 비정상 종료한다.
+3. **게이트 검사** (위반 시 `gate:` 예외):
+   - 세션 사용자가 `expected_db_user`와 다르다.
    - 세션 사용자가 superuser, CREATEROLE, CREATEDB 속성을 가진다.
-   - 세션 사용자가 `rds_superuser`의 멤버다.
-   - 세션 사용자가 `identity` 스키마 또는 그 안의 테이블을 소유한다.
-   - `identity` 스키마 테이블에 INSERT, UPDATE, DELETE, TRUNCATE 권한이 있다 (`has_table_privilege`, 상속 포함).
-   - `identity` 스키마 또는 현재 데이터베이스에 CREATE 권한이 있다 (`has_schema_privilege`, `has_database_privilege`).
-   - 게이트 전체는 `default_transaction_read_only = on`으로 실행한다.
-3. **점검 SQL** (게이트 성공 후에만, 별도 호출): `START TRANSACTION READ ONLY` ... `COMMIT`으로 감싼 하나의 읽기 전용 트랜잭션이다. `SET LOCAL`으로 `lock_timeout` 3초, `statement_timeout` 30초를 건다. 서버 버전, 설정 값, Flyway 이력(최근 20행), `platform_accounts` 행 수 1개만 출력한다.
+   - 세션 사용자가 `rds_superuser`의 멤버다 (`MEMBER`, 상속 여부와 무관).
+   - 세션 사용자가 `identity` 스키마를 만들 수 있다 (`has_schema_privilege` CREATE) 또는 DB에 CREATE 권한이 있다.
+   - `identity` 스키마 소유 Role 또는 `identity` 테이블 소유 Role을 `MEMBER` 또는 `SET`으로 쓸 수 있다 (상속 소유권 차단).
+   - `identity` 테이블에 INSERT, UPDATE, DELETE, TRUNCATE 권한이 있다 (`has_table_privilege`), 또는 컬럼 INSERT·UPDATE 권한이 있다 (`has_any_column_privilege`).
+   - `identity` 테이블 ACL(테이블 단위)이나 컬럼 ACL(`attacl`)에서 INSERT, UPDATE, DELETE, TRUNCATE(테이블) 또는 INSERT, UPDATE(컬럼)를 받은 Role 또는 PUBLIC을 세션이 `MEMBER` 또는 `SET`으로 쓸 수 있다. PUBLIC(grantee 0)은 항상 차단한다. SET ROLE 전환도 차단하므로 NOINHERIT 사용자도 막힌다.
+4. **점검 문장** (게이트 통과 후): `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다. 서버 버전, 설정 값, Flyway 이력(최근 20행), `platform_accounts` 행 수 1개만 출력한다. `COMMIT`으로 끝난다.
+
+### 게이트 반례 재현 (실제 PostgreSQL 16)
+- 스크립트: `environments/dev/release/platform/tests/core-db-gate-repro.sh`. 임시 PostgreSQL 16 클러스터를 띄우고 `.tf`의 실제 세션 SQL을 읽어 사용자 이름만 바꿔 실행한다. CI에 연결하지 않는다 (수동 실행).
+- 결과 (`9ce8d33` 이후 수정본 기준):
+  - (a) 컬럼 INSERT만 가진 사용자: 실패 (`direct write privilege ... column`).
+  - (b) 소유 Role의 멤버: 실패 (`identity schema owner is reachable`).
+  - (c) NOINHERIT이지만 쓰기 Role로 SET 가능한 사용자: 실패 (`reachable role or PUBLIC holds a table write privilege`).
+  - (e) `rds_superuser` 멤버: 실패.
+  - (d) 정상 읽기 전용 사용자: 통과, 점검 행 출력 확인.
+  - (f) 통제: 세션 사용자와 기대 사용자 이름이 다르면 실패.
+- 재현은 게이트 로직의 반례만 검증한다. 실제 RDS Aurora의 역할 구성(`rds_superuser` 등)과 PUBLIC 권한 설정은 다를 수 있으므로 활성화 후 실제 DB에서 한 번 더 확인해야 한다 (NOT_RUN).
 
 ### 비밀번호 주입
 - 비밀번호는 Secrets Manager에 있고, ECS가 시크릿 키 `password`를 `PGPASSWORD` 환경변수로 **주입**한다 (태스크 정의의 `secrets` 항목).
@@ -131,6 +143,7 @@
 ## 검증 (이 PR)
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
-- `terraform test` (mock provider, AWS 호출 없음): 20 passed (contract 4 + check 16). 비활성 0 리소스·0 조회, 활성 리소스, 읽기 전용 트랜잭션 문자열, 게이트 순서(&&)와 ON_ERROR_STOP, 게이트의 사용자·권한 검사 문자열, 비밀번호는 secrets에서만, 입력 검증 실패, 타 계정 시크릿 거부.
-- 인바운드 0과 서비스·스케줄 0은 정적 확인이다 (`ingress` 속성은 plan 시점에 알 수 없어 테스트로 단언할 수 없음). 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
-- AWS plan/apply, DB 연결, 게이트·점검 SQL 실행, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
+- `terraform test` (mock provider, AWS 호출 없음): 20 passed (contract 4 + check 16). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
+- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 6개 시나리오 모두 기대와 일치 (mismatches 0).
+- 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
+- AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.

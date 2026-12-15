@@ -74,7 +74,7 @@ run "enabled_plans_resources" {
     error_message = "The check must have no task role (psql calls no AWS API)."
   }
   assert {
-    condition     = can(regex("default_transaction_read_only = on", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("verify-full", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem", aws_ecs_task_definition.core_db_check[0].container_definitions))
+    condition     = can(regex("START TRANSACTION READ ONLY", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("verify-full", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem", aws_ecs_task_definition.core_db_check[0].container_definitions))
     error_message = "Command must use a read-only session, verify-full and the regional RDS CA bundle."
   }
   assert {
@@ -259,7 +259,8 @@ run "reject_secret_from_other_account" {
   expect_failures = [aws_ecs_task_definition.core_db_check]
 }
 
-# Gate and read-only transaction: the SQL is checked as strings (mock provider cannot run psql). Live behavior is NOT_RUN.
+# Gate and read-only transaction: the SQL is checked as strings (mock provider cannot run psql). Live behavior is covered
+# by tests/core-db-gate-repro.sh (real PostgreSQL 16), not by this file.
 run "gate_and_read_only_transaction" {
   command = plan
   variables {
@@ -276,33 +277,35 @@ run "gate_and_read_only_transaction" {
     }
   }
   assert {
-    condition     = can(regex("GATE_SQL.* && psql .*CHECK_SQL", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2]))
-    error_message = "The gate psql call must run before the check psql call, joined with &&, so a gate failure stops the check."
+    condition     = can(regex("ON_ERROR_STOP=1 -c", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2])) && can(regex("SESSION_SQL", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2])) && !can(regex("GATE_SQL|CHECK_SQL", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2]))
+    error_message = "The command must run one psql session with ON_ERROR_STOP=1 and the single SESSION_SQL."
   }
+
   assert {
-    condition     = can(regex("ON_ERROR_STOP=1", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2]))
-    error_message = "Both psql calls must use ON_ERROR_STOP=1."
+    condition     = can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("COMMIT;", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The session must run inside one explicit START TRANSACTION READ ONLY ... COMMIT block."
   }
+
   assert {
-    condition     = can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "CHECK_SQL"][0])) && can(regex("COMMIT;", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "CHECK_SQL"][0]))
-    error_message = "The check must run inside one explicit START TRANSACTION READ ONLY ... COMMIT block."
-  }
-  assert {
-    condition     = can(regex("RAISE EXCEPTION", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))
+    condition     = can(regex("RAISE EXCEPTION", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The gate must raise an exception on any violation."
   }
+
   assert {
-    condition     = can(regex("current_user <> 'core_readonly'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))
+    condition     = can(regex("current_user <> 'core_readonly'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The gate must require the session user to equal the expected read-only user."
   }
+
   assert {
-    condition     = alltrue([for k in ["rolsuper", "rolcreaterole", "rolcreatedb", "rds_superuser", "has_table_privilege", "'INSERT'", "'UPDATE'", "'DELETE'", "'TRUNCATE'", "has_schema_privilege", "'CREATE'"] : can(regex(k, [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))])
-    error_message = "The gate must check superuser/CREATEROLE/CREATEDB, rds_superuser membership, table write privileges and CREATE."
+    condition     = can(regex("rolsuper", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("rolcreaterole", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("rolcreatedb", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("rds_superuser", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("has_table_privilege", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("has_any_column_privilege", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'INSERT'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'UPDATE'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'DELETE'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'TRUNCATE'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("has_schema_privilege", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("has_database_privilege", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("aclexplode", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("attacl", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("relacl", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("nspowner", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("relowner", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("pg_has_role", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'MEMBER'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("'SET'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("CASE WHEN a.grantee = 0", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The gate must cover superuser/CREATEROLE/CREATEDB, rds_superuser membership, table and column write privileges, PUBLIC grants, CREATE, owners, and MEMBER/SET reachability of write grantees."
   }
+
   assert {
     condition     = length([for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.name if e.name == "PGPASSWORD"]) == 0
     error_message = "The password must not be a plain environment variable; it must come from ECS secrets only."
   }
+
   assert {
     condition     = length([for x in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].secrets : x.name if x.name == "PGPASSWORD"]) == 1
     error_message = "PGPASSWORD must be injected from Secrets Manager (secrets)."
