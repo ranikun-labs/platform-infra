@@ -32,25 +32,37 @@ run "disabled_creates_nothing" {
     error_message = "With core_db_readonly_check_enabled=false the check must create zero resources and read no secret."
   }
   assert {
-    condition     = output.core_db_readonly_check_task_family == null
-    error_message = "The task family output must be null while disabled."
+    condition     = length(aws_security_group.core_db_check) == 0 && length(aws_vpc_security_group_egress_rule.core_check_https) == 0
+    error_message = "With the check disabled there must be no security group or egress rules."
+  }
+  assert {
+    condition     = output.core_db_readonly_check_task_family == null && output.core_db_readonly_check_security_group_id == null
+    error_message = "Outputs must be null while disabled."
   }
 }
 
-# Enabled: four resources, no task role, awsvpc, read-only SQL, verify-full with the fixed CA fetch, secret by name.
-run "enabled_plans_four_resources" {
+# Enabled: four task resources plus one dedicated security group; no task role; awsvpc; read-only SQL; verify-full.
+run "enabled_plans_resources" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      db_host        = "core-db.internal.example"
-      db_name        = "platform"
-      db_secret_name = "ranikun/dev/core/db-readonly"
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
     }
   }
   assert {
     condition     = length(aws_ecs_task_definition.core_db_check) == 1 && length(aws_iam_role.core_db_check_execution) == 1 && length(aws_cloudwatch_log_group.core_db_check) == 1 && length(aws_iam_role_policy.core_db_check_execution) == 1
     error_message = "Enabled check must plan exactly one log group, one execution role, one inline policy and one task definition."
+  }
+  assert {
+    condition     = length(aws_security_group.core_db_check) == 1
+    error_message = "Enabled check must plan exactly one dedicated security group."
   }
   assert {
     condition     = aws_ecs_task_definition.core_db_check[0].network_mode == "awsvpc" && aws_ecs_task_definition.core_db_check[0].family == "dev-core-db-readonly-check"
@@ -74,16 +86,50 @@ run "enabled_plans_four_resources" {
   }
 }
 
-run "enabled_boundary_is_input_only" {
+# Egress shape. No-inbound is checked statically (ingress is computed at plan, so tests cannot read it); see README.
+run "security_group_has_no_inbound" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      db_host                            = "core-db.internal.example"
-      db_name                            = "platform"
-      db_secret_name                     = "ranikun/dev/core/db-readonly"
-      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
     }
+  }
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.core_check_https[0].from_port == 443 && aws_vpc_security_group_egress_rule.core_check_https[0].cidr_ipv4 == "0.0.0.0/0"
+    error_message = "Egress must be HTTPS 443 only to IPv4 any."
+  }
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.core_check_db[0].referenced_security_group_id == "sg-0123456789abcdef0" && aws_vpc_security_group_egress_rule.core_check_db[0].from_port == 5432
+    error_message = "DB egress must target only the DB security group on the DB port."
+  }
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.core_check_dns_udp[0].cidr_ipv4 == "10.0.0.0/16" && aws_vpc_security_group_egress_rule.core_check_dns_tcp[0].cidr_ipv4 == "10.0.0.0/16"
+    error_message = "DNS egress must be limited to the VPC CIDR."
+  }
+}
+
+run "enabled_boundary_is_input_only" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = merge({
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
+      }, {
+      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
+    })
   }
   assert {
     condition     = aws_iam_role.core_db_check_execution[0].permissions_boundary == "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
@@ -91,16 +137,58 @@ run "enabled_boundary_is_input_only" {
   }
 }
 
-run "enabled_without_secret_name_fails" {
+run "boundary_default_is_null" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      db_host = "core-db.internal.example"
-      db_name = "platform"
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
     }
   }
-  expect_failures = [aws_ecs_task_definition.core_db_check]
+  assert {
+    condition     = aws_iam_role.core_db_check_execution[0].permissions_boundary == null
+    error_message = "With no input, the execution role must have no permissions boundary (none is created)."
+  }
+}
+
+run "enabled_without_subnets_fails" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = merge({
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
+    }, { subnet_ids = [] })
+  }
+  expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
+}
+
+run "enabled_without_secret_name_fails" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = merge({
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
+    }, { db_secret_name = "" })
+  }
+  expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
 }
 
 run "reject_tag_image" {
@@ -127,6 +215,14 @@ run "reject_credentials_in_host" {
   expect_failures = [var.core_db_readonly_check]
 }
 
+run "reject_bad_subnet_id" {
+  command = plan
+  variables {
+    core_db_readonly_check = { subnet_ids = ["subnet-x"] }
+  }
+  expect_failures = [var.core_db_readonly_check]
+}
+
 run "reject_bad_kms_key" {
   command = plan
   variables {
@@ -140,9 +236,13 @@ run "reject_secret_from_other_account" {
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      db_host        = "core-db.internal.example"
-      db_name        = "platform"
-      db_secret_name = "ranikun/dev/core/db-readonly"
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
     }
   }
   override_data {

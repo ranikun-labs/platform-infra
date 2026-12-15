@@ -2,7 +2,8 @@
 # One-off Fargate task that runs psql as a read-only DB user. It is OFF by default: with the enable flag false,
 # every resource and data source below has count 0, so merging this file creates nothing. The task is run by hand
 # (RunTask) and has no service, no schedule and no public route. Subnets and the security group are passed at
-# RunTask time, not here (private subnets, assignPublicIp=DISABLED, existing DB security group rules reused).
+# RunTask time, not here. The task runs in public subnets with a public IP (the same pattern as the existing services),
+# and its dedicated security group has NO inbound rules. Egress is limited to 443, DNS and the DB port.
 # The DB user and its secret are created outside this root (Owner Gate, see README). This root references the secret
 # by name (data source, read at plan time) and never reads its value into state.
 
@@ -20,6 +21,10 @@ variable "core_db_readonly_check" {
     # postgres:16-alpine (Aurora dev-shared engine major 16), multi-arch index digest. Resolves to linux/amd64 on X86_64 Fargate.
     image                              = optional(string, "postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6")
     db_host                            = optional(string, "")
+    vpc_id                             = optional(string, "")
+    vpc_cidr_ipv4                      = optional(string, "")
+    subnet_ids                         = optional(list(string), [])
+    db_security_group_id               = optional(string, "")
     db_port                            = optional(number, 5432)
     db_name                            = optional(string, "")
     db_secret_name                     = optional(string, "")
@@ -30,6 +35,22 @@ variable "core_db_readonly_check" {
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$", var.core_db_readonly_check.image))
     error_message = "image must be a digest-pinned reference (name@sha256:<64 hex>). Tags are not accepted."
+  }
+  validation {
+    condition     = var.core_db_readonly_check.vpc_id == "" || can(regex("^vpc-[0-9a-f]{8}([0-9a-f]{9})?$", var.core_db_readonly_check.vpc_id))
+    error_message = "vpc_id must be a VPC ID (vpc-...) or empty."
+  }
+  validation {
+    condition     = var.core_db_readonly_check.vpc_cidr_ipv4 == "" || can(cidrhost(var.core_db_readonly_check.vpc_cidr_ipv4, 0))
+    error_message = "vpc_cidr_ipv4 must be an IPv4 CIDR or empty. It allows DNS egress to the VPC resolver only."
+  }
+  validation {
+    condition     = alltrue([for id in var.core_db_readonly_check.subnet_ids : can(regex("^subnet-[0-9a-f]{8}([0-9a-f]{9})?$", id))])
+    error_message = "subnet_ids must be subnet IDs (subnet-...). Use the existing public subnets that have an internet gateway route."
+  }
+  validation {
+    condition     = var.core_db_readonly_check.db_security_group_id == "" || can(regex("^sg-[0-9a-f]{8}([0-9a-f]{9})?$", var.core_db_readonly_check.db_security_group_id))
+    error_message = "db_security_group_id must be a security group ID (sg-...) or empty."
   }
   validation {
     condition     = var.core_db_readonly_check.db_host == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$", var.core_db_readonly_check.db_host))
@@ -67,6 +88,10 @@ locals {
   core_check_secret_arn = local.core_check_enabled == 1 ? data.aws_secretsmanager_secret.core_db_check[0].arn : ""
   # Preconditions (below) fail the plan when enabled without the inputs. They are not evaluated when disabled.
   core_check_inputs_ready = (
+    var.core_db_readonly_check.vpc_id != "" &&
+    var.core_db_readonly_check.vpc_cidr_ipv4 != "" &&
+    length(var.core_db_readonly_check.subnet_ids) > 0 &&
+    var.core_db_readonly_check.db_security_group_id != "" &&
     var.core_db_readonly_check.db_host != "" &&
     var.core_db_readonly_check.db_name != "" &&
     var.core_db_readonly_check.db_secret_name != ""
@@ -81,6 +106,65 @@ locals {
 data "aws_secretsmanager_secret" "core_db_check" {
   count = local.core_check_enabled
   name  = var.core_db_readonly_check.db_secret_name
+}
+
+# Dedicated security group: no inbound rules at all (no ingress block and no ingress rule resource).
+# Egress only: 443 to any IPv4 (Docker Hub pull, RDS CA download), DNS (53) to the VPC resolver, and the DB port to the
+# DB security group. No NAT, no VPC endpoint. The DB side must allow this group: that rule is owned by the shared root
+# (database_ingress_security_group_ids), not added here.
+resource "aws_security_group" "core_db_check" {
+  count       = local.core_check_enabled
+  name        = local.core_check_family
+  description = "Core DB read-only check: no inbound; egress 443, DNS and DB port only"
+  vpc_id      = var.core_db_readonly_check.vpc_id
+  tags        = merge(var.tags, { Owner = "platform", Purpose = "db-readonly-check" })
+
+  lifecycle {
+    precondition {
+      condition     = local.core_check_inputs_ready
+      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
+    }
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "core_check_https" {
+  count             = local.core_check_enabled
+  security_group_id = aws_security_group.core_db_check[0].id
+  description       = "HTTPS: image pull and RDS CA bundle"
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+}
+
+resource "aws_vpc_security_group_egress_rule" "core_check_dns_udp" {
+  count             = local.core_check_enabled
+  security_group_id = aws_security_group.core_db_check[0].id
+  description       = "DNS to VPC resolver (UDP)"
+  cidr_ipv4         = var.core_db_readonly_check.vpc_cidr_ipv4
+  ip_protocol       = "udp"
+  from_port         = 53
+  to_port           = 53
+}
+
+resource "aws_vpc_security_group_egress_rule" "core_check_dns_tcp" {
+  count             = local.core_check_enabled
+  security_group_id = aws_security_group.core_db_check[0].id
+  description       = "DNS to VPC resolver (TCP)"
+  cidr_ipv4         = var.core_db_readonly_check.vpc_cidr_ipv4
+  ip_protocol       = "tcp"
+  from_port         = 53
+  to_port           = 53
+}
+
+resource "aws_vpc_security_group_egress_rule" "core_check_db" {
+  count                        = local.core_check_enabled
+  security_group_id            = aws_security_group.core_db_check[0].id
+  description                  = "Core DB port to the DB security group only"
+  referenced_security_group_id = var.core_db_readonly_check.db_security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = var.core_db_readonly_check.db_port
+  to_port                      = var.core_db_readonly_check.db_port
 }
 
 resource "aws_cloudwatch_log_group" "core_db_check" {
@@ -155,7 +239,7 @@ resource "aws_ecs_task_definition" "core_db_check" {
   lifecycle {
     precondition {
       condition     = local.core_check_inputs_ready
-      error_message = "core_db_readonly_check: db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
+      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
     }
     precondition {
       condition     = local.core_check_secret_in_account
@@ -200,4 +284,9 @@ resource "aws_ecs_task_definition" "core_db_check" {
 output "core_db_readonly_check_task_family" {
   description = "Task definition family for the manual RunTask of the Core DB read-only check; null while disabled."
   value       = local.core_check_enabled == 1 ? aws_ecs_task_definition.core_db_check[0].family : null
+}
+
+output "core_db_readonly_check_security_group_id" {
+  description = "Security group for the RunTask of the Core DB read-only check (no inbound). The DB side must allow it on the DB port via the shared root. Null while disabled."
+  value       = local.core_check_enabled == 1 ? aws_security_group.core_db_check[0].id : null
 }
