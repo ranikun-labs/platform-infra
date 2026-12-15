@@ -4,7 +4,7 @@
 # Shape: one NEW regional HTTP API (not the ranikun-dev-availability Wake API, which is untouched) with two custom domains.
 # - /beta/{proxy+}            -> AWS_PROXY Lambda (devai_beta_function_arn). Created only when that ARN is set.
 # - /api/v1/auth/{proxy+}     -> HTTP_PROXY to the Gateway origin (devai_gateway_origin_host). Created only when set.
-# - $default on oauth domain  -> AWS_PROXY Lambda (devai_oauth_function_arn). Created only when that ARN is set.
+# - oauth host, separate API  -> $default AWS_PROXY Lambda (devai_oauth_function_arn). Own API; the api host has no $default.
 #
 # Two-step enablement (ACM DNS validation sits between the steps, and the regional domain name needs an ISSUED cert):
 #   1. enabled = true, devai_certificate_issued = false: API, certificate, stage, routes and permissions. Read the
@@ -217,10 +217,32 @@ resource "aws_apigatewayv2_route" "devai_gateway_auth" {
   target    = "integrations/${aws_apigatewayv2_integration.devai_gateway_auth[0].id}"
 }
 
-# OAuth: $default route. Note: on this single API the $default route also catches unmatched api-domain paths (README).
+# OAuth: its own HTTP API (Owner decision, RPL-523 #85). The only route is $default -> OAuth Lambda, reached only from the
+# oauth host. The api host's API has no $default route, so an unmatched api path gets API Gateway's default 404 and never
+# reaches the OAuth function.
+resource "aws_apigatewayv2_api" "devai_oauth" {
+  count                        = local.devai_on
+  name                         = "${var.name_prefix}-devai-oauth-domains"
+  protocol_type                = "HTTP"
+  description                  = "DevAI OAuth entry point (oauth host only). RPL-523."
+  disable_execute_api_endpoint = true
+}
+
+resource "aws_apigatewayv2_stage" "devai_oauth_default" {
+  count       = local.devai_on
+  api_id      = aws_apigatewayv2_api.devai_oauth[0].id
+  name        = "$default"
+  auto_deploy = true
+
+  default_route_settings {
+    throttling_burst_limit = var.devai_throttle_burst_limit
+    throttling_rate_limit  = var.devai_throttle_rate_limit
+  }
+}
+
 resource "aws_apigatewayv2_integration" "devai_oauth" {
   count                  = local.devai_oauth_route_on
-  api_id                 = aws_apigatewayv2_api.devai[0].id
+  api_id                 = aws_apigatewayv2_api.devai_oauth[0].id
   integration_type       = "AWS_PROXY"
   integration_uri        = format(local.devai_lambda_invoke_uri, var.devai_oauth_function_arn)
   payload_format_version = "2.0"
@@ -229,18 +251,19 @@ resource "aws_apigatewayv2_integration" "devai_oauth" {
 
 resource "aws_apigatewayv2_route" "devai_oauth" {
   count     = local.devai_oauth_route_on
-  api_id    = aws_apigatewayv2_api.devai[0].id
+  api_id    = aws_apigatewayv2_api.devai_oauth[0].id
   route_key = "$default"
   target    = "integrations/${aws_apigatewayv2_integration.devai_oauth[0].id}"
 }
 
 resource "aws_lambda_permission" "devai_oauth" {
   count         = local.devai_oauth_route_on
-  statement_id  = "AllowDevaiApiOauth"
+  statement_id  = "AllowDevaiOauthApi"
   action        = "lambda:InvokeFunction"
   function_name = var.devai_oauth_function_arn
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.devai[0].execution_arn}/*/*"
+  # Scoped to the OAuth API only, not the api host's API.
+  source_arn = "${aws_apigatewayv2_api.devai_oauth[0].execution_arn}/*/*"
 }
 
 # Owner direct invoke of the beta operator function. IAM principal only: no API Gateway integration, no Function URL.
@@ -284,9 +307,9 @@ resource "aws_apigatewayv2_api_mapping" "devai_api" {
 
 resource "aws_apigatewayv2_api_mapping" "devai_oauth" {
   count       = local.devai_domains_on
-  api_id      = aws_apigatewayv2_api.devai[0].id
+  api_id      = aws_apigatewayv2_api.devai_oauth[0].id
   domain_name = aws_apigatewayv2_domain_name.devai_oauth[0].id
-  stage       = aws_apigatewayv2_stage.devai_default[0].id
+  stage       = aws_apigatewayv2_stage.devai_oauth_default[0].id
 }
 
 output "devai_api_domain_validation_records" {

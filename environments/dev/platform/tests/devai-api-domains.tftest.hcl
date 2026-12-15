@@ -67,6 +67,11 @@ run "devai_off_creates_nothing" {
   }
 
   assert {
+    condition     = length(aws_apigatewayv2_api.devai_oauth) == 0 && length(aws_apigatewayv2_stage.devai_oauth_default) == 0
+    error_message = "Off: no OAuth HTTP API and no OAuth stage."
+  }
+
+  assert {
     condition     = output.devai_api_domain_validation_records == null && output.devai_api_domain_targets == null
     error_message = "Off: outputs are null."
   }
@@ -97,6 +102,11 @@ run "devai_on_without_routes_or_issued_cert_creates_api_and_certificate_only" {
   assert {
     condition     = length(aws_apigatewayv2_domain_name.devai_api) == 0 && length(aws_apigatewayv2_api_mapping.devai_api) == 0
     error_message = "Certificate not issued yet: no custom domain name or API mapping (they fail on a pending certificate)."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai_oauth) == 1 && length(aws_apigatewayv2_stage.devai_oauth_default) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 0
+    error_message = "OAuth has its own HTTP API and stage (one API per host), even with no OAuth route yet."
   }
 }
 
@@ -149,6 +159,11 @@ run "devai_default_stage_throttling_and_route_scope" {
   assert {
     condition     = aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_burst_limit == 20 && aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_rate_limit == 10
     error_message = "Default stage throttling: burst 20, rate 10 req/s unless overridden."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_stage.devai_oauth_default[0].default_route_settings[0].throttling_burst_limit == 20 && aws_apigatewayv2_stage.devai_oauth_default[0].default_route_settings[0].throttling_rate_limit == 10
+    error_message = "OAuth API stage has the same throttling as the api host's stage."
   }
 
   assert {
@@ -211,5 +226,35 @@ run "devai_domains_and_mappings_after_issued_certificate" {
   assert {
     condition     = aws_apigatewayv2_domain_name.devai_api[0].domain_name == "api.devai.ranikunlabs.com" && aws_apigatewayv2_domain_name.devai_oauth[0].domain_name == "oauth.devai.ranikunlabs.com" && aws_apigatewayv2_domain_name.devai_api[0].domain_name_configuration[0].endpoint_type == "REGIONAL"
     error_message = "Domain names are the two DevAI hosts, REGIONAL endpoints."
+  }
+}
+
+run "api_host_has_no_default_route_and_oauth_api_has_only_default" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_gateway_origin_host = "gateway-origin.example.com"
+  }
+
+  # The api host's API carries only /beta/{proxy+} and /api/v1/auth/{proxy+}. No $default, so unmatched paths get API Gateway's 404.
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && aws_apigatewayv2_route.devai_beta[0].route_key != "$default" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key != "$default"
+    error_message = "api.devai API: only the beta and Gateway auth routes, neither is $default."
+  }
+
+  # The OAuth API has exactly one route, and it is $default.
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_oauth) == 1 && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default" && length(aws_apigatewayv2_api.devai_oauth) == 1
+    error_message = "OAuth API: exactly one route, $default, on its own API."
+  }
+
+  # OAuth permission is scoped to the OAuth API only. Its source_arn is built from aws_apigatewayv2_api.devai_oauth[0]; the value is not
+  # known at plan time with the mock provider, so this is checked by code review (README), not by an assertion here.
+  assert {
+    condition     = length(aws_lambda_permission.devai_oauth) == 1 && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
+    error_message = "OAuth Lambda permission exists once, for the API Gateway principal."
   }
 }
