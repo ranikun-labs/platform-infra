@@ -274,6 +274,8 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 ### 16-3. 3단계: 기본 브랜치 전환 (dev로, 나중, Owner Apply 게이트)
 
+상태(2026-12-15): 사전조건 1~3 완료(API 검증: ruleset 29543776·29543779·29543771 active, protect-master-ref의 `require_extra_approval_for_unattributed_changes = true` 확인, dev 대상 PR 필수 체크 2개 success). 4단계(`default_branch = "dev"`)는 PR로 준비됐고 병합과 Settings Apply는 Owner 2단계 승인 대기다. 기대 plan은 `default_branch` update 1건, 그 외 0이다(기대값, 측정 전).
+
 브랜치 계약(Owner 확정, RPL-499):
 - `dev`: 기본 브랜치 목표이자 AI 통합 브랜치. `dev`로 들어가는 PR은 Rebase merge만 쓴다(`protect-dev` = `rebase`, 승인 0).
 - `main`: 안정 릴리스 브랜치. `dev` -> `main` PR은 Merge commit만 쓴다(`protect-main` = `merge`).
