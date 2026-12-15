@@ -84,6 +84,6 @@ Operational notes for idle scale-to-zero:
 
 Owner steps:
 
-1. Add to `DEV_PLATFORM_TFVARS_JSON`: `notify_ses_enabled` (true) and `beta_reply_to_address` (the admin email). Configuration values only.
-2. Review the plan (no secret values are printed), then approve the apply.
+1. `notify_ses_enabled = true` is committed in `dev-pinned.tfvars`, which the plan action passes last (after the secret tfvars). No secret change is needed. `beta_reply_to_address` is optional (default empty, unused) and, if set, goes in `DEV_PLATFORM_TFVARS_JSON` only, never in the repo.
+2. Merging that pinned change is a main push on a platform path, so it starts the plan (this root has no manual plan trigger). Expected with beta off: 4 SES resources to add, 0 change, 0 destroy. Review the plan (no secret values are printed), then approve the apply.
 3. Enter every record from `notify_ses_dns_records` in DNS (Cloudflare). Wait for the identity to verify before sending.
