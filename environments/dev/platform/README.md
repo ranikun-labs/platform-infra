@@ -94,13 +94,13 @@ Owner steps:
 Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.ranikunlabs.com`. Off by default: `devai_api_domains_enabled = false` creates nothing (tests: `tests/devai-api-domains.tftest.hcl`, mock provider only). No AWS change happens from this PR; apply, Cloudflare DNS and enabling are Owner Gates.
 
 ### What it creates (on, all inputs set)
-- One new regional HTTP API `<name_prefix>-devai-api-domains`, separate from the Wake API `ranikun-dev-availability` (unchanged). Default execute-api endpoint disabled; `$default` stage with throttling (burst 20, 10 req/s, variables).
+- Two new regional HTTP APIs, separate from the Wake API `ranikun-dev-availability` (unchanged): `<name_prefix>-devai-api-domains` (api host) and `<name_prefix>-devai-oauth-domains` (oauth host). Default execute-api endpoint disabled on both; each has a `$default` stage with throttling (burst 20, 10 req/s, variables).
 - One ACM certificate for both hosts (DNS validation). Terraform does not create validation records and has no `aws_acm_certificate_validation`. Records are the output `devai_api_domain_validation_records`.
 - Routes (each only when its input is set):
   - `ANY /beta/{proxy+}` → AWS_PROXY Lambda (`devai_beta_function_arn`), payload 2.0.
   - `ANY /api/v1/auth/{proxy+}` → HTTP_PROXY `https://<devai_gateway_origin_host>/api/v1/auth/{proxy}`. Only this path goes to the Gateway.
-  - `$default` on the oauth host → AWS_PROXY Lambda (`devai_oauth_function_arn`).
-- Lambda permissions: `source_arn = <this API execution ARN>/*/*`. Other APIs cannot invoke these functions.
+  - OAuth API only: `$default` → AWS_PROXY Lambda (`devai_oauth_function_arn`). The api host's API has no `$default`, so an unmatched api path gets API Gateway's default 404 and never reaches the OAuth Lambda.
+- Lambda permissions: `source_arn = <the entry point's own API execution ARN>/*/*`. The OAuth permission is scoped to the OAuth API.
 - Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
 
 ### Enablement order (Owner Gate)
@@ -127,7 +127,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Cloudflare checklist (outside this repo): the Tunnel ingress allows only `/api/v1/auth/*`; all other paths return 404. Confirm the Tunnel hostname is not publicly listed for other paths.
 
 ### Known boundary issues (decide before enabling)
-- The `$default` route on the single API also catches unmatched paths on the `api` host, which then reach the OAuth Lambda. Options: a separate API for OAuth (recommended), or a host check in the OAuth Lambda. Both need Owner direction.
+- Resolved (RPL-523 review, Owner decision): OAuth has its own HTTP API. The api host's API has no `$default`, so unmatched api paths return API Gateway's default 404. Test `api_host_has_no_default_route_and_oauth_api_has_only_default` pins it.
 - Four beta functions share one `/beta/*` route (`devai_beta_function_arn`). The per-path split (apply, invite, invite/accept, signup/state) is not decided.
 
 ### Logs
@@ -136,7 +136,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### Cost (rationale; not a measured number)
 - Fixed monthly cost of the off state: 0 (no resources).
 - On, no traffic: no hourly API charge. HTTP API is billed per request, ACM public certificates are free. Seoul per-request unit price: UNKNOWN (the pricing page fetched here shows generic per-million rates, not the Seoul rate). Check the Seoul rate before enabling.
-- Resource count when on, all inputs set: 11 without an issued certificate (ACM certificate 1, HTTP API 1, stage 1, integrations 3, routes 3, Lambda permissions 2). With `devai_certificate_issued = true`: 15 (adds 2 custom domain names and 2 API mappings).
+- Resource count when on, all inputs set: 13 without an issued certificate (ACM certificate 1, HTTP APIs 2, stages 2, integrations 3, routes 3, Lambda permissions 2). With `devai_certificate_issued = true`: 17 (adds 2 custom domain names and 2 API mappings). The operator grant adds 1 only when both its ARN and the Owner principal are set.
 
 ### Other UNKNOWN
 - Actual DEV plan counts (CI Plan) are reported in the PR.
