@@ -110,6 +110,10 @@ run "ses_enabled_creates_identity_mail_from_and_config_set" {
     error_message = "Reputation metrics and sending must be enabled on the configuration set."
   }
   assert {
+    condition     = length(aws_sesv2_configuration_set.notify[0].delivery_options) == 1
+    error_message = "delivery_options block must be declared (empty) so AWS-returned defaults do not cause perpetual drift (RPL-426)."
+  }
+  assert {
     condition     = length(aws_sesv2_configuration_set_event_destination.notify_cloudwatch) == 1 && aws_sesv2_configuration_set_event_destination.notify_cloudwatch[0].event_destination[0].enabled == true && length(aws_sesv2_configuration_set_event_destination.notify_cloudwatch[0].event_destination[0].cloud_watch_destination) == 1
     error_message = "The event destination must be enabled and of type cloud_watch_destination (no SNS)."
   }
