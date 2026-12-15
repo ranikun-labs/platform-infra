@@ -126,13 +126,36 @@ locals {
     Resource = [local.beta_log_group_arn[k]]
   } }
 
+  # Owner decision (oh-my-ai #475): the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on
+  # those two is lifted, and it gets one table-wide Allow for Scan, GetItem, PutItem, UpdateItem and DeleteItem. Every other
+  # Deny stays for every role. The public beta roles (apply, invite_accept, signup_link) keep Scan and DeleteItem denied.
+  # Effective rights are still the AND with the beta boundary (dev-platform-beta-lambda), which does not allow Scan or
+  # DeleteItem yet: widening the boundary is a separate release-boundaries Owner Gate.
+  beta_operator_lifted_actions = ["dynamodb:Scan", "dynamodb:DeleteItem"]
+
+  beta_operator_table_allow = [{
+    Sid      = "OperatorTableScanItemOps"
+    Effect   = "Allow"
+    Action   = ["dynamodb:Scan", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+    Resource = [local.beta_table_arn]
+  }]
+
+  beta_deny_statements_operator = [
+    merge(local.beta_deny_statements[0], {
+      Action = [for a in local.beta_denied_data_actions : a if !contains(local.beta_operator_lifted_actions, a)]
+    }),
+    local.beta_deny_statements[1],
+    local.beta_deny_statements[2],
+  ]
+
   beta_policies = { for k, fn in local.beta_functions : k => {
     Version = "2012-10-17"
     Statement = concat(
       [local.beta_log_statement[k]],
       local.beta_allow_statements[k],
       k == "operator" ? local.beta_ses_statements : [],
-      local.beta_deny_statements,
+      k == "operator" ? local.beta_operator_table_allow : [],
+      k == "operator" ? local.beta_deny_statements_operator : local.beta_deny_statements,
     )
   } }
 }

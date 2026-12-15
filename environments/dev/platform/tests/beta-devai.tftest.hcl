@@ -190,10 +190,27 @@ run "beta_denies_present_in_every_role" {
 
   assert {
     condition = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : alltrue([for a in [
-      "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
+      "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
       "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete",
     ] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
-    error_message = "Every beta role must explicitly deny DeleteItem, Scan, Query, BatchGetItem, BatchWriteItem and the four PartiQL actions (real IAM names)."
+    error_message = "Every beta role must explicitly deny Query, BatchGetItem, BatchWriteItem and the four PartiQL actions (real IAM names)."
+  }
+
+  # Owner decision (#475): Scan and DeleteItem are denied for the public beta roles only. The operator Deny is lifted.
+  assert {
+    condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : alltrue([for a in ["dynamodb:DeleteItem", "dynamodb:Scan"] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
+    error_message = "Public beta roles (apply, invite_accept, signup_link) must keep Scan and DeleteItem denied."
+  }
+
+  assert {
+    # Scoped to DenyForbiddenDataActions. DenyTransactionalItemCalls (transaction-only) keeps DeleteItem by design.
+    condition     = alltrue([for a in ["dynamodb:DeleteItem", "dynamodb:Scan"] : !contains(flatten([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Action if s.Effect == "Deny" && s.Sid == "DenyForbiddenDataActions"]), a)])
+    error_message = "Operator role: the explicit Deny on Scan and DeleteItem is lifted (Owner decision #475)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScanItemOps" && s.Effect == "Allow" && contains(s.Action, "dynamodb:Scan") && contains(s.Action, "dynamodb:DeleteItem") && !contains(keys(s), "Condition")]) == 1
+    error_message = "Operator gets one table-wide Allow for Scan, GetItem, PutItem, UpdateItem, DeleteItem with no key condition."
   }
 
   assert {

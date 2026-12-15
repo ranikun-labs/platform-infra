@@ -156,3 +156,10 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### TTL and retention
 - The beta table already has TTL enabled on attribute `ttl` (`beta-devai-dynamodb.tf`, TTL block). No change was needed in this PR.
 - The retention split 90/90/30 is not defined in this repository. UNKNOWN: Owner must confirm which rows map to which TTL value before any writer sets `ttl`.
+
+### Permission boundary change: operator Deny lifted (Owner decision, oh-my-ai #475)
+- Changed: the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on those two is lifted, and it gets one table-wide Allow for Scan, GetItem, PutItem, UpdateItem and DeleteItem (no key-prefix condition).
+- Unchanged: the public beta roles (apply, invite_accept, signup_link) keep Scan and DeleteItem denied. Every role keeps the other Deny statements, the transaction Deny (`DenyTransactionalItemCalls`, which keeps DeleteItem for transactions) and the other-table Deny.
+- Effective rights are still the AND with the beta permissions boundary (`dev-platform-beta-lambda`). That boundary does not allow Scan or DeleteItem, so no new right is effective until the boundary is widened. The boundary is a separate release-boundaries administrator apply (Owner Gate).
+- Tests: `tests/beta-devai.tftest.hcl` (`beta_denies_present_in_every_role`) pins the public roles' denies and the operator's lifted deny.
+- Wake work is not part of this change.
