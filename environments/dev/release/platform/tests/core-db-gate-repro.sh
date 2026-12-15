@@ -53,6 +53,7 @@ CREATE ROLE owner_member LOGIN;
 CREATE ROLE set_writer LOGIN NOINHERIT;
 CREATE ROLE super_member LOGIN;
 CREATE ROLE predef_member LOGIN NOINHERIT;
+CREATE ROLE tbl_owner LOGIN;
 GRANT owner_role TO owner_member;
 GRANT writer_role TO set_writer;
 GRANT rds_superuser TO super_member;
@@ -66,7 +67,13 @@ CREATE TABLE identity.platform_accounts (id int, name text);
 INSERT INTO identity.flyway_schema_history VALUES (1, '1', true, 42);
 INSERT INTO identity.platform_accounts VALUES (1, 'x');
 RESET ROLE;
-GRANT USAGE ON SCHEMA identity TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member;
+GRANT USAGE, CREATE ON SCHEMA identity TO tbl_owner;
+SET ROLE tbl_owner;
+CREATE TABLE identity.owned_tbl (id int);
+REVOKE ALL ON identity.owned_tbl FROM tbl_owner;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA identity FROM tbl_owner;
+GRANT USAGE ON SCHEMA identity TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member, tbl_owner;
 GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member;
 GRANT INSERT (name) ON identity.platform_accounts TO col_writer;
 GRANT INSERT ON identity.platform_accounts TO writer_role;
@@ -99,6 +106,7 @@ run_case "b member of owner role"      owner_member owner_member fail "session u
 run_case "c NOINHERIT, SET to writer"  set_writer   set_writer   fail "session user has role membership"
 run_case "e member of rds_superuser"   super_member  super_member fail "session user has role membership"
 run_case "g pg_write_all_data NOINH+SET" predef_member  predef_member    fail "session user has role membership"
+run_case "h owner revoked own privileges" tbl_owner   tbl_owner     fail "session user owns an identity table"
 run_case "d normal read-only user"     core_readonly core_readonly pass
 run_case "f control: name mismatch"    core_readonly other_user   fail "session user is not the expected read-only user"
 

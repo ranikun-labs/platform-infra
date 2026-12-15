@@ -56,7 +56,8 @@
    - 세션 사용자가 어떤 Role의 멤버라도 된다 (`pg_auth_members`에 행이 1개라도 있음). `rds_superuser`, `pg_write_all_data` 같은 predefined `pg_*` Role 포함, INHERIT·NOINHERIT·SET 여부와 무관. **계약: 전용 점검 사용자는 Role 멤버십이 0개여야 한다.**
    - 세션 사용자가 `identity` 스키마를 만들 수 있다 (`has_schema_privilege` CREATE) 또는 DB에 CREATE 권한이 있다.
    - `identity` 테이블에 INSERT, UPDATE, DELETE, TRUNCATE 권한이 있다 (`has_table_privilege`), 또는 컬럼 INSERT·UPDATE 권한이 있다 (`has_any_column_privilege`).
-   - 멤버십이 0개이므로 도달 가능한 Role이 없다. PUBLIC에 부여된 쓰기 권한은 `has_*_privilege`가 이미 포함한다. 소유자도 직접 권한 검사와 CREATE 검사에 걸린다.
+   - 세션 사용자가 `identity` 스키마 또는 `identity` 테이블의 소유자다 (`nspowner`, `relowner`). 소유자는 자기 권한을 REVOKE해도 다시 GRANT할 수 있으므로 직접 소유를 막는다.
+   - 멤버십이 0개이므로 도달 가능한 Role이 없다. Role 도달성(`pg_has_role`)과 ACL 순회는 쓰지 않는다. PUBLIC에 부여된 쓰기 권한은 `has_*_privilege`가 이미 포함한다.
 4. **점검 문장** (게이트 통과 후): `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다. 서버 버전, 설정 값, Flyway 이력(최근 20행), `platform_accounts` 행 수 1개만 출력한다. `COMMIT`으로 끝난다.
 
 ### 게이트 반례 재현 (실제 PostgreSQL 16)
@@ -65,6 +66,7 @@
   - (a) 컬럼 INSERT만 가진 사용자: 실패 (`direct write privilege ... column`).
   - (b) 소유 Role의 멤버: 실패 (`session user has role membership`).
   - (c) NOINHERIT이지만 쓰기 Role로 SET 가능한 사용자: 실패 (`session user has role membership`).
+  - (h) `identity` 테이블 소유자가 자기 INSERT·UPDATE·DELETE·TRUNCATE를 REVOKE한 사용자: 실패 (`session user owns an identity table`).
   - (g) `pg_write_all_data`를 NOINHERIT + SET으로 받은 사용자: 실패 (`session user has role membership`).
   - (e) `rds_superuser` 멤버: 실패 (`session user has role membership`).
   - (d) 정상 읽기 전용 사용자: 통과, 점검 행 출력 확인.
@@ -138,12 +140,12 @@
 - 게이트와 점검 SQL은 mock으로 실행할 수 없다. 테스트는 SQL 문자열과 순서만 확인한다. 실제 동작은 NOT_RUN이다.
 - CA 번들은 실행 때마다 받으며 고정 해시가 없다. 이미지의 CA 존재는 UNKNOWN이다.
 - KMS 사용 여부는 UNKNOWN이다. KMS 문장의 내용은 mock으로 검증할 수 없었다 (구문만 validate 통과).
-- 게이트의 `pg_has_role(... 'rds_superuser' ...)`는 role이 없으면 오류가 나고 실패로 닫힌다 (fail-closed). Aurora에는 보통 존재한다 (UNKNOWN).
+- 게이트는 `pg_auth_members`로 멤버십 0개를 요구하므로 Role 이름(`rds_superuser`)에 의존하지 않는다.
 
 ## 검증 (이 PR)
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
 - `terraform test` (mock provider, AWS 호출 없음): 20 passed (contract 4 + check 16). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
-- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 6개 시나리오 모두 기대와 일치 (mismatches 0).
+- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0).
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
