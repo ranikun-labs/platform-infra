@@ -142,11 +142,17 @@ locals {
     Resource = [local.beta_table_arn]
   }]
 
+  # RPL-523 B475-DM01: the operator may use TransactWriteItems. Its DenyTransactionalItemCalls drops the TransactWriteItems
+  # EnclosingOperation value and keeps TransactGetItems. Its item Allows stay key-prefix scoped, so a transaction still
+  # reaches only those prefixes. Public beta roles keep both values. No TransactWriteItems Allow is added: it is not an IAM
+  # action (see the comment above), so an Allow would be inert and would break the pinned tests.
   beta_deny_statements_operator = [
     merge(local.beta_deny_statements[0], {
       Action = [for a in local.beta_denied_data_actions : a if !contains(local.beta_operator_lifted_actions, a)]
     }),
-    local.beta_deny_statements[1],
+    merge(local.beta_deny_statements[1], {
+      Condition = { "ForAnyValue:StringEquals" = { "dynamodb:EnclosingOperation" = ["TransactGetItems"] } }
+    }),
     local.beta_deny_statements[2],
   ]
 

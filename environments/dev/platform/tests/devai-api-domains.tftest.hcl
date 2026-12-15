@@ -207,8 +207,8 @@ run "beta_route_rejects_the_operator_function" {
     devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
   }
 
-  # INF85-M01: the beta name allow-list rejects the operator at variable validation, before any resource is planned.
-  expect_failures = [var.devai_beta_function_arn]
+  # INF85-M01: the beta exact-name allow-list refuses the operator (precondition on the integration).
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
 }
 
 run "devai_domains_and_mappings_after_issued_certificate" {
@@ -272,7 +272,7 @@ run "beta_empty_operator_input_still_rejects_operator_name" {
     # devai_operator_function_arn deliberately left empty.
   }
 
-  expect_failures = [var.devai_beta_function_arn]
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
 }
 
 run "beta_rejects_name_outside_allow_list" {
@@ -283,7 +283,7 @@ run "beta_rejects_name_outside_allow_list" {
     devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-some-other-fn"
   }
 
-  expect_failures = [var.devai_beta_function_arn]
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
 }
 
 run "beta_accepts_public_beta_function_names" {
@@ -309,7 +309,7 @@ run "oauth_empty_operator_input_still_rejects_operator_name" {
     # devai_operator_function_arn deliberately left empty.
   }
 
-  expect_failures = [var.devai_oauth_function_arn]
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
 }
 
 run "oauth_rejects_beta_function_name" {
@@ -320,5 +320,65 @@ run "oauth_rejects_beta_function_name" {
     devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
   }
 
-  expect_failures = [var.devai_oauth_function_arn]
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+# RPL-523 #85 Delta (152912d) 85-01 / INF85-M01: exact-name allow-list, no regex. Each bypass below must be refused.
+
+run "beta_rejects_suffix_bypass_of_an_approved_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply-x"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_rejects_other_prefix_with_an_approved_suffix" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:evil-platform-devai-beta-apply"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_accepts_exact_invite_accept_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1
+    error_message = "The exact invite-accept name must pass the allow-list."
+  }
+}
+
+run "oauth_rejects_other_prefix_with_oauth_suffix" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-other-oauth"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+run "oauth_rejects_suffix_bypass_of_the_approved_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth-x"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
 }

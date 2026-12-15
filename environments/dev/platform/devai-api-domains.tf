@@ -56,12 +56,6 @@ variable "devai_beta_function_arn" {
     condition     = var.devai_beta_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", var.devai_beta_function_arn))
     error_message = "devai_beta_function_arn must be empty or an unqualified Lambda function ARN."
   }
-  # RPL-523 INF85-M01 / 85-01: allow-list by name. Only the public beta functions may take /beta/*. The operator name is not
-  # in the list, so it is refused by name even when devai_operator_function_arn is empty.
-  validation {
-    condition     = var.devai_beta_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[a-z0-9-]+-platform-devai-beta-(apply|invite-accept|signup-link)$", var.devai_beta_function_arn))
-    error_message = "devai_beta_function_arn must name a public beta function (<env>-platform-devai-beta-apply, -invite-accept or -signup-link). The operator is never allowed."
-  }
 }
 
 variable "devai_operator_function_arn" {
@@ -91,12 +85,6 @@ variable "devai_oauth_function_arn" {
   validation {
     condition     = var.devai_oauth_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", var.devai_oauth_function_arn))
     error_message = "devai_oauth_function_arn must be empty or an unqualified Lambda function ARN."
-  }
-  # RPL-523 INF85-M01 / 85-01: allow-list by name. Only the OAuth function (name ends in -oauth) may take the $default route.
-  # The operator name does not end in -oauth, so it is refused even when devai_operator_function_arn is empty.
-  validation {
-    condition     = var.devai_oauth_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+-oauth$", var.devai_oauth_function_arn))
-    error_message = "devai_oauth_function_arn must name the OAuth function (name ends in -oauth). The operator is never allowed."
   }
 }
 
@@ -138,6 +126,14 @@ locals {
   devai_domains_on        = var.devai_api_domains_enabled && var.devai_certificate_issued ? 1 : 0
   devai_operator_grant_on = var.devai_api_domains_enabled && var.devai_operator_function_arn != "" && var.devai_owner_principal_arn != "" ? 1 : 0
   devai_lambda_invoke_uri = "arn:aws:apigateway:${var.aws_region}:lambda:path/2015-03-31/functions/%s/invocations"
+
+  # RPL-523 #85 Delta 85-01 / INF85-M01: exact-name allow-lists, no pattern matching. The operator name is not in either list.
+  # Beta: the three public beta functions of this environment. OAuth: the one OAuth function (name set by
+  # oh-my-ai server/deploy/oauth-lambda-deploy.sh, default ranikun-remote-harness-pilot-oauth).
+  devai_beta_allowed_arns = [for n in ["apply", "invite-accept", "signup-link"] :
+    "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-devai-beta-${n}"
+  ]
+  devai_oauth_allowed_arn = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:ranikun-remote-harness-pilot-oauth"
 }
 
 # Certificate: one ACM certificate for both names, DNS validation. The validation records are an output only.
@@ -189,6 +185,10 @@ resource "aws_apigatewayv2_integration" "devai_beta" {
     precondition {
       condition     = var.devai_beta_function_arn != var.devai_operator_function_arn
       error_message = "devai_beta_function_arn must not be the beta operator function. Operator has no API Gateway route."
+    }
+    precondition {
+      condition     = contains(local.devai_beta_allowed_arns, var.devai_beta_function_arn)
+      error_message = "devai_beta_function_arn must exactly match an approved public beta function (<env>-platform-devai-beta-apply, -invite-accept or -signup-link). The operator is never allowed."
     }
   }
 }
@@ -264,6 +264,10 @@ resource "aws_apigatewayv2_integration" "devai_oauth" {
     precondition {
       condition     = var.devai_oauth_function_arn != var.devai_operator_function_arn
       error_message = "devai_oauth_function_arn must not be the beta operator function. Operator has no API Gateway route."
+    }
+    precondition {
+      condition     = var.devai_oauth_function_arn == local.devai_oauth_allowed_arn
+      error_message = "devai_oauth_function_arn must exactly match the approved OAuth function (ranikun-remote-harness-pilot-oauth). The operator is never allowed."
     }
   }
 }
