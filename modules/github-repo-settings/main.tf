@@ -19,7 +19,7 @@ locals {
   # 둘 다 아니면 리소스를 만들지 않는다(실수로 새 ruleset을 생성하는 사고를 막는다).
   dev_ruleset_repos = {
     for repo, cfg in var.repositories : repo => cfg
-    if cfg.dev_ruleset_enabled && (cfg.dev_ruleset_create || contains(keys(var.dev_ruleset_ids), repo))
+    if cfg.rulesets_enabled && cfg.dev_ruleset_enabled && (cfg.dev_ruleset_create || contains(keys(var.dev_ruleset_ids), repo))
   }
 
   # 배포 브랜치 정책: 키는 "저장소/environment/브랜치". 브랜치 이름에는 ':'가 들어갈 수 없다(git 규칙).
@@ -157,7 +157,7 @@ locals {
   extra_rulesets = {
     for item in flatten([
       for repo, cfg in var.repositories : [
-        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, name = name, rs = rs } if rs.enabled
+        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, name = name, rs = rs } if cfg.rulesets_enabled && rs.enabled
       ]
     ]) : item.key => item
   }

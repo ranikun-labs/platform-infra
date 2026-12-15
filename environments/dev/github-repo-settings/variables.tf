@@ -11,10 +11,13 @@ variable "github_token" {
 variable "repositories" {
   description = "관리 대상 저장소의 현재·목표 상태."
   type = map(object({
-    default_branch         = string
-    dev_branch_exists      = bool
-    create_dev_branch      = optional(bool, false)
-    dev_source_branch      = optional(string, "main")
+    default_branch    = string
+    dev_branch_exists = bool
+    create_dev_branch = optional(bool, false)
+    dev_source_branch = optional(string, "main")
+    # false면 이 저장소에 branch ruleset을 하나도 만들지 않는다(dev-protection·extra_rulesets 0개). 기본 true.
+    # 저장소 단위로 ruleset 생성을 막는 게이트다. 플랜 403(무료 플랜 비공개 저장소)인 저장소에 쓴다.
+    rulesets_enabled       = optional(bool, true)
     dev_ruleset_enabled    = optional(bool, false)
     dev_ruleset_create     = optional(bool, false)
     required_status_checks = optional(list(string), [])
@@ -35,6 +38,11 @@ variable "repositories" {
       enabled = optional(bool, true)
     })), {})
   }))
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : v.rulesets_enabled || (!v.dev_ruleset_enabled && !v.dev_ruleset_create && length(v.extra_rulesets) == 0)])
+    error_message = "rulesets_enabled가 false인 저장소는 dev_ruleset_enabled·dev_ruleset_create·extra_rulesets를 쓸 수 없다(ruleset을 만들지 않는다)."
+  }
 
   validation {
     condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.environment_branches) : contains(v.environments, env)])])
@@ -159,6 +167,20 @@ variable "repositories" {
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = false
+    }
+    # RPL-499 oh-my-ai-fe: 기본 브랜치를 main에서 dev로 바꾸고, dev 브랜치는 main HEAD에서 Terraform이 새로 만든다.
+    # 2026-12-15 live 조회: dev 브랜치 없음(404), 기본 브랜치 main, 저장소 private 무료 플랜이라 rulesets API 403.
+    # 그래서 rulesets_enabled = false로 두어 branch ruleset·보호 리소스를 0개로 고정한다(branch protection·ruleset은 만들지 않는다).
+    # 기대 Settings plan: github_branch.dev 생성 1, github_branch_default 변경 1(main -> dev). 그 외 0.
+    # 적용 전 필수: App 설치 범위에 oh-my-ai-fe가 있어야 한다(없으면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다).
+    # 되돌리기: default_branch를 "main"으로 바꾸면 기본 브랜치가 main으로 돌아간다. 만든 dev 브랜치는 삭제하지 않는다(prevent_destroy).
+    "oh-my-ai-fe" = {
+      default_branch    = "dev"
+      dev_branch_exists = false
+      create_dev_branch = true
+      dev_source_branch = "main"
+      rulesets_enabled  = false
+      environments      = []
     }
     # RPL-499 3단계(기본 브랜치 전환): oh-my-ai 기본 브랜치를 master에서 dev로 바꾼다. 1·2단계 값은 2026-12-14 live 조회값이다.
     # 3단계 사전조건(2026-12-15 API 검증): protect-master-ref(29543776)·protect-dev(29543779)·protect-main(29543771) active,

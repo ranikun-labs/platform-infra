@@ -17,7 +17,7 @@ locals {
   extra_ruleset_imports = {
     for item in flatten([
       for repo, cfg in var.repositories : [
-        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, id = rs.ruleset_id } if rs.enabled && rs.ruleset_id != null
+        for name, rs in cfg.extra_rulesets : { key = "${repo}/${name}", repo = repo, id = rs.ruleset_id } if cfg.rulesets_enabled && rs.enabled && rs.ruleset_id != null
       ]
     ]) : item.key => item
   }

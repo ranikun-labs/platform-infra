@@ -13,6 +13,8 @@ variable "repositories" {
     dev_source_branch = optional(string, "main")
     # dev 보호 ruleset을 만들지 여부. 플랜 미지원(403) 저장소는 false로 둔다.
     dev_ruleset_enabled = optional(bool, false)
+    # false면 이 저장소에 branch ruleset을 하나도 만들지 않는다(dev-protection·extra_rulesets 0개). 기본 true.
+    rulesets_enabled = optional(bool, true)
     # true면 기존 ruleset ID 없이 dev-protection을 새로 만든다. 기존 ruleset이 이미 있으면 false로 두고 dev_ruleset_ids로 import한다.
     dev_ruleset_create = optional(bool, false)
     # 필수 상태 체크 job 이름. 빈 목록은 "미확인 TODO"다. 워크플로에서 확인해 채운다.
@@ -57,6 +59,11 @@ variable "repositories" {
   validation {
     condition     = alltrue([for k, v in var.repositories : !v.dev_ruleset_create || v.dev_ruleset_enabled])
     error_message = "dev_ruleset_create는 dev_ruleset_enabled가 true일 때만 쓸 수 있다."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : v.rulesets_enabled || (!v.dev_ruleset_enabled && !v.dev_ruleset_create && length(v.extra_rulesets) == 0)])
+    error_message = "rulesets_enabled가 false인 저장소는 dev_ruleset_enabled·dev_ruleset_create·extra_rulesets를 쓸 수 없다(ruleset을 만들지 않는다)."
   }
 
   validation {
