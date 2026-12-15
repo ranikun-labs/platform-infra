@@ -88,3 +88,71 @@ Owner steps:
 1. `notify_ses_enabled = true` is committed in `dev-pinned.tfvars`, which the plan action passes last (after the secret tfvars). No secret change is needed. `beta_reply_to_address` is optional (default empty, unused) and, if set, goes in `DEV_PLATFORM_TFVARS_JSON` only, never in the repo.
 2. Merging that pinned change is a main push on a platform path, so it starts the plan (this root has no manual plan trigger). Expected with beta off: 4 SES resources to add, 0 change, 0 destroy. Review the plan (no secret values are printed), then approve the apply.
 3. Enter every record from `notify_ses_dns_records` in DNS (Cloudflare). Wait for the identity to verify before sending.
+
+## DevAI API domains: `devai-api-domains.tf` (RPL-523, off by default)
+
+Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.ranikunlabs.com`. Off by default: `devai_api_domains_enabled = false` creates nothing (tests: `tests/devai-api-domains.tftest.hcl`, mock provider only). No AWS change happens from this PR; apply, Cloudflare DNS and enabling are Owner Gates.
+
+### What it creates (on, all inputs set)
+- One new regional HTTP API `<name_prefix>-devai-api-domains`, separate from the Wake API `ranikun-dev-availability` (unchanged). Default execute-api endpoint disabled; `$default` stage with throttling (burst 20, 10 req/s, variables).
+- One ACM certificate for both hosts (DNS validation). Terraform does not create validation records and has no `aws_acm_certificate_validation`. Records are the output `devai_api_domain_validation_records`.
+- Routes (each only when its input is set):
+  - `ANY /beta/{proxy+}` → AWS_PROXY Lambda (`devai_beta_function_arn`), payload 2.0.
+  - `ANY /api/v1/auth/{proxy+}` → HTTP_PROXY `https://<devai_gateway_origin_host>/api/v1/auth/{proxy}`. Only this path goes to the Gateway.
+  - `$default` on the oauth host → AWS_PROXY Lambda (`devai_oauth_function_arn`).
+- Lambda permissions: `source_arn = <this API execution ARN>/*/*`. Other APIs cannot invoke these functions.
+- Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
+
+### Enablement order (Owner Gate)
+1. `devai_api_domains_enabled = true`, `devai_certificate_issued = false`. Read `devai_api_domain_validation_records`.
+2. Register the validation CNAMEs in Cloudflare. Wait for ISSUED.
+3. `devai_certificate_issued = true`. Read `devai_api_domain_targets` and register the CNAMEs in Cloudflare.
+
+### Entry-point rules (Owner direction)
+- `/beta/*` and oauth use direct Lambda integration only. No SCG hop.
+- MCP and Snapshot existing Lambda entry points (function URLs) are reused. This PR creates none of them, and no duplicate Lambda route is added.
+- No new ALB, NAT or always-on ECS. CORS is not added (no new CORS policy).
+- `/api/v1/auth/*` is a proxy with a 30-second integration timeout. It does not wait for ECS or Aurora to start. With 0 Gateway tasks the request fails at once. The FE wakes the stack through the existing Wake API (`ranikun-dev-availability`) and retries.
+
+### Gateway-0-tasks behavior: status code vs FE contract (UNKNOWN until measured)
+- FE contract expects `503` when the Gateway is down.
+- What the HTTP_PROXY integration returns with 0 tasks: NOT verified. The AWS docs pages checked (HTTP API troubleshooting, HTTP integrations) rendered without the status text, so no official status-code citation was confirmed in this session. The Tunnel side can also return a Cloudflare error page (not an API Gateway code) when no connector is online.
+- Action: measure in DEV with the Gateway at 0 tasks. Until then FE must treat any 5xx (502/503/504) from this route as "stack down, wake and retry". Do not hard-code 503.
+
+### Gateway bypass (open, TODO)
+- The Gateway origin is a Cloudflare Tunnel hostname. Anyone who knows that hostname can reach the Gateway without the API.
+- No parameter-mapping header check is added. Two options, neither done here:
+  - Cloudflare Access service token: keep the secret in Cloudflare; no secret in Terraform state. Recommended.
+  - Shared secret header via API Gateway parameter mapping: the value must sit in Terraform state or code (stage variable or literal), so state exposure. Not chosen.
+- Cloudflare checklist (outside this repo): the Tunnel ingress allows only `/api/v1/auth/*`; all other paths return 404. Confirm the Tunnel hostname is not publicly listed for other paths.
+
+### Known boundary issues (decide before enabling)
+- The `$default` route on the single API also catches unmatched paths on the `api` host, which then reach the OAuth Lambda. Options: a separate API for OAuth (recommended), or a host check in the OAuth Lambda. Both need Owner direction.
+- Four beta functions share one `/beta/*` route (`devai_beta_function_arn`). The per-path split (apply, invite, invite/accept, signup/state) is not decided.
+
+### Logs
+- Beta Lambda log groups stay owned by Terraform (`beta-devai-iam.tf`, 14 days). Recommendation: keep this. Lambda creates the log group automatically if it is missing, and Terraform ownership keeps retention and naming under review. The OAuth Lambda log group is not declared here (script-created function).
+
+### Cost (rationale; not a measured number)
+- Fixed monthly cost of the off state: 0 (no resources).
+- On, no traffic: no hourly API charge. HTTP API is billed per request, ACM public certificates are free. Seoul per-request unit price: UNKNOWN (the pricing page fetched here shows generic per-million rates, not the Seoul rate). Check the Seoul rate before enabling.
+- Resource count when on, all inputs set: 11 without an issued certificate (ACM certificate 1, HTTP API 1, stage 1, integrations 3, routes 3, Lambda permissions 2). With `devai_certificate_issued = true`: 15 (adds 2 custom domain names and 2 API mappings).
+
+### Other UNKNOWN
+- Actual DEV plan counts (CI Plan) are reported in the PR.
+
+### Operator invocation boundary (Owner decision, code evidence)
+- `dev-platform-devai-beta-operator` has no API Gateway route, no Function URL, and no public integration. Test `beta_route_rejects_the_operator_function` pins it (precondition fails the plan if the beta route points at the operator).
+- Owner direct invoke: `aws_lambda_permission.devai_operator_owner` (lambda:InvokeFunction, IAM principal only). Created only when both `devai_operator_function_arn` and `devai_owner_principal_arn` are set.
+
+| Caller | Can invoke operator? | Evidence in this repo | Live account check |
+|---|---|---|---|
+| Public Beta Lambdas (apply, invite-accept, signup-link) | No | Operator is not in any route or resource policy; `beta-devai-iam.tf` role policies allow only the beta table and own log group, no `lambda:InvokeFunction` | UNKNOWN (not verified in a real account) |
+| OAuth Lambda | No | Its execution role is outside this root; no resource policy grants it | UNKNOWN |
+| MCP / Snapshot existing Lambda entry points | No | Reused, not created here; no permission on the operator added | UNKNOWN |
+| CI roles | No | No `lambda:InvokeFunction` on the operator in the repo's CI role policies | UNKNOWN |
+| Owner IAM principal | Yes (only via the permission above) | `devai_owner_principal_arn` | n/a |
+
+### TTL and retention
+- The beta table already has TTL enabled on attribute `ttl` (`beta-devai-dynamodb.tf`, TTL block). No change was needed in this PR.
+- The retention split 90/90/30 is not defined in this repository. UNKNOWN: Owner must confirm which rows map to which TTL value before any writer sets `ttl`.
