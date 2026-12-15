@@ -207,7 +207,8 @@ run "beta_route_rejects_the_operator_function" {
     devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
   }
 
-  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+  # INF85-M01: the beta name allow-list rejects the operator at variable validation, before any resource is planned.
+  expect_failures = [var.devai_beta_function_arn]
 }
 
 run "devai_domains_and_mappings_after_issued_certificate" {
@@ -257,4 +258,67 @@ run "api_host_has_no_default_route_and_oauth_api_has_only_default" {
     condition     = length(aws_lambda_permission.devai_oauth) == 1 && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
     error_message = "OAuth Lambda permission exists once, for the API Gateway principal."
   }
+}
+
+# RPL-523 INF85-M01: the operator function is refused by NAME, so an empty devai_operator_function_arn cannot bypass it.
+# Both public Lambda routes allow-list the approved names (beta: apply, invite-accept, signup-link; oauth: *-oauth).
+
+run "beta_empty_operator_input_still_rejects_operator_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    # devai_operator_function_arn deliberately left empty.
+  }
+
+  expect_failures = [var.devai_beta_function_arn]
+}
+
+run "beta_rejects_name_outside_allow_list" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-some-other-fn"
+  }
+
+  expect_failures = [var.devai_beta_function_arn]
+}
+
+run "beta_accepts_public_beta_function_names" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && aws_lambda_permission.devai_beta[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+    error_message = "An approved public beta function name (signup-link) must pass the allow-list and get the route and permission."
+  }
+}
+
+run "oauth_empty_operator_input_still_rejects_operator_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    # devai_operator_function_arn deliberately left empty.
+  }
+
+  expect_failures = [var.devai_oauth_function_arn]
+}
+
+run "oauth_rejects_beta_function_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+  }
+
+  expect_failures = [var.devai_oauth_function_arn]
 }

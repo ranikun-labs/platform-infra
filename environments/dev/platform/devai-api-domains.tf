@@ -56,6 +56,12 @@ variable "devai_beta_function_arn" {
     condition     = var.devai_beta_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", var.devai_beta_function_arn))
     error_message = "devai_beta_function_arn must be empty or an unqualified Lambda function ARN."
   }
+  # RPL-523 INF85-M01 / 85-01: allow-list by name. Only the public beta functions may take /beta/*. The operator name is not
+  # in the list, so it is refused by name even when devai_operator_function_arn is empty.
+  validation {
+    condition     = var.devai_beta_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[a-z0-9-]+-platform-devai-beta-(apply|invite-accept|signup-link)$", var.devai_beta_function_arn))
+    error_message = "devai_beta_function_arn must name a public beta function (<env>-platform-devai-beta-apply, -invite-accept or -signup-link). The operator is never allowed."
+  }
 }
 
 variable "devai_operator_function_arn" {
@@ -85,6 +91,12 @@ variable "devai_oauth_function_arn" {
   validation {
     condition     = var.devai_oauth_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", var.devai_oauth_function_arn))
     error_message = "devai_oauth_function_arn must be empty or an unqualified Lambda function ARN."
+  }
+  # RPL-523 INF85-M01 / 85-01: allow-list by name. Only the OAuth function (name ends in -oauth) may take the $default route.
+  # The operator name does not end in -oauth, so it is refused even when devai_operator_function_arn is empty.
+  validation {
+    condition     = var.devai_oauth_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+-oauth$", var.devai_oauth_function_arn))
+    error_message = "devai_oauth_function_arn must name the OAuth function (name ends in -oauth). The operator is never allowed."
   }
 }
 
@@ -247,6 +259,13 @@ resource "aws_apigatewayv2_integration" "devai_oauth" {
   integration_uri        = format(local.devai_lambda_invoke_uri, var.devai_oauth_function_arn)
   payload_format_version = "2.0"
   timeout_milliseconds   = 29000
+
+  lifecycle {
+    precondition {
+      condition     = var.devai_oauth_function_arn != var.devai_operator_function_arn
+      error_message = "devai_oauth_function_arn must not be the beta operator function. Operator has no API Gateway route."
+    }
+  }
 }
 
 resource "aws_apigatewayv2_route" "devai_oauth" {

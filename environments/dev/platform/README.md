@@ -144,13 +144,20 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### Operator invocation boundary (Owner decision, code evidence)
 - `dev-platform-devai-beta-operator` has no API Gateway route, no Function URL, and no public integration. Test `beta_route_rejects_the_operator_function` pins it (precondition fails the plan if the beta route points at the operator).
 - Owner direct invoke: `aws_lambda_permission.devai_operator_owner` (lambda:InvokeFunction, IAM principal only). Created only when both `devai_operator_function_arn` and `devai_owner_principal_arn` are set.
+- Name allow-list (RPL-523 INF85-M01 / 85-01): the operator is refused by name, so an empty `devai_operator_function_arn` cannot bypass it.
+  - `devai_beta_function_arn` must match `<env>-platform-devai-beta-(apply|invite-accept|signup-link)`. The operator name is not in the list.
+  - `devai_oauth_function_arn` must end in `-oauth`.
+  - Both also keep the equality precondition against `devai_operator_function_arn`, which applies when that input is set.
+  - Tests: `beta_empty_operator_input_still_rejects_operator_name`, `beta_rejects_name_outside_allow_list`, `beta_accepts_public_beta_function_names`, `oauth_empty_operator_input_still_rejects_operator_name`, `oauth_rejects_beta_function_name`.
+- Known limitation (RPL-523 #85 finding 85-02, Owner decision 2026-12-15): the Apply CI role (`github-terraform-apply`, AdministratorAccess) and any other administrator-level role in the same account can invoke the operator function. This change does not block it, because changing the Apply role or its boundary is out of scope here. The operator function's resource policy allows only the Owner principal.
+  - Follow-up: RPL-525 (explicit Deny on operator Invoke in the Apply role boundary). Activation gate: the operator function must not be enabled (`devai_operator_function_arn` set in any environment) until RPL-525 is merged.
 
 | Caller | Can invoke operator? | Evidence in this repo | Live account check |
 |---|---|---|---|
 | Public Beta Lambdas (apply, invite-accept, signup-link) | No | Operator is not in any route or resource policy; `beta-devai-iam.tf` role policies allow only the beta table and own log group, no `lambda:InvokeFunction` | UNKNOWN (not verified in a real account) |
 | OAuth Lambda | No | Its execution role is outside this root; no resource policy grants it | UNKNOWN |
 | MCP / Snapshot existing Lambda entry points | No | Reused, not created here; no permission on the operator added | UNKNOWN |
-| CI roles | No | No `lambda:InvokeFunction` on the operator in the repo's CI role policies | UNKNOWN |
+| Apply CI role (`github-terraform-apply`, AdministratorAccess) | Yes, not blocked (known limitation 85-02, follow-up RPL-525) | Administrator access covers `lambda:InvokeFunction`. The operator's resource policy does not block it | UNKNOWN |
 | Owner IAM principal | Yes (only via the permission above) | `devai_owner_principal_arn` | n/a |
 
 ### TTL and retention
@@ -158,7 +165,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - The retention split 90/90/30 is not defined in this repository. UNKNOWN: Owner must confirm which rows map to which TTL value before any writer sets `ttl`.
 
 ### Permission boundary change: operator Deny lifted (Owner decision, oh-my-ai #475)
-- Changed: the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on those two is lifted, and it gets one table-wide Allow for Scan, GetItem, PutItem, UpdateItem and DeleteItem (no key-prefix condition).
+- Changed: the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on those two is lifted, and it gets one table-wide Allow for exactly Scan and DeleteItem (no key-prefix condition). GetItem, PutItem and UpdateItem stay under their existing key-prefix conditions (RPL-523 INF85-m01 / 85-03: an unconditioned Allow for them would widen access, since the boundary already allows those three).
 - Unchanged: the public beta roles (apply, invite_accept, signup_link) keep Scan and DeleteItem denied. Every role keeps the other Deny statements, the transaction Deny (`DenyTransactionalItemCalls`, which keeps DeleteItem for transactions) and the other-table Deny.
 - Effective rights are still the AND with the beta permissions boundary (`dev-platform-beta-lambda`). That boundary does not allow Scan or DeleteItem, so no new right is effective until the boundary is widened. The boundary is a separate release-boundaries administrator apply (Owner Gate).
 - Tests: `tests/beta-devai.tftest.hcl` (`beta_denies_present_in_every_role`) pins the public roles' denies and the operator's lifted deny.

@@ -208,9 +208,23 @@ run "beta_denies_present_in_every_role" {
     error_message = "Operator role: the explicit Deny on Scan and DeleteItem is lifted (Owner decision #475)."
   }
 
+  # RPL-523 INF85-m01: the table-wide statement carries Scan and DeleteItem only. GetItem, PutItem and UpdateItem stay
+  # under their key-prefix conditions (OperatorApplicationGetUpdate, OperatorInviteTokenPut, ...).
   assert {
-    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScanItemOps" && s.Effect == "Allow" && contains(s.Action, "dynamodb:Scan") && contains(s.Action, "dynamodb:DeleteItem") && !contains(keys(s), "Condition")]) == 1
-    error_message = "Operator gets one table-wide Allow for Scan, GetItem, PutItem, UpdateItem, DeleteItem with no key condition."
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScanItemOps" && s.Effect == "Allow" && jsonencode(sort(s.Action)) == jsonencode(["dynamodb:DeleteItem", "dynamodb:Scan"]) && !contains(keys(s), "Condition")]) == 1
+    error_message = "Operator table-wide Allow must be exactly Scan and DeleteItem, with no key condition (RPL-523 INF85-m01)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && !contains(keys(s), "Condition") && length(setintersection(toset(s.Action), toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]))) > 0]) == 0
+    error_message = "Operator: GetItem, PutItem and UpdateItem may appear only under a key-prefix condition, never in an unconditioned Allow (RPL-523 INF85-m01)."
+  }
+
+  # RPL-523 INF85-m01 / 85-03: the original key-prefix scoped GetItem, PutItem and UpdateItem statements stay as they were:
+  # GetItem in 2 statements (OperatorApplicationGetUpdate, OperatorInviteSendGetPutUpdate), PutItem in 3, each with LeadingKeys.
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && contains(s.Action, "dynamodb:GetItem") && contains(keys(s), "Condition") && can(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])]) == 2 && length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && contains(s.Action, "dynamodb:PutItem") && contains(keys(s), "Condition") && can(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])]) == 3
+    error_message = "Operator GetItem (2 statements) and PutItem (3 statements) must keep their key-prefix (LeadingKeys) conditions (RPL-523 INF85-m01 / 85-03)."
   }
 
   assert {
