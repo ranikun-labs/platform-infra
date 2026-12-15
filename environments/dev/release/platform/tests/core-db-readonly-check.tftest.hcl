@@ -54,6 +54,7 @@ run "enabled_plans_resources" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }
   }
   assert {
@@ -99,6 +100,7 @@ run "security_group_has_no_inbound" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }
   }
   assert {
@@ -127,6 +129,7 @@ run "enabled_boundary_is_input_only" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
       }, {
       execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
     })
@@ -149,6 +152,7 @@ run "boundary_default_is_null" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }
   }
   assert {
@@ -169,6 +173,7 @@ run "enabled_without_subnets_fails" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }, { subnet_ids = [] })
   }
   expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
@@ -186,6 +191,7 @@ run "enabled_without_secret_name_fails" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }, { db_secret_name = "" })
   }
   expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
@@ -243,6 +249,7 @@ run "reject_secret_from_other_account" {
       db_host              = "core-db.internal.example"
       db_name              = "platform"
       db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
     }
   }
   override_data {
@@ -250,4 +257,79 @@ run "reject_secret_from_other_account" {
     values = { arn = "arn:aws:secretsmanager:us-east-1:999999999999:secret:ranikun/dev/core/db-readonly-AbCdEf" }
   }
   expect_failures = [aws_ecs_task_definition.core_db_check]
+}
+
+# Gate and read-only transaction: the SQL is checked as strings (mock provider cannot run psql). Live behavior is NOT_RUN.
+run "gate_and_read_only_transaction" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
+      expected_db_user     = "core_readonly"
+    }
+  }
+  assert {
+    condition     = can(regex("GATE_SQL.* && psql .*CHECK_SQL", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2]))
+    error_message = "The gate psql call must run before the check psql call, joined with &&, so a gate failure stops the check."
+  }
+  assert {
+    condition     = can(regex("ON_ERROR_STOP=1", jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].command[2]))
+    error_message = "Both psql calls must use ON_ERROR_STOP=1."
+  }
+  assert {
+    condition     = can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "CHECK_SQL"][0])) && can(regex("COMMIT;", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "CHECK_SQL"][0]))
+    error_message = "The check must run inside one explicit START TRANSACTION READ ONLY ... COMMIT block."
+  }
+  assert {
+    condition     = can(regex("RAISE EXCEPTION", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))
+    error_message = "The gate must raise an exception on any violation."
+  }
+  assert {
+    condition     = can(regex("current_user <> 'core_readonly'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))
+    error_message = "The gate must require the session user to equal the expected read-only user."
+  }
+  assert {
+    condition     = alltrue([for k in ["rolsuper", "rolcreaterole", "rolcreatedb", "rds_superuser", "has_table_privilege", "'INSERT'", "'UPDATE'", "'DELETE'", "'TRUNCATE'", "has_schema_privilege", "'CREATE'"] : can(regex(k, [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "GATE_SQL"][0]))])
+    error_message = "The gate must check superuser/CREATEROLE/CREATEDB, rds_superuser membership, table write privileges and CREATE."
+  }
+  assert {
+    condition     = length([for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.name if e.name == "PGPASSWORD"]) == 0
+    error_message = "The password must not be a plain environment variable; it must come from ECS secrets only."
+  }
+  assert {
+    condition     = length([for x in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].secrets : x.name if x.name == "PGPASSWORD"]) == 1
+    error_message = "PGPASSWORD must be injected from Secrets Manager (secrets)."
+  }
+}
+
+run "enabled_without_expected_user_fails" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "core-db.internal.example"
+      db_name              = "platform"
+      db_secret_name       = "ranikun/dev/core/db-readonly"
+    }
+  }
+  expect_failures = [aws_security_group.core_db_check, aws_ecs_task_definition.core_db_check]
+}
+
+run "reject_bad_expected_user" {
+  command = plan
+  variables {
+    core_db_readonly_check = { expected_db_user = "Bad-User;DROP" }
+  }
+  expect_failures = [var.core_db_readonly_check]
 }

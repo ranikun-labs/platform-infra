@@ -28,6 +28,7 @@ variable "core_db_readonly_check" {
     db_port                            = optional(number, 5432)
     db_name                            = optional(string, "")
     db_secret_name                     = optional(string, "")
+    expected_db_user                   = optional(string, "")
     db_secret_kms_key_arn              = optional(string, null)
     execution_permissions_boundary_arn = optional(string, null)
     log_retention_days                 = optional(number, 14)
@@ -65,6 +66,10 @@ variable "core_db_readonly_check" {
     error_message = "db_name must be a plain identifier (no credentials or query string)."
   }
   validation {
+    condition     = var.core_db_readonly_check.expected_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.core_db_readonly_check.expected_db_user))
+    error_message = "expected_db_user must be a plain role name (the dedicated read-only DB user). The gate fails if the session user differs."
+  }
+  validation {
     condition     = var.core_db_readonly_check.db_secret_name == "" || can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.core_db_readonly_check.db_secret_name))
     error_message = "db_secret_name must be a Secrets Manager secret name (not an ARN). The value is never read into state."
   }
@@ -94,12 +99,17 @@ locals {
     var.core_db_readonly_check.db_security_group_id != "" &&
     var.core_db_readonly_check.db_host != "" &&
     var.core_db_readonly_check.db_name != "" &&
-    var.core_db_readonly_check.db_secret_name != ""
+    var.core_db_readonly_check.db_secret_name != "" &&
+    var.core_db_readonly_check.expected_db_user != ""
   )
   core_check_secret_in_account = local.core_check_secret_arn == "" || startswith(local.core_check_secret_arn, "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:")
   # Fixed regional RDS CA bundle, fetched at task start (no image bake). Region comes from aws_region, not a literal.
   core_check_ca_url = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
-  core_check_sql    = "SET default_transaction_read_only = on; SET lock_timeout = '3s'; SET statement_timeout = '30s'; SHOW server_version; SHOW lock_timeout; SHOW statement_timeout; SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT count(*) AS platform_accounts_count FROM identity.platform_accounts;"
+  # Gate (runs first, in its own psql call). Any violation raises an exception, psql exits non-zero (ON_ERROR_STOP),
+  # and the check SQL below is never run. Expected user is a validated identifier, embedded as a literal.
+  core_check_gate_sql = "SET default_transaction_read_only = on; DO $gate$ BEGIN IF current_user <> '${var.core_db_readonly_check.expected_db_user}' THEN RAISE EXCEPTION 'gate: session user is not the expected read-only user'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolcreaterole OR rolcreatedb)) THEN RAISE EXCEPTION 'gate: privileged role attribute'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rds_superuser') AND pg_has_role(current_user, 'rds_superuser', 'MEMBER') THEN RAISE EXCEPTION 'gate: member of rds_superuser'; END IF; IF EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname = 'identity' AND pg_get_userbyid(n.nspowner) = current_user) THEN RAISE EXCEPTION 'gate: owns identity schema'; END IF; IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'identity' AND c.relkind IN ('r','p','v','m','f') AND pg_get_userbyid(c.relowner) = current_user) THEN RAISE EXCEPTION 'gate: owns an identity table'; END IF; IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'identity' AND c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(current_user, c.oid, 'INSERT') OR has_table_privilege(current_user, c.oid, 'UPDATE') OR has_table_privilege(current_user, c.oid, 'DELETE') OR has_table_privilege(current_user, c.oid, 'TRUNCATE'))) THEN RAISE EXCEPTION 'gate: write privilege on an identity table'; END IF; IF has_schema_privilege(current_user, 'identity', 'CREATE') OR has_database_privilege(current_user, current_database(), 'CREATE') THEN RAISE EXCEPTION 'gate: CREATE privilege'; END IF; END $gate$;"
+  # Check (runs only after the gate succeeds). One explicit READ ONLY transaction; SET LOCAL bounds it.
+  core_check_sql = "START TRANSACTION READ ONLY; SET LOCAL lock_timeout = '3s'; SET LOCAL statement_timeout = '30s'; SHOW server_version; SHOW lock_timeout; SHOW statement_timeout; SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT count(*) AS platform_accounts_count FROM identity.platform_accounts; COMMIT;"
 }
 
 # Name lookup only (no value read). Count-gated, so a disabled plan makes no Secrets Manager call.
@@ -122,7 +132,7 @@ resource "aws_security_group" "core_db_check" {
   lifecycle {
     precondition {
       condition     = local.core_check_inputs_ready
-      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
+      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name, db_secret_name and expected_db_user are all required when core_db_readonly_check_enabled is true."
     }
   }
 }
@@ -239,7 +249,7 @@ resource "aws_ecs_task_definition" "core_db_check" {
   lifecycle {
     precondition {
       condition     = local.core_check_inputs_ready
-      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
+      error_message = "core_db_readonly_check: vpc_id, vpc_cidr_ipv4, subnet_ids, db_security_group_id, db_host, db_name, db_secret_name and expected_db_user are all required when core_db_readonly_check_enabled is true."
     }
     precondition {
       condition     = local.core_check_secret_in_account
@@ -251,10 +261,11 @@ resource "aws_ecs_task_definition" "core_db_check" {
     name      = "core-db-readonly-check"
     image     = var.core_db_readonly_check.image
     essential = true
-    # Fetch the RDS CA bundle (fail-closed: wget error stops the task), then run psql with verify-full.
-    # The SQL runs in a read-only session. Output: versions, checksums, server version, settings and one count.
-    # No row values, no PII.
-    command = ["sh", "-c", "wget -q -O /tmp/rds-ca.pem \"$RDS_CA_URL\" && psql -X -q -v ON_ERROR_STOP=1 -c \"$CHECK_SQL\""]
+    # Order: fetch the RDS CA bundle (fail-closed), run the gate (exits non-zero on any privilege violation and then the
+    # check is never run), then run the check in one explicit READ ONLY transaction. verify-full uses the fetched CA.
+    # Password: injected by ECS from Secrets Manager into PGPASSWORD. It is not in this task definition, state or logs.
+    # Output: versions, checksums, server version, settings and one count. No row values, no PII.
+    command = ["sh", "-c", "wget -q -O /tmp/rds-ca.pem \"$RDS_CA_URL\" && psql -X -q -v ON_ERROR_STOP=1 -c \"$GATE_SQL\" && psql -X -q -v ON_ERROR_STOP=1 -c \"$CHECK_SQL\""]
     environment = [
       { name = "PGHOST", value = var.core_db_readonly_check.db_host },
       { name = "PGPORT", value = tostring(var.core_db_readonly_check.db_port) },
@@ -263,6 +274,7 @@ resource "aws_ecs_task_definition" "core_db_check" {
       { name = "PGSSLROOTCERT", value = "/tmp/rds-ca.pem" },
       { name = "PGCONNECT_TIMEOUT", value = "10" },
       { name = "RDS_CA_URL", value = local.core_check_ca_url },
+      { name = "GATE_SQL", value = local.core_check_gate_sql },
       { name = "CHECK_SQL", value = local.core_check_sql },
     ]
     secrets = [
