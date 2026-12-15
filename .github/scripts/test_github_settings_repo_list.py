@@ -67,8 +67,8 @@ class GithubSettingsRepoListTest(unittest.TestCase):
 
     def test_oh_my_ai_import_values_match_live_settings(self):
         block = oh_my_ai_block(self.variables)
-        # 기본 브랜치 master, dev 존재, dev ruleset 없음(새로 만들지 않는다).
-        self.assertIn('default_branch         = "master"', block)
+        # 기본 브랜치 dev(RPL-499 3단계), dev 존재, dev ruleset 없음(새로 만들지 않는다).
+        self.assertIn('default_branch         = "dev"', block)
         self.assertIn("dev_branch_exists      = true", block)
         self.assertIn("dev_ruleset_enabled    = false", block)
         # ruleset 28459557 본문: ~DEFAULT_BRANCH, deletion, non_fast_forward, PR 승인 0, rebase만, 필수 체크 2개, update 없음.

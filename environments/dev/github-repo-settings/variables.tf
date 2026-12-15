@@ -160,8 +160,12 @@ variable "repositories" {
       create_dev_branch   = false
       dev_ruleset_enabled = false
     }
-    # RPL-499 1단계(import만): oh-my-ai. 기본 브랜치 master, dev 브랜치 존재(c67497c). 토큰 대상에 Owner가 App 설치 범위를 넓힌 뒤에만 plan 한다.
-    # 값은 2026-12-14 live 조회값이다(repos/ranikun-labs/oh-my-ai, rulesets/28459557). 이 커밋은 변경 0을 목표로 하며 새 ruleset을 만들지 않는다.
+    # RPL-499 3단계(기본 브랜치 전환): oh-my-ai 기본 브랜치를 master에서 dev로 바꾼다. 1·2단계 값은 2026-12-14 live 조회값이다.
+    # 3단계 사전조건(2026-12-15 API 검증): protect-master-ref(29543776)·protect-dev(29543779)·protect-main(29543771) active,
+    #   protect-master-ref의 pull_request 규칙 require_extra_approval_for_unattributed_changes = true, dev 대상 PR 필수 체크 2개 success.
+    # 기대 Settings plan: default_branch update 1건, 그 외 0. 되돌리기: default_branch를 "master"로.
+    # 28459557(~DEFAULT_BRANCH)은 기본 브랜치를 따라 dev로 재지정된다. master는 protect-master-ref(refs/heads/master)가 계속 보호한다.
+    # 1단계 설명(이력): 이 블록은 import로 시작했다. 새 ruleset을 만들지 않는다.
     # protect-master(28459557)의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 모델링하지 못한다(아래 모듈 주석 참고).
     # 브랜치 계약(Owner 확정, RPL-499): dev = 기본 브랜치 예정·AI 통합 브랜치, dev로 들어가는 PR은 rebase만(protect-dev).
     #   main = 안정 릴리스 브랜치, dev -> main PR은 merge commit만(protect-main). master = 레거시, 보호 유지(protect-master-ref).
@@ -173,7 +177,7 @@ variable "repositories" {
     # 적용 조건(순서 고정): (1) #74 import apply 완료, (2) main이 c67497c3d62ead5169c8e636b25030f9e6074ba8로 존재, (3) Owner Apply 게이트.
     # 적용 뒤 Owner가 protect-master-ref의 require_extra_approval_for_unattributed_changes를 UI로 켜고 API로 확인한다(runbook 16-3 a).
     "oh-my-ai" = {
-      default_branch         = "master"
+      default_branch         = "dev"
       dev_branch_exists      = true
       create_dev_branch      = false
       dev_ruleset_enabled    = false
