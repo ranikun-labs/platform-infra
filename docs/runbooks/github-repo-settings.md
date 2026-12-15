@@ -374,5 +374,5 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 ### 한계 (MAJOR 위험)
 
 - GitHub 서버 측 보호 규칙 없음: 직접 push·main 병합을 기술적으로 막지 못한다. dev·main에 PR 필수, rebase·merge 방식 강제, 필수 체크가 서버에서 강제되지 않는다.
-- 완화(절차로 유지): Cloudflare Production branch를 main으로 두고 Preview는 끈다. main 승격은 Owner Gate를 거친다.
+- 완화(절차로 유지, 결정 기록 0002 RPL-519): Cloudflare Production branch는 main을 유지한다. 배포는 versions upload 방식이다. main 병합 시 빌드와 Worker 버전 등록만 하고, 운영 반영은 Owner 승인 후 지정 Version ID 승격으로만 한다. Preview Builds와 Version URL은 OFF, Web Analytics는 개인정보 고지 정비 전까지 OFF다.
 - 이 한계는 PR 본문과 병합 판단에 그대로 기록한다. 무료 플랜에서 ruleset을 쓰려면 저장소를 공개하거나 플랜을 올려야 하며, 둘 다 Owner 결정 사항이다.
