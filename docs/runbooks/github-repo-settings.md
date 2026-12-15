@@ -371,10 +371,10 @@ A안(Owner 결정, RPL-499): dev 브랜치는 Owner가 GitHub UI에서 직접 �
 - 기본 브랜치 변경(main -> dev)이 기존 App 권한으로 실패하면 권한을 넓히지 않고 중단해 Owner에게 보고한다. 이 경우 다음 단계로 넘어가지 않는다.
 
 - 코드: `environments/dev/github-repo-settings/variables.tf`의 `oh-my-ai-fe` 블록. `rulesets_enabled = false`로 ruleset 리소스를 0개로 고정한다. 저장소 단위 옵션은 `repositories`의 `rulesets_enabled`(기본 `true`)다. 값이 false면 `dev_ruleset_enabled`·`dev_ruleset_create`·`extra_rulesets`를 쓸 수 없다(검증 실패).
-- 기대 Settings plan(예상치, 실제 plan은 NOT_RUN). `imports.tf`의 `github_branch_default` import 블록은 전체 저장소 대상이라 수량이 state에 따라 다르다:
-  - 전제: oh-my-ai-fe의 `github_branch_default`가 state에 없으면 import 2(`github_branch.dev`, `github_branch_default`), 변경 1(`github_branch_default`, `main` -> `dev`), 생성 0, 삭제 0, 다른 저장소 0.
-  - 전제: 이미 state에 있으면 import 1(`github_branch.dev`), 변경 1(`github_branch_default`, `main` -> `dev`), 생성 0, 삭제 0, 다른 저장소 0.
-  - 실제 state 확인 결과는 Main이 별도로 보고한다. 이 문서는 확인 전 예상치다.
+- 기대 Settings plan: oh-my-ai-fe에 import 2(`github_branch.dev`, `github_branch_default.this`), 변경 1(기본 브랜치 main -> dev, import한 default 리소스의 변경), 생성 0, 삭제 0, 다른 13개 저장소 변경 0.
+  - 근거 1: 2026-12-15 state 조회(Main, 읽기 전용)에서 oh-my-ai-fe 주소 0건. 13개 저장소는 두 리소스가 모두 state에 있다.
+  - 근거 2: 모듈 코드 기준 oh-my-ai-fe가 만드는 리소스는 이 두 개뿐이다. environments가 비어 있고, rulesets_enabled = false라 dev ruleset·extra ruleset이 0개이며, 배포 브랜치 정책도 없다.
+  - 실제 plan 결과는 NOT_RUN이다(Writer는 plan을 실행하지 않는다).
 - 2026-12-15 live 조회: dev 브랜치 없음(404), 기본 브랜치 `main`, 저장소 private 무료 플랜이라 rulesets API가 403("Upgrade to GitHub Pro or make this repository public").
 - 다른 저장소: 토큰 대상 저장소 목록(plan·apply 워크플로)에 `oh-my-ai-fe`를 추가해 14개가 됐다. 나머지 13개 저장소의 값과 리소스 수는 바뀌지 않는다(`rulesets_enabled` 기본값 `true`는 기존 동작과 같다).
 - 순서 게이트(필수): App 설치 범위에 `ranikun-labs/oh-my-ai-fe`를 추가하기 전에는 병합하지 않는다. 추가 전 병합하면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다(fail-closed). App 권한(permissions)은 바꾸지 않는다.

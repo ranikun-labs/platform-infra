@@ -9,7 +9,7 @@
   - 생성 주체(A안, RPL-499): Owner가 main에서 GitHub UI로 직접 만든다. Terraform은 만들지 않고 기존 브랜치를 import만 한다.
   - 이유: Apply 토큰은 Contents 읽기 권한뿐이라 브랜치 생성(CreateRef)이 불가능하다. App 권한은 늘리지 않는다.
   - 기본 브랜치 전환(main -> dev)은 Terraform이 한다. 실패하면 권한 확대 없이 중단하고 보고한다.
-  - 기대 plan(state 조건부, 확인 전 예상치): `github_branch_default` state 없음이면 import 2·변경 1, 있으면 import 1·변경 1. 생성 0, 삭제 0, 다른 저장소 0.
+  - 기대 plan: oh-my-ai-fe에 import 2(`github_branch.dev`, `github_branch_default.this`), 변경 1(기본 브랜치 main -> dev), 생성 0, 삭제 0, 다른 13개 저장소 변경 0. 근거: 2026-12-15 state 조회에서 oh-my-ai-fe 주소 0건.
 - `main`: Owner가 승격한다. 배포는 versions upload 방식으로 한다.
   - `main` 병합 시 자동으로 빌드하고 Worker 버전만 등록한다. 운영 반영은 하지 않는다.
   - 운영 반영은 Owner 승인 후 지정한 Version ID를 승격하는 방식으로만 한다.

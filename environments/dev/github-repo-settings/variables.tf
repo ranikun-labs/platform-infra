@@ -170,9 +170,8 @@ variable "repositories" {
     }
     # RPL-499 oh-my-ai-fe(A안): Owner가 main에서 dev를 직접 생성한다(Apply 토큰이 Contents Read뿐이라 CreateRef 불가).
     # Terraform은 imports.tf의 기존 import 블록으로 dev를 가져온다. 기본 브랜치를 main에서 dev로 바꾼다.
-    # 기대 plan(state 조건부, 실제 확인 전 예상치): oh-my-ai-fe의 github_branch_default가 state에 없으면 import 2(github_branch.dev, github_branch_default),
-    #   있으면 import 1(github_branch.dev). 두 경우 모두 변경 1(github_branch_default main -> dev), 생성 0, 삭제 0, 다른 저장소 0.
-    #   github_branch_default import 블록(imports.tf)은 전체 저장소 대상이다.
+    # 기대 plan: oh-my-ai-fe에 import 2(github_branch.dev, github_branch_default.this), 변경 1(기본 브랜치 main -> dev), 생성 0, 삭제 0, 다른 13개 저장소 변경 0.
+    #   근거: 2026-12-15 state 조회에서 oh-my-ai-fe 주소 0건. 모듈 코드상 이 저장소가 만드는 리소스는 두 개뿐이다.
     # 2026-12-15 live 조회: 저장소 private 무료 플랜이라 rulesets API 403. 그래서 rulesets_enabled = false로 두어 ruleset 리소스를 0개로 고정한다.
     # 적용 전 필수: App 설치 범위에 oh-my-ai-fe가 있어야 한다(없으면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다).
     # 되돌리기: default_branch를 "main"으로 바꾸면 기본 브랜치가 main으로 돌아간다. dev 브랜치는 삭제하지 않는다(prevent_destroy).
