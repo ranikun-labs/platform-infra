@@ -1,10 +1,10 @@
 # DEV Core identity DB read-only check (platform-services #94: check before DB apply).
 # One-off Fargate task that runs psql as a read-only DB user. It is OFF by default: with the enable flag false,
-# every resource below has count 0, so merging this file creates nothing. The task is run by hand (RunTask) and
-# has no service, no schedule and no public route. Subnets and the security group are passed at RunTask time,
-# not here (private subnets, assignPublicIp=DISABLED, existing DB security group rules reused, no new ingress).
-# The DB user and its secret are created outside this root (Owner Gate, see README). This root only references the
-# secret ARN and never reads its value into state.
+# every resource and data source below has count 0, so merging this file creates nothing. The task is run by hand
+# (RunTask) and has no service, no schedule and no public route. Subnets and the security group are passed at
+# RunTask time, not here (private subnets, assignPublicIp=DISABLED, existing DB security group rules reused).
+# The DB user and its secret are created outside this root (Owner Gate, see README). This root references the secret
+# by name (data source, read at plan time) and never reads its value into state.
 
 variable "core_db_readonly_check_enabled" {
   type        = bool
@@ -17,16 +17,19 @@ variable "core_db_readonly_check" {
   sensitive   = true
   default     = {}
   type = object({
-    image              = optional(string, "")
-    db_host            = optional(string, "")
-    db_port            = optional(number, 5432)
-    db_name            = optional(string, "")
-    db_secret_arn      = optional(string, "")
-    log_retention_days = optional(number, 14)
+    # postgres:16-alpine (Aurora dev-shared engine major 16), multi-arch index digest. Resolves to linux/amd64 on X86_64 Fargate.
+    image                              = optional(string, "postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6")
+    db_host                            = optional(string, "")
+    db_port                            = optional(number, 5432)
+    db_name                            = optional(string, "")
+    db_secret_name                     = optional(string, "")
+    db_secret_kms_key_arn              = optional(string, null)
+    execution_permissions_boundary_arn = optional(string, null)
+    log_retention_days                 = optional(number, 14)
   })
   validation {
-    condition     = var.core_db_readonly_check.image == "" || can(regex("^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$", var.core_db_readonly_check.image))
-    error_message = "image must be a digest-pinned reference (name@sha256:<64 hex>) or empty. Tags are not accepted."
+    condition     = can(regex("^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$", var.core_db_readonly_check.image))
+    error_message = "image must be a digest-pinned reference (name@sha256:<64 hex>). Tags are not accepted."
   }
   validation {
     condition     = var.core_db_readonly_check.db_host == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$", var.core_db_readonly_check.db_host))
@@ -41,8 +44,16 @@ variable "core_db_readonly_check" {
     error_message = "db_name must be a plain identifier (no credentials or query string)."
   }
   validation {
-    condition     = var.core_db_readonly_check.db_secret_arn == "" || can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.core_db_readonly_check.db_secret_arn))
-    error_message = "db_secret_arn must be a Secrets Manager secret ARN or empty. The ARN is a reference only; the value is never read here."
+    condition     = var.core_db_readonly_check.db_secret_name == "" || can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.core_db_readonly_check.db_secret_name))
+    error_message = "db_secret_name must be a Secrets Manager secret name (not an ARN). The value is never read into state."
+  }
+  validation {
+    condition     = var.core_db_readonly_check.db_secret_kms_key_arn == null || can(regex("^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$", coalesce(var.core_db_readonly_check.db_secret_kms_key_arn, "x")))
+    error_message = "db_secret_kms_key_arn must be a KMS key ARN (key/<uuid>) or null. Set it only when the secret uses a customer-managed key."
+  }
+  validation {
+    condition     = var.core_db_readonly_check.execution_permissions_boundary_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:policy/.+$", coalesce(var.core_db_readonly_check.execution_permissions_boundary_arn, "arn:aws:iam::000000000000:policy/x")))
+    error_message = "execution_permissions_boundary_arn must be an IAM policy ARN or null."
   }
   validation {
     condition     = contains([1, 3, 5, 7, 14, 30], var.core_db_readonly_check.log_retention_days)
@@ -51,16 +62,25 @@ variable "core_db_readonly_check" {
 }
 
 locals {
-  core_check_enabled = var.core_db_readonly_check_enabled ? 1 : 0
-  core_check_family  = "dev-core-db-readonly-check"
+  core_check_enabled    = var.core_db_readonly_check_enabled ? 1 : 0
+  core_check_family     = "dev-core-db-readonly-check"
+  core_check_secret_arn = local.core_check_enabled == 1 ? data.aws_secretsmanager_secret.core_db_check[0].arn : ""
   # Preconditions (below) fail the plan when enabled without the inputs. They are not evaluated when disabled.
   core_check_inputs_ready = (
-    var.core_db_readonly_check.image != "" &&
     var.core_db_readonly_check.db_host != "" &&
     var.core_db_readonly_check.db_name != "" &&
-    var.core_db_readonly_check.db_secret_arn != ""
+    var.core_db_readonly_check.db_secret_name != ""
   )
-  core_check_secret_in_account = var.core_db_readonly_check.db_secret_arn == "" || startswith(var.core_db_readonly_check.db_secret_arn, "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:")
+  core_check_secret_in_account = local.core_check_secret_arn == "" || startswith(local.core_check_secret_arn, "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:")
+  # Fixed regional RDS CA bundle, fetched at task start (no image bake). Region comes from aws_region, not a literal.
+  core_check_ca_url = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
+  core_check_sql    = "SET default_transaction_read_only = on; SET lock_timeout = '3s'; SET statement_timeout = '30s'; SHOW server_version; SHOW lock_timeout; SHOW statement_timeout; SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT count(*) AS platform_accounts_count FROM identity.platform_accounts;"
+}
+
+# Name lookup only (no value read). Count-gated, so a disabled plan makes no Secrets Manager call.
+data "aws_secretsmanager_secret" "core_db_check" {
+  count = local.core_check_enabled
+  name  = var.core_db_readonly_check.db_secret_name
 }
 
 resource "aws_cloudwatch_log_group" "core_db_check" {
@@ -81,21 +101,34 @@ data "aws_iam_policy_document" "core_check_assume" {
 }
 
 # Execution role only. No task role: psql calls no AWS API. The image is a public registry image pulled
-# anonymously, so no ECR statement is needed. If it is mirrored to a private ECR later, add a repo-scoped pull statement
-# in a separate reviewed change.
+# anonymously, so no ECR statement is needed. An optional permissions boundary is passed in as input (none is reused
+# from release-boundaries: no existing boundary fits a DB-check execution role; see README).
 resource "aws_iam_role" "core_db_check_execution" {
-  count              = local.core_check_enabled
-  name               = "${local.core_check_family}-execution"
-  assume_role_policy = data.aws_iam_policy_document.core_check_assume.json
-  tags               = merge(var.tags, { Owner = "platform", Purpose = "db-readonly-check" })
+  count                = local.core_check_enabled
+  name                 = "${local.core_check_family}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.core_check_assume.json
+  permissions_boundary = var.core_db_readonly_check.execution_permissions_boundary_arn
+  tags                 = merge(var.tags, { Owner = "platform", Purpose = "db-readonly-check" })
 }
 
 # Secret: GetSecretValue on the one read-only DB secret only. Logs: its own log group streams only.
-# KMS: if the secret uses a customer-managed key, kms:Decrypt on that key is also required. UNKNOWN here (not verified).
+# KMS: kms:Decrypt on one customer-managed key, only when db_secret_kms_key_arn is set (null adds no statement).
 data "aws_iam_policy_document" "core_check_execution" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.core_db_readonly_check.db_secret_arn]
+    resources = [local.core_check_secret_arn]
+  }
+  dynamic "statement" {
+    for_each = var.core_db_readonly_check.db_secret_kms_key_arn == null ? [] : [var.core_db_readonly_check.db_secret_kms_key_arn]
+    content {
+      actions   = ["kms:Decrypt"]
+      resources = [statement.value]
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["secretsmanager.${var.aws_region}.amazonaws.com"]
+      }
+    }
   }
   statement {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -122,11 +155,11 @@ resource "aws_ecs_task_definition" "core_db_check" {
   lifecycle {
     precondition {
       condition     = local.core_check_inputs_ready
-      error_message = "core_db_readonly_check: image, db_host, db_name and db_secret_arn are all required when core_db_readonly_check_enabled is true."
+      error_message = "core_db_readonly_check: db_host, db_name and db_secret_name are all required when core_db_readonly_check_enabled is true."
     }
     precondition {
       condition     = local.core_check_secret_in_account
-      error_message = "core_db_readonly_check: db_secret_arn must be in this DEV account and region."
+      error_message = "core_db_readonly_check: the secret must be in this DEV account and region."
     }
   }
 
@@ -134,23 +167,23 @@ resource "aws_ecs_task_definition" "core_db_check" {
     name      = "core-db-readonly-check"
     image     = var.core_db_readonly_check.image
     essential = true
-    # Read-only session: default_transaction_read_only blocks writes. Timeouts bound the check. Output has
-    # versions, checksums, server version, settings and one count only. No row values, no PII.
-    command = [
-      "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c",
-      "SET default_transaction_read_only = on; SET lock_timeout = '3s'; SET statement_timeout = '30s'; SHOW server_version; SHOW lock_timeout; SHOW statement_timeout; SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT count(*) AS platform_accounts_count FROM identity.platform_accounts;",
-    ]
+    # Fetch the RDS CA bundle (fail-closed: wget error stops the task), then run psql with verify-full.
+    # The SQL runs in a read-only session. Output: versions, checksums, server version, settings and one count.
+    # No row values, no PII.
+    command = ["sh", "-c", "wget -q -O /tmp/rds-ca.pem \"$RDS_CA_URL\" && psql -X -q -v ON_ERROR_STOP=1 -c \"$CHECK_SQL\""]
     environment = [
       { name = "PGHOST", value = var.core_db_readonly_check.db_host },
       { name = "PGPORT", value = tostring(var.core_db_readonly_check.db_port) },
       { name = "PGDATABASE", value = var.core_db_readonly_check.db_name },
-      # require = TLS without CA verification (public image has no RDS CA bundle). See README known limit.
-      { name = "PGSSLMODE", value = "require" },
+      { name = "PGSSLMODE", value = "verify-full" },
+      { name = "PGSSLROOTCERT", value = "/tmp/rds-ca.pem" },
       { name = "PGCONNECT_TIMEOUT", value = "10" },
+      { name = "RDS_CA_URL", value = local.core_check_ca_url },
+      { name = "CHECK_SQL", value = local.core_check_sql },
     ]
     secrets = [
-      { name = "PGUSER", valueFrom = "${var.core_db_readonly_check.db_secret_arn}:username::" },
-      { name = "PGPASSWORD", valueFrom = "${var.core_db_readonly_check.db_secret_arn}:password::" },
+      { name = "PGUSER", valueFrom = "${local.core_check_secret_arn}:username::" },
+      { name = "PGPASSWORD", valueFrom = "${local.core_check_secret_arn}:password::" },
     ]
     logConfiguration = {
       logDriver = "awslogs"

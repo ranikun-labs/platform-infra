@@ -6,7 +6,7 @@
 - 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
 
 ## 이번 변경으로 생기는 것
-- 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개다. 병합만으로는 AWS 리소스가 생기지 않는다.
+- 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개이고, Secrets Manager 조회도 하지 않는다. 병합만으로는 AWS 리소스가 생기지 않는다.
 - 상시 인프라는 없다. 서비스·스케줄·공개 경로·인바운드 규칙을 만들지 않는다.
 - Terraform 코드와 mock 테스트만 추가한다. 이 변경으로 plan/apply를 실행하지 않았다.
 
@@ -15,22 +15,33 @@
 
 | 주소 | action |
 |---|---|
+| `data.aws_secretsmanager_secret.core_db_check[0]` | read (이름으로 ARN 조회, 값은 읽지 않음) |
 | `aws_cloudwatch_log_group.core_db_check[0]` | create (`/ecs/dev-core-db-readonly-check`, 14일 보존) |
 | `aws_iam_role.core_db_check_execution[0]` | create (ECS 실행 역할, task role 없음) |
-| `aws_iam_role_policy.core_db_check_execution[0]` | create (DB 비밀값 `GetSecretValue` 1개 + 로그 스트림 쓰기) |
+| `aws_iam_role_policy.core_db_check_execution[0]` | create (시크릿 1개 `GetSecretValue`, 로그 스트림 쓰기, KMS 설정 시 키 1개 `Decrypt`) |
 | `aws_ecs_task_definition.core_db_check[0]` | create (Fargate, awsvpc, 256 CPU / 512 MiB) |
 
 - 출력 `core_db_readonly_check_task_family`: 비활성 시 null, 활성 시 `dev-core-db-readonly-check`.
 - 기존 `module.release` 리소스 변경은 mock 테스트에서만 확인했다. 실제 plan 결과는 NOT_RUN이다.
+- plan을 실행하는 역할에는 `secretsmanager:DescribeSecret`(해당 시크릿 이름의 ARN) 권한이 필요하다. 이 PR은 권한을 바꾸지 않는다 (Owner 확인).
 
-## 입력
-- `core_db_readonly_check_enabled` (bool, 기본 false)
-- `core_db_readonly_check` (object, sensitive): `image`(digest 고정 필수, 태그 거부), `db_host`(호스트명만, 계정·URL 거부), `db_port`, `db_name`, `db_secret_arn`(ARN 참조만, 이 계정·리전이어야 함), `log_retention_days`(1·3·5·7·14·30).
-- 활성화 시 `image`, `db_host`, `db_name`, `db_secret_arn`이 모두 필요하다. 빠지면 plan이 실패한다.
-- 이미지 digest는 **UNKNOWN**이다. 공개 psql 이미지를 Owner가 고르고 digest를 확인한 뒤 넣는다. 이 PR에는 값을 넣지 않았다.
+## 입력 (`core_db_readonly_check`, sensitive)
+- `image`: 기본값 `postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6`.
+  - 공식 `postgres:16-alpine`의 멀티 아키텍처 index digest다. Aurora dev-shared 엔진 16.15(메이저 16)와 맞춘다.
+  - 근거: 2026-12-15 Docker Hub 레지스트리 manifest 조회 결과 `docker-content-digest` = `sha256:38fc304a…`. linux/amd64 하위 manifest는 `sha256:5d522d05…`이다. X86_64 Fargate는 amd64 하위 manifest로 풀린다.
+  - 태그는 거부한다. 다른 digest로 바꾸면 PR에서 근거를 같이 갱신한다.
+- `db_host`, `db_port`(기본 5432), `db_name`: 활성화 시 필수. 호스트명만 허용 (스킴·계정·경로 거부).
+- `db_secret_name`: 활성화 시 필수. **ARN이 아니라 시크릿 이름**이다. 루트가 `aws_secretsmanager_secret` data source로 ARN을 찾는다. 커밋에 ARN과 계정번호를 넣지 않는다. 시크릿 키는 `username`, `password`.
+- `db_secret_kms_key_arn` (기본 null): 시크릿이 고객 관리형 KMS 키로 암호화된 경우에만 키 ARN 1개를 넣는다. null이면 `kms:Decrypt` 문장이 없다. `kms:ViaService = secretsmanager.<region>` 조건으로 제한한다.
+- `execution_permissions_boundary_arn` (기본 null): 실행 역할에 붙일 기존 boundary ARN 입력. **기존 boundary를 재사용하지 않았다.** `release-boundaries`의 `core_task`는 Core ECS task용이라 이 역할에 맞지 않고, 다른 경계도 맞지 않는다. 새 boundary는 만들지 않았다. 따라서 값은 **UNKNOWN(미지정)**이고 null이 기본이다. Owner가 적합한 boundary를 정하면 그때 넣는다.
+- `log_retention_days` (기본 14): 1·3·5·7·14·30만 허용.
+
+### 켜기·입력 방식
+- 이 root(`environments/dev/release/platform`)에는 `dev-pinned.tfvars` 같은 고정 입력 파일이 **없다**. 확인 결과 `environments/dev/platform`에만 있다. 새 메커니즘을 만들지 않았다.
+- 활성화 값은 기존 방식대로 운영자가 검토된 tfvars 또는 `-var`로 넘긴다. 기본 false가 코드에 고정돼 있어 누락해도 꺼진 상태가 된다.
 
 ## Owner Gate (순서대로, 각 단계 승인 필요)
-1. 병합: 리소스 0개 변경이다. 병합 후에도 아래 단계 전에는 실행하지 않는다.
+1. 병합: 리소스 0개 변경이다.
 2. DB 읽기 전용 사용자 생성 (Core DB 관리자가 수동으로, 이 저장소 밖에서).
    - 비밀번호는 생성 즉시 Secrets Manager 시크릿(`username`, `password` 키)에만 넣는다. 명령 이력·문서·Git에 남기지 않는다.
    - 권한 예시 (값은 placeholder):
@@ -42,25 +53,35 @@
      GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly;
      ```
    - 쓰기·DDL·다른 스키마 권한이 없어야 한다. 적용 후 `\dn+`, `\dp identity.*`로 확인한다 (NOT_RUN).
-3. 시크릿 ARN 확정 후 `core_db_readonly_check_enabled = true`로 apply (Owner Apply Gate). 이때 4개 리소스만 생긴다.
+3. 시크릿 이름·KMS 여부·boundary 결정 후 `core_db_readonly_check_enabled = true` apply (Owner Apply Gate). 4개 리소스와 시크릿 조회 1개만 생긴다.
 4. 점검 실행 (수동 RunTask, 아래 절차).
-5. 점검 후 `core_db_readonly_check_enabled = false`로 되돌리는 apply를 하거나 리소스를 유지할지 Owner가 결정한다. 유지 시 비용은 로그 저장뿐이다.
+5. 점검 후 비활성으로 되돌릴지 Owner가 결정한다. 유지 시 비용은 로그 저장뿐이다.
+
+## 네트워크·CA 경로 (아웃바운드 HTTPS 필요)
+- 태스크는 프라이빗 서브넷에서 실행되며 **아웃바운드 HTTPS가 필요하다.** 필요한 목적지는 두 곳이다.
+  1. Docker Hub 이미지 pull (`registry-1.docker.io`). 기존 NAT 경로가 있어야 한다.
+  2. RDS CA 번들 `https://truststore.pki.rds.amazonaws.com/<aws_region>/<aws_region>-bundle.pem`. 태스크 시작 시 `wget`으로 받는다.
+- NAT나 프록시가 없으면 이미지 pull 또는 CA 다운로드가 실패한다. 이 경우 태스크는 fail-closed로 중단된다 (DB에 연결하지 않음).
+- 이미지에 CA를 굽지 않았다. 공식 이미지를 그대로 쓰기 위해서다. 따라서 CA 번들은 실행 때마다 받으며 **번들 내용의 고정 해시는 없다.** 신뢰는 RDS 호스트 TLS에 의존한다 (알려진 한계).
+- `wget`이 TLS 검증을 하려면 이미지에 CA 인증서가 있어야 한다. `postgres:16-alpine`에 이 점이 맞는지는 **UNKNOWN**이다 (NOT_RUN, 활성화 후 첫 실행에서 확인).
+- 서브넷·보안그룹은 RunTask 때 넘긴다. Terraform에는 넣지 않는다.
 
 ## 실행 절차 (활성화 후)
-- 네트워크: 기존 Core DB 클라이언트 보안그룹 1개와 프라이빗 서브넷만 사용한다. `assignPublicIp=DISABLED`. 새 인바운드 규칙을 열지 않는다. 서브넷·보안그룹 ID는 Terraform에 넣지 않고 RunTask 때 넘긴다 (실제 값은 운영 레포 변수에서 확인).
+- 네트워크: 기존 Core DB 클라이언트 보안그룹 1개와 프라이빗 서브넷만 사용한다. `assignPublicIp=DISABLED`. 새 인바운드 규칙을 열지 않는다. 실제 값은 운영 레포 변수에서 확인한다.
   ```
   aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-core-db-readonly-check --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[<PRIVATE_SUBNET_IDS>],securityGroups=[<DB_CLIENT_SG>],assignPublicIp=DISABLED}"
   ```
 - 결과: `aws logs tail /ecs/dev-core-db-readonly-check --since 30m`. 종료 코드가 0인지 `describe-tasks`로 확인한다.
-- 권한: 실행자에게 아래 초안을 적용한다 (이 PR은 적용하지 않음, Owner 검토 필요).
+- 실행자 권한 초안 (이 PR은 적용하지 않음, Owner 검토 필요):
   - `ecs:RunTask` (task definition `dev-core-db-readonly-check:*`, cluster ARN, `ecs:cluster` 조건)
   - `ecs:DescribeTasks` (`task/<cluster>/*`, `ecs:cluster` 조건)
   - `iam:PassRole` (`dev-core-db-readonly-check-execution` 역할 ARN, `iam:PassedToService = ecs-tasks.amazonaws.com`)
   - 로그 읽기(`logs:GetLogEvents`, `/ecs/dev-core-db-readonly-check`)는 별도 검토한다.
 
 ## 실패·중단 조건 (하나라도 해당하면 중단하고 보고)
-- 태스크 시작 실패 (비밀값 접근 거부, 이미지 pull 실패): 실행 역할·시크릿 ARN·KMS 키 권한을 확인한다. 같은 방식으로 재시도하지 않는다.
+- 태스크 시작 실패 (시크릿 접근 거부, KMS 거부, 이미지 pull 실패): 실행 역할·시크릿 이름·KMS 키 권한·NAT 경로를 확인한다. 같은 방식으로 재시도하지 않는다.
+- CA 다운로드 실패 또는 `wget` TLS 검증 실패: 네트워크·이미지 CA 문제다. DB 접속을 시도하지 않고 중단한다.
 - psql 종료 코드 ≠ 0 (`ON_ERROR_STOP`): 출력 오류를 보고하고 중단한다.
 - `flyway_schema_history`에 `success = false` 행이 있거나 checksum이 예상과 다르면 DB 적용을 중단하고 Owner에게 보고한다.
 - 쓰기 시도 오류 또는 권한 부족 오류가 보이면 DB 사용자 권한이 설계와 다르다는 뜻이므로 즉시 중단한다.
@@ -68,18 +89,18 @@
 
 ## 비용 (추정, 공개 목록 가격 기준, 리전별 확인 UNKNOWN)
 - 상시 비용: 0 (서비스·스케줄 없음). 로그 그룹 저장료만 남는다 (14일, 로그량에 따라 소액).
-- 실행 비용: Fargate 과금 (초 단위). 256 CPU / 512 MiB 기준 us-east-1 목록 가격으로 약 0.0000034 USD/초, 1회 60초 실행 시 약 0.0002 USD 수준 (추정). 리전·플랫폼별 단가는 UNKNOWN.
+- 실행 비용: Fargate 과금 (초 단위). 256 CPU / 512 MiB 기준 us-east-1 목록 가격으로 약 0.0000034 USD/초, 60초 1회 실행 시 약 0.0002 USD 수준 (추정). 리전·플랫폼별 단가는 UNKNOWN.
 - 이미지 pull·NAT 데이터 전송 비용: 프라이빗 서브넷 경로에 따라 다름 (UNKNOWN).
 
 ## 알려진 한계 (PR Known limits)
-- `PGSSLMODE=require`는 TLS를 쓰지만 서버 인증서를 검증하지 않는다. 공개 psql 이미지에 RDS CA가 없기 때문이다. `verify-full`로 올리려면 CA 번들을 넣은 이미지를 Owner가 정해야 한다 (미결정).
-- 실행 역할에 permissions boundary를 두지 않았다. `carelog` migrate 역할은 boundary를 쓴다. 이 점검은 시크릿 1개 읽기만 허용하는 최소 정책이지만, 일관성을 위해 boundary를 둘지 Owner가 결정한다 (미결정).
-- 시크릿이 고객 관리형 KMS 키를 쓰면 `kms:Decrypt`가 추가로 필요하다. 현재 KMS 사용 여부는 UNKNOWN이다.
+- `PGSSLMODE=verify-full`은 `PGSSLROOTCERT`로 받은 RDS CA 번들을 검증한다. 번들은 실행 때마다 받으며 고정 해시가 없다. 이미지에 CA가 있는지는 UNKNOWN이다.
+- 실행 역할의 permissions boundary는 기본 미지정(UNKNOWN). 기존 boundary가 맞지 않아 새로 만들지 않았다. `carelog` migrate 역할은 boundary를 쓴다. Owner 결정 필요.
+- KMS 사용 여부는 UNKNOWN이다. 사용하면 `db_secret_kms_key_arn`을 넣어야 한다. KMS 문장의 내용은 mock으로 검증할 수 없었다 (NOT_RUN, 문장 구문만 validate 통과).
 - DB 사용자 권한이 읽기 전용인지 자동으로 검증하지 않는다. 2단계의 수동 확인이 필요하다 (NOT_RUN).
-- 이미지 digest는 미정(UNKNOWN)이므로 활성화 전에는 실제 점검을 할 수 없다.
+- plan 역할에 `secretsmanager:DescribeSecret`이 필요하다. 이 PR은 권한을 바꾸지 않았다.
 
 ## 검증 (이 PR)
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
-- `terraform test` (mock provider, AWS 호출 없음): 10 passed. 비활성 0 리소스, 활성 4 리소스, 읽기 전용 명령, 시크릿 참조, 태그 이미지·자격증명 호스트·타 계정 시크릿 거부, digest 없음 거부.
-- AWS plan/apply, DB 연결, 실제 RunTask: NOT_RUN (금지·Owner Gate).
+- `terraform test` (mock provider, AWS 호출 없음): 13 passed. 비활성 0 리소스·0 조회, 활성 4 리소스, 읽기 전용 SQL·verify-full·CA URL·pinned image, 시크릿 이름 참조, boundary는 입력만 사용, 필수값 누락·태그 이미지·시크릿 ARN을 이름으로 넣은 입력·자격증명 호스트·잘못된 KMS ARN·타 계정 시크릿 거부.
+- AWS plan/apply, DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.

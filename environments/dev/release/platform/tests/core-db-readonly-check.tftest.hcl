@@ -2,6 +2,9 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  mock_data "aws_secretsmanager_secret" {
+    defaults = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf" }
+  }
 }
 
 variables {
@@ -21,12 +24,12 @@ variables {
   name_prefix              = "ranikun-platform-dev"
 }
 
-# Default (disabled): the check creates no resources.
+# Default (disabled): no resources and no Secrets Manager lookup.
 run "disabled_creates_nothing" {
   command = plan
   assert {
-    condition     = length(aws_ecs_task_definition.core_db_check) == 0 && length(aws_iam_role.core_db_check_execution) == 0 && length(aws_cloudwatch_log_group.core_db_check) == 0 && length(aws_iam_role_policy.core_db_check_execution) == 0
-    error_message = "With core_db_readonly_check_enabled=false the check must create zero resources."
+    condition     = length(aws_ecs_task_definition.core_db_check) == 0 && length(aws_iam_role.core_db_check_execution) == 0 && length(aws_cloudwatch_log_group.core_db_check) == 0 && length(aws_iam_role_policy.core_db_check_execution) == 0 && length(data.aws_secretsmanager_secret.core_db_check) == 0
+    error_message = "With core_db_readonly_check_enabled=false the check must create zero resources and read no secret."
   }
   assert {
     condition     = output.core_db_readonly_check_task_family == null
@@ -34,17 +37,15 @@ run "disabled_creates_nothing" {
   }
 }
 
-# Enabled: exactly four resources, no task role, awsvpc on Fargate, read-only command, secret referenced by ARN only.
+# Enabled: four resources, no task role, awsvpc, read-only SQL, verify-full with the fixed CA fetch, secret by name.
 run "enabled_plans_four_resources" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      image         = "example/psql@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-      db_host       = "core-db.internal.example"
-      db_port       = 5432
-      db_name       = "platform"
-      db_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf"
+      db_host        = "core-db.internal.example"
+      db_name        = "platform"
+      db_secret_name = "ranikun/dev/core/db-readonly"
     }
   }
   assert {
@@ -60,8 +61,12 @@ run "enabled_plans_four_resources" {
     error_message = "The check must have no task role (psql calls no AWS API)."
   }
   assert {
-    condition     = can(regex("default_transaction_read_only = on", aws_ecs_task_definition.core_db_check[0].container_definitions)) && !can(regex("(?i)(insert|update|delete|drop|alter|create) ", aws_ecs_task_definition.core_db_check[0].container_definitions))
-    error_message = "The command must run in a read-only transaction and contain no write statements."
+    condition     = can(regex("default_transaction_read_only = on", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("verify-full", aws_ecs_task_definition.core_db_check[0].container_definitions)) && can(regex("truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem", aws_ecs_task_definition.core_db_check[0].container_definitions))
+    error_message = "Command must use a read-only session, verify-full and the regional RDS CA bundle."
+  }
+  assert {
+    condition     = can(regex("postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6", aws_ecs_task_definition.core_db_check[0].container_definitions))
+    error_message = "Image must be the digest-pinned postgres:16-alpine index."
   }
   assert {
     condition     = can(regex("\"valueFrom\":\"arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf:username::\"", aws_ecs_task_definition.core_db_check[0].container_definitions))
@@ -69,14 +74,30 @@ run "enabled_plans_four_resources" {
   }
 }
 
-run "enabled_without_image_fails" {
+run "enabled_boundary_is_input_only" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      db_host       = "core-db.internal.example"
-      db_name       = "platform"
-      db_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/core/db-readonly-AbCdEf"
+      db_host                            = "core-db.internal.example"
+      db_name                            = "platform"
+      db_secret_name                     = "ranikun/dev/core/db-readonly"
+      execution_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
+    }
+  }
+  assert {
+    condition     = aws_iam_role.core_db_check_execution[0].permissions_boundary == "arn:aws:iam::123456789012:policy/dev-boundary/example-core-db-check-execution"
+    error_message = "The execution role boundary must come from input, not be created here."
+  }
+}
+
+run "enabled_without_secret_name_fails" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      db_host = "core-db.internal.example"
+      db_name = "platform"
     }
   }
   expect_failures = [aws_ecs_task_definition.core_db_check]
@@ -85,7 +106,15 @@ run "enabled_without_image_fails" {
 run "reject_tag_image" {
   command = plan
   variables {
-    core_db_readonly_check = { image = "example/psql:16" }
+    core_db_readonly_check = { image = "postgres:16-alpine" }
+  }
+  expect_failures = [var.core_db_readonly_check]
+}
+
+run "reject_secret_arn_as_name" {
+  command = plan
+  variables {
+    core_db_readonly_check = { db_secret_name = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x" }
   }
   expect_failures = [var.core_db_readonly_check]
 }
@@ -98,16 +127,27 @@ run "reject_credentials_in_host" {
   expect_failures = [var.core_db_readonly_check]
 }
 
+run "reject_bad_kms_key" {
+  command = plan
+  variables {
+    core_db_readonly_check = { db_secret_kms_key_arn = "arn:aws:kms:us-east-1:123456789012:alias/example" }
+  }
+  expect_failures = [var.core_db_readonly_check]
+}
+
 run "reject_secret_from_other_account" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
     core_db_readonly_check = {
-      image         = "example/psql@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-      db_host       = "core-db.internal.example"
-      db_name       = "platform"
-      db_secret_arn = "arn:aws:secretsmanager:us-east-1:999999999999:secret:ranikun/dev/core/db-readonly-AbCdEf"
+      db_host        = "core-db.internal.example"
+      db_name        = "platform"
+      db_secret_name = "ranikun/dev/core/db-readonly"
     }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.core_db_check[0]
+    values = { arn = "arn:aws:secretsmanager:us-east-1:999999999999:secret:ranikun/dev/core/db-readonly-AbCdEf" }
   }
   expect_failures = [aws_ecs_task_definition.core_db_check]
 }
