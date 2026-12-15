@@ -254,3 +254,36 @@ run "rulesets_disabled_rejects_extra_rulesets" {
 
   expect_failures = [var.repositories]
 }
+
+# RPL-499 A안(Owner 생성 후 import): dev_branch_exists = true, create_dev_branch = false.
+# 모듈 테스트는 import 블록을 볼 수 없다(루트에만 있다). 그래서 생성 여부는 루트 import 블록이 정하고, 여기서는
+# 기존 dev 브랜치를 참조하는 리소스 1개와 기본 브랜치 dev 설정만 검증한다. ruleset은 0개여야 한다.
+run "existing_dev_branch_import_path" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai-fe" = {
+        default_branch    = "dev"
+        dev_branch_exists = true
+        create_dev_branch = false
+        rulesets_enabled  = false
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 1 && github_branch.dev["oh-my-ai-fe"].branch == "dev"
+    error_message = "기존 dev 브랜치는 dev_branch_exists만으로 참조 리소스 1개여야 한다(create_dev_branch 경로가 아니다)."
+  }
+
+  assert {
+    condition     = github_branch_default.this["oh-my-ai-fe"].branch == "dev"
+    error_message = "A안에서도 기본 브랜치는 dev로 설정되어야 한다."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.dev) == 0 && length(github_repository_ruleset.extra) == 0
+    error_message = "rulesets_enabled = false인 A안 저장소는 ruleset 리소스가 0개여야 한다."
+  }
+}
