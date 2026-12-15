@@ -66,6 +66,9 @@ resource "aws_sesv2_configuration_set" "notify" {
     sending_enabled = true
   }
 
+  # AWS always returns DeliveryOptions (SharedPoolDeliveryMode=ACCOUNT); declare it empty to avoid perpetual drift.
+  delivery_options {}
+
   # Suppress addresses after a hard bounce or complaint, so repeat invites do not hit bad addresses.
   suppression_options {
     suppressed_reasons = ["BOUNCE", "COMPLAINT"]
