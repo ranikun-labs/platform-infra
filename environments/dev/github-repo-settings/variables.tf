@@ -169,7 +169,9 @@ variable "repositories" {
     #   그 전에 protect-master-ref(refs/heads/master)가 enabled 상태로 apply돼 있어야 master 보호가 남는다(순서: runbook 16-3).
     #   막힌 속성: 28459557의 require_extra_approval_for_unattributed_changes = true는 provider 6.13.0이 표현하지 못한다.
     #   protect-master-ref도 표현하지 못하므로, 전환 전에 Owner가 결정한다(runbook 16-3 "보호 속성 보존 점검"). 이 값은 측정값이 아니라 기대값이다.
-    # protect-master-ref·protect-dev·protect-main의 enabled 값은 이 커밋에서 바꾸지 않는다(켜는 변경은 Owner Apply 게이트).
+    # 2단계 활성화(RPL-499): protect-master-ref·protect-dev·protect-main을 enabled = true로 켠다. plan은 이 3개 create만 낸다.
+    # 적용 조건(순서 고정): (1) #74 import apply 완료, (2) main이 c67497c3d62ead5169c8e636b25030f9e6074ba8로 존재, (3) Owner Apply 게이트.
+    # 적용 뒤 Owner가 protect-master-ref의 require_extra_approval_for_unattributed_changes를 UI로 켜고 API로 확인한다(runbook 16-3 a).
     "oh-my-ai" = {
       default_branch         = "master"
       dev_branch_exists      = true
@@ -189,13 +191,12 @@ variable "repositories" {
           pull_request           = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
           required_status_checks = ["All scripts/test-* on Node 22", "validate-source"]
         }
-        # 2단계 정의(RPL-499): 명시 대상 ruleset. enabled = false라 plan은 변하지 않는다.
-        # 켜는 변경은 Owner Apply 게이트다. 28459557(~DEFAULT_BRANCH)은 바꾸지 않아 보호 공백이 없다.
-        # 기본 브랜치 전환 전 필수 항목: 이 ruleset을 enabled = true로 apply해야 한다(아래 순서 참고).
+        # 2단계 활성화(RPL-499): 명시 대상 ruleset을 enabled = true로 켠다. 예상 plan: create 3(update·delete·replace 0).
+        # 28459557(~DEFAULT_BRANCH)은 바꾸지 않는다. 기본 브랜치 전환 전 필수 항목이다(runbook 16-3 순서).
         "protect-master-ref" = {
           include                = ["refs/heads/master"]
           exclude                = []
-          enabled                = false
+          enabled                = true
           deletion               = true
           non_fast_forward       = true
           update                 = false
@@ -205,7 +206,7 @@ variable "repositories" {
         "protect-dev" = {
           include                = ["refs/heads/dev"]
           exclude                = []
-          enabled                = false
+          enabled                = true
           deletion               = true
           non_fast_forward       = true
           update                 = false
@@ -216,7 +217,7 @@ variable "repositories" {
         "protect-main" = {
           include                = ["refs/heads/main"]
           exclude                = []
-          enabled                = false
+          enabled                = true
           deletion               = true
           non_fast_forward       = true
           update                 = false
