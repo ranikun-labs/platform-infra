@@ -157,11 +157,38 @@ run "beta_allowed_action_and_prefix_matrix_per_role" {
         "dynamodb:PutItem BetaInviteToken#*",
         "dynamodb:GetItem BetaInviteSend#*", "dynamodb:PutItem BetaInviteSend#*", "dynamodb:UpdateItem BetaInviteSend#*",
         "dynamodb:PutItem BetaSignupTicket#*",
+        "dynamodb:DeleteItem BetaApplication#*", "dynamodb:DeleteItem BetaInviteToken#*", "dynamodb:DeleteItem BetaSignupTicket#*", "dynamodb:DeleteItem BetaInviteSend#*",
       ]
       invite_accept = ["dynamodb:GetItem BetaInviteToken#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*", "dynamodb:PutItem BetaSignupTicket#*"]
       signup_link   = ["dynamodb:GetItem BetaSignupTicket#*", "dynamodb:GetItem BetaApplication#*", "dynamodb:UpdateItem BetaApplication#*"]
     } : toset(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : [for a in try(s.Action, []) : [for p in try(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], []) : "${a} ${p}"] if s.Effect == "Allow" && startswith(a, "dynamodb:")]])) == toset(want)])
-    error_message = "Allowed (action, prefix) pairs per role must equal the evidence matrix exactly (apply: no UpdateItem; operator: no PutItem on BetaApplication#; invite-accept: no PutItem on BetaApplication#; signup-link: no PutItem on BetaSignupTicket#)."
+    error_message = "Allowed (action, prefix) pairs per role must equal the evidence matrix exactly (operator: DeleteItem only on the four RPL-525 prefixes; apply: no UpdateItem; operator: no PutItem on BetaApplication#; invite-accept: no PutItem on BetaApplication#; signup-link: no PutItem on BetaSignupTicket#)."
+  }
+
+  # RPL-525 F87-m02: exact comparison of every rendered Allow (action | resource | condition) per role, as a sorted multiset.
+  # Catches wildcard or missing prefixes, unconditioned Allows, missing Null guards and extra statements.
+  # Row = [role, actions, resource, prefixes]. An empty prefix list means no Condition key at all. A non-empty list is one
+  # statement with LeadingKeys ForAllValues:StringLike plus the Null guard.
+  assert {
+    condition = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : sort(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Effect == "Allow" ? [for a in s.Action : "${a}|${join(",", s.Resource)}|${jsonencode(try(s.Condition, {}))}"] : []])) == sort(flatten([for r in [
+      ["apply", ["dynamodb:GetItem", "dynamodb:PutItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaApplication#*"]],
+      ["apply", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-devai-beta-apply:*", []],
+      ["operator", ["dynamodb:GetItem", "dynamodb:UpdateItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaApplication#*"]],
+      ["operator", ["dynamodb:PutItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaInviteToken#*"]],
+      ["operator", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaInviteSend#*"]],
+      ["operator", ["dynamodb:PutItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaSignupTicket#*"]],
+      ["operator", ["dynamodb:DeleteItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaApplication#*", "BetaInviteToken#*", "BetaSignupTicket#*", "BetaInviteSend#*"]],
+      ["operator", ["dynamodb:Scan"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", []],
+      ["operator", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-devai-beta-operator:*", []],
+      ["invite_accept", ["dynamodb:GetItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaInviteToken#*"]],
+      ["invite_accept", ["dynamodb:GetItem", "dynamodb:UpdateItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaApplication#*"]],
+      ["invite_accept", ["dynamodb:PutItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaSignupTicket#*"]],
+      ["invite_accept", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-devai-beta-invite-accept:*", []],
+      ["signup_link", ["dynamodb:GetItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaSignupTicket#*"]],
+      ["signup_link", ["dynamodb:GetItem", "dynamodb:UpdateItem"], "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-devai-beta", ["BetaApplication#*"]],
+      ["signup_link", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-devai-beta-signup-link:*", []],
+    ] : r[0] == k ? [for a in r[1] : "${a}|${r[2]}|${length(r[3]) == 0 ? "{}" : jsonencode({ "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = r[3] }, Null = { "dynamodb:LeadingKeys" = "false" } })}"] : []]))])
+    error_message = "RPL-525 F87-m02: rendered Allow statements (action, resource, condition) per role must equal the expected set exactly. Extra, missing, wildcard or unconditioned Allows fail."
   }
 
   assert {
@@ -208,11 +235,23 @@ run "beta_denies_present_in_every_role" {
     error_message = "Operator role: the explicit Deny on Scan and DeleteItem is lifted (Owner decision #475)."
   }
 
-  # RPL-523 INF85-m01: the table-wide statement carries Scan and DeleteItem only. GetItem, PutItem and UpdateItem stay
-  # under their key-prefix conditions (OperatorApplicationGetUpdate, OperatorInviteTokenPut, ...).
+  # RPL-523 INF85-m01 / RPL-525: the table-wide statement carries Scan only. DeleteItem is key-prefix conditioned. GetItem,
+  # PutItem and UpdateItem stay under their key-prefix conditions (OperatorApplicationGetUpdate, OperatorInviteTokenPut, ...).
   assert {
-    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScanItemOps" && s.Effect == "Allow" && jsonencode(sort(s.Action)) == jsonencode(["dynamodb:DeleteItem", "dynamodb:Scan"]) && !contains(keys(s), "Condition")]) == 1
-    error_message = "Operator table-wide Allow must be exactly Scan and DeleteItem, with no key condition (RPL-523 INF85-m01)."
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScan" && s.Effect == "Allow" && jsonencode(s.Action) == jsonencode(["dynamodb:Scan"]) && !contains(keys(s), "Condition")]) == 1
+    error_message = "Operator table-wide Allow must be exactly Scan, with no key condition (Owner decision kept; RPL-525 moved DeleteItem out of it)."
+  }
+
+  # RPL-525: DeleteItem is allowed only through one LeadingKeys-conditioned statement with exactly the four operator prefixes.
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:DeleteItem")]) == 1 && alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : jsonencode(s.Action) == jsonencode(["dynamodb:DeleteItem"]) && jsonencode(sort(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])) == jsonencode(sort(["BetaApplication#*", "BetaInviteToken#*", "BetaSignupTicket#*", "BetaInviteSend#*"])) && jsonencode(keys(s.Condition)) == jsonencode(["ForAllValues:StringLike", "Null"]) if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:DeleteItem")])
+    error_message = "RPL-525: operator DeleteItem must be one Allow, conditioned on LeadingKeys with exactly BetaApplication#*, BetaInviteToken#*, BetaSignupTicket#*, BetaInviteSend#* (plus the Null guard)."
+  }
+
+  # RPL-525: public beta roles have no DeleteItem Allow at all (none of apply, invite_accept, signup_link).
+  assert {
+    condition     = !anytrue([for k in ["apply", "invite_accept", "signup_link"] : anytrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:DeleteItem")])])
+    error_message = "RPL-525: apply, invite_accept and signup_link must not Allow DeleteItem."
   }
 
   assert {
