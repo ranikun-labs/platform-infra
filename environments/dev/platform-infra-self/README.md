@@ -70,27 +70,70 @@ gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 
 ## 5. 1단계 보존 속성 검증 (필수)
 
-provider 6.13.0은 `require_extra_approval_for_unattributed_changes`를 표현하지 못한다. 실측값은 `false`다.
-**plan의 개수가 맞는 것만으로는 승인하지 않는다.** 다음 순서로 확인한다.
+provider 6.13.0은 `require_extra_approval_for_unattributed_changes`와 `dismissal_restriction`을 표현하지 못한다. 실측값은 둘 다 꺼져 있다(`false`, `disabled`).
+**plan의 개수가 맞는 것만으로는 승인하지 않는다.** 아래 게이트를 모두 통과해야 다음 단계로 간다. 하나라도 실패하면 **즉시 중단**하고 다음 단계로 넘어가지 않는다.
 
-1. apply 전에 실측 JSON을 저장한다. 이 PR 작성 시점의 실측 JSON과 include 외 모든 필드가 같은지 먼저 확인한다.
+공통 변수와 비교 규칙:
+
+```sh
+REPO=ranikun-labs/platform-infra
+RS=28547545
+# 비교 키: include 한 값만 빼고 나머지(exclude 포함) 전부 비교한다. 갱신 시각·etag·링크 같은 메타데이터만 뺀다.
+CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
+```
+
+1. apply 전 사전 확인과 저장. 사전 include가 원래 값이어야 한다.
    ```sh
-   gh api repos/ranikun-labs/platform-infra/rulesets/28547545 > before-28547545.json
+   gh api repos/$REPO/rulesets/$RS > before-raw.json
+   jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' before-raw.json >/dev/null \
+     || { echo "중단: 사전 상태가 실측과 다르다"; exit 1; }
    ```
 2. stage 1 apply를 한다.
 3. apply 후 다시 읽는다.
    ```sh
-   gh api repos/ranikun-labs/platform-infra/rulesets/28547545 > after-28547545.json
+   gh api repos/$REPO/rulesets/$RS > after-raw.json
    ```
-4. `include` 외 모든 필드를 jq로 비교한다. 비교 대상에는 `require_extra_approval_for_unattributed_changes`, `dismissal_restriction`, `bypass_actors`, `enforcement`, `rules`가 모두 들어간다.
+4. **게이트 A: 나머지 전부 동일.** include를 뺀 나머지 전체(exclude, bypass_actors, enforcement, rules, dismissal_restriction, require_extra_approval_for_unattributed_changes 포함)가 사전과 같아야 한다.
    ```sh
-   diff <(jq -S 'del(.conditions, .updated_at, .etag, ._links)' before-28547545.json) \
-        <(jq -S 'del(.conditions, .updated_at, .etag, ._links)' after-28547545.json) && echo SAME
+   diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" after-raw.json) >/dev/null \
+     && echo "게이트 A 통과" || { echo "중단: include 외 필드가 바뀌었다"; exit 1; }
    ```
-   - 출력이 SAME이 아니면(속성 누락·초기화·약화) **즉시 중단한다.**
-5. 실패 시 복구: Owner가 `gh api -X PUT repos/ranikun-labs/platform-infra/rulesets/28547545 --input <사전 JSON에서 include만 원래 값으로 둔 파일>`로 사전 JSON을 적용한다. 복구 뒤에는 코드를 되돌리는 PR을 올리거나 state를 맞춘다. 이 사이 `terraform apply`는 하지 않는다.
-   - 주의: 복구 PUT의 `include`는 **원래 값 `~DEFAULT_BRANCH`** 으로 둔다. 1단계 변경이 되돌아가야 한다(이 PUT이 1단계 전체를 되돌린다).
-6. 1차 전·후 기본 브랜치도 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`로 확인한다(main이어야 한다).
+5. **게이트 B: 목표 상태 직접 확인.** include가 정확히 `["refs/heads/main"]`이고 enforcement가 `active`여야 한다. 게이트 A와 별도로 본다.
+   ```sh
+   jq -e '.conditions.ref_name.include == ["refs/heads/main"] and .enforcement == "active"' after-raw.json >/dev/null \
+     && echo "게이트 B 통과" || { echo "중단: 목표 include 또는 enforcement가 다르다"; exit 1; }
+   ```
+6. 게이트 A와 B가 모두 통과해야 다음 단계(2단계)로 간다. 하나라도 실패하면 다음 단계로 넘어가지 않는다.
+7. 기본 브랜치도 확인한다: `gh api repos/$REPO --jq .default_branch` 결과가 main이어야 한다.
+
+### 5-1. 실패 시 복구 (PUT 본문 정규화)
+
+- GitHub REST "Update a repository ruleset"(`PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}`)의 본문 필드는 `name`, `target`, `enforcement`, `conditions`, `rules`, `bypass_actors`다. **이 PR 작성 시점에 GitHub 문서 원문을 이 세션에서 열어 확인하지 못했다. 이 목록은 문서 기준으로 적었지만 실제 PUT 수용 여부는 아직 증명되지 않았다.** 복구 전 문서 원문을 다시 확인한다.
+- GET 응답을 그대로 PUT하지 않는다. 읽기 전용 필드(`id`, `source`, `source_type`, `node_id`, `_links`, `created_at`, `updated_at`, `current_user_can_bypass`, `etag` 등)를 뺀 정규화 본문만 보낸다. `rules[].parameters`는 그대로 둔다.
+  ```sh
+  jq -S '{name, target, enforcement, conditions, rules, bypass_actors}' before-raw.json > restore-body.json
+  ```
+- `restore-body.json`의 `include`는 사전 값 `["~DEFAULT_BRANCH"]`다. 1단계 변경을 되돌리는 것이다.
+  ```sh
+  gh api -X PUT repos/$REPO/rulesets/$RS --input restore-body.json > /dev/null
+  ```
+- 복구 뒤 다시 읽고, 정규화한 사전 JSON과 비교한다. 같은 게이트를 적용한다.
+  ```sh
+  gh api repos/$REPO/rulesets/$RS > restored-raw.json
+  diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" restored-raw.json) >/dev/null \
+    && echo "복구 비교 통과" || { echo "중단: 복구 후에도 사전 상태와 다르다"; exit 1; }
+  jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"]' restored-raw.json >/dev/null || { echo "중단: 복구 include가 원래 값이 아니다"; exit 1; }
+  ```
+- 복구 뒤 `terraform plan`(같은 stage)을 실행해 state와 GitHub 상태의 차이를 본다. 허용되는 plan은 두 가지뿐이다.
+  - state에 protect-main이 있는 경우(1단계 apply가 끝난 뒤 복구): **change 1**(protect_main include만, `~DEFAULT_BRANCH` → `refs/heads/main`). 이것은 1단계 변경을 다시 적용하는 의도된 diff다. 다른 change는 나오면 apply하지 않는다.
+  - state에 protect-main이 없는 경우(apply가 중간에 실패): **import 2 / change 1 / create 0 / destroy 0**. 이 plan에서도 change는 include 하나뿐이어야 한다.
+- 복구 과정에서 state를 맞춰야 하면 import를 쓴다. **복구용 import에도 같은 중단 조건을 적용한다.** import 전후로 위 게이트 A(비교)를 통과해야 하고, 실패하면 중단한다.
+  ```sh
+  terraform import github_repository_ruleset.protect_main platform-infra:28547545
+  gh api repos/$REPO/rulesets/$RS > imported-raw.json
+  diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" imported-raw.json) >/dev/null || { echo "중단: import 후 비교 실패"; exit 1; }
+  ```
+- 복구 뒤 코드를 되돌리는 PR을 올리거나 state를 맞춘다. 이 사이 `terraform apply`는 하지 않는다.
 
 ## 6. protect-dev 효력 확인 (2단계 직후, 필수)
 
@@ -152,7 +195,7 @@ provider 6.13.0은 `require_extra_approval_for_unattributed_changes`를 표현�
 
 | 실패 | 조치 |
 | --- | --- |
-| 1단계 보존 속성 diff가 다름 | 즉시 중단. §5 5번의 사전 JSON 복구 |
+| 1단계 게이트 A 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교 통과 확인 |
 | 2단계 효력 확인 실패 | 3단계 진행 금지. protect-dev 삭제 전에 Owner 확인 |
 | 3단계 선행 조건 중 하나라도 없음 | apply 금지 |
 | 3단계 후 default_branch가 dev가 아님 | 이전 값 main으로 되돌리는 PR, Owner 로컬 apply |
