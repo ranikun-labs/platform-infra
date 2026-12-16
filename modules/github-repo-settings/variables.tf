@@ -41,6 +41,9 @@ variable "repositories" {
         allowed_merge_methods           = list(string)
       }))
       required_status_checks = optional(list(string), [])
+      # 필수 체크별 GitHub App ID 고정. 키는 required_status_checks의 context다. 없으면 null이라 기존 렌더링과 같다(provider 6.13.0 required_check.integration_id).
+      # 값이 없으면 같은 이름의 체크를 다른 앱이 충족할 수 있다. 보안 게이트에는 App ID를 넣는다.
+      required_check_integration_ids = optional(map(number), {})
       # false면 이 ruleset을 리소스로 만들지도 import하지도 않는다(plan에서 0개). 2단계 정의의 기본 꺼짐 게이트다.
       enabled = optional(bool, true)
     })), {})
@@ -85,6 +88,11 @@ variable "repositories" {
       ])
     ])])
     error_message = "extra_rulesets의 allowed_merge_methods 값은 merge, squash, rebase 중 하나여야 한다."
+  }
+
+  validation {
+    condition     = alltrue(flatten([for k, v in var.repositories : [for name, rs in v.extra_rulesets : [for ctx in keys(rs.required_check_integration_ids) : contains(rs.required_status_checks, ctx)]]]))
+    error_message = "extra_rulesets의 required_check_integration_ids 키는 같은 ruleset의 required_status_checks에 있어야 한다."
   }
 }
 

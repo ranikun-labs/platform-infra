@@ -34,6 +34,9 @@ variable "repositories" {
       update                 = optional(bool, false)
       pull_request           = optional(object({ required_approving_review_count = optional(number, 0), allowed_merge_methods = list(string) }))
       required_status_checks = optional(list(string), [])
+      # 필수 체크별 GitHub App ID 고정. 키는 required_status_checks의 context다. 없으면 null이라 기존 렌더링과 같다(provider 6.13.0 required_check.integration_id).
+      # 값이 없으면 같은 이름의 체크를 다른 앱이 충족할 수 있다. 보안 게이트에는 App ID를 넣는다.
+      required_check_integration_ids = optional(map(number), {})
       # false면 이 ruleset을 리소스로 만들지도 import하지도 않는다(plan에서 0개). 2단계 정의의 기본 꺼짐 게이트다.
       enabled = optional(bool, true)
     })), {})
@@ -115,15 +118,38 @@ variable "repositories" {
       required_status_checks = []
       environments           = []
     }
-    # Owner 2026-12-11 결정(RPL-499): 문서·아키텍처 저장소는 main 단일 흐름으로 둔다(기본 브랜치 main, 변경 없음).
-    # 기존 dev 브랜치는 그대로 둔다(삭제하지 않는다). dev ruleset은 만들지 않는다(dev_ruleset_enabled = false).
-    # 그래서 필수 상태 체크도 없다.
+    # DEC-148(2026-12-16 Owner 결정): harness-foundation-docs는 dev에서 통합하고 main에서 발효한다. 기본 브랜치는 main(변경 없음).
+    #   근거: HFD PR #109(docs/decisions/decision-log.md에 DEC-148 기록, dev로 병합됨), HFD PR #108(main을 dev에 동기화).
+    #   dev: 작업 브랜치 -> dev PR은 rebase만(protect-dev, extra_rulesets 경로: dev-protection 패턴은 병합 방식을 표현하지 못한다).
+    #   main: dev -> main PR은 merge commit만이고 knowledge-check(GitHub App ID 15368 고정)가 필수다(protect-main).
+    #   기존 ruleset 28980724 "knowledge-check required"(~DEFAULT_BRANCH)는 Terraform 밖에 둔다. import도 삭제도 하지 않는다. 정리는 후속 Owner 승인 사항이다.
+    #   dev 브랜치는 이미 있다(7e3fb69 관찰). dev_branch_exists = true로 import한다. dev_ruleset_enabled는 false다.
     "harness-foundation-docs" = {
       default_branch      = "main"
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = false
       dev_ruleset_create  = false
+      extra_rulesets = {
+        "protect-main" = {
+          include                        = ["refs/heads/main"]
+          exclude                        = []
+          deletion                       = true
+          non_fast_forward               = true
+          update                         = false
+          pull_request                   = { required_approving_review_count = 0, allowed_merge_methods = ["merge"] }
+          required_status_checks         = ["knowledge-check"]
+          required_check_integration_ids = { "knowledge-check" = 15368 }
+        }
+        "protect-dev" = {
+          include          = ["refs/heads/dev"]
+          exclude          = []
+          deletion         = true
+          non_fast_forward = true
+          update           = false
+          pull_request     = { required_approving_review_count = 0, allowed_merge_methods = ["rebase"] }
+        }
+      }
     }
     "finance-harness-docs" = {
       default_branch      = "main"
