@@ -115,19 +115,22 @@ run "devai_routes_match_their_inputs" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
-    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
     devai_gateway_origin_host = "gateway-origin.example.com"
   }
 
   assert {
-    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 1 && length(aws_lambda_permission.devai_beta) == 1 && length(aws_lambda_permission.devai_oauth) == 1
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 3 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 1 && length(aws_lambda_permission.devai_beta) == 3 && length(aws_lambda_permission.devai_oauth) == 1
     error_message = "Each input set: one route per entry point, one permission per Lambda integration."
   }
 
   assert {
-    condition     = aws_apigatewayv2_route.devai_beta[0].route_key == "ANY /beta/{proxy+}" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key == "ANY /api/v1/auth/{proxy+}" && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default"
-    error_message = "Route keys: /beta/{proxy+}, /api/v1/auth/{proxy+} (Gateway only, not the whole Gateway) and $default (OAuth)."
+    condition     = aws_apigatewayv2_route.devai_beta["apply"].route_key == "POST /beta/apply" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key == "ANY /api/v1/auth/{proxy+}" && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default"
+    error_message = "Route keys: /beta/apply, /api/v1/auth/{proxy+} (Gateway only, not the whole Gateway) and $default (OAuth)."
   }
 
   assert {
@@ -136,12 +139,12 @@ run "devai_routes_match_their_inputs" {
   }
 
   assert {
-    condition     = aws_apigatewayv2_integration.devai_beta[0].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_oauth[0].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_beta[0].payload_format_version == "2.0"
+    condition     = aws_apigatewayv2_integration.devai_beta["apply"].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_oauth[0].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_beta["apply"].payload_format_version == "2.0"
     error_message = "Lambda integrations are AWS_PROXY with payload format 2.0."
   }
 
   assert {
-    condition     = aws_lambda_permission.devai_beta[0].function_name == var.devai_beta_function_arn && aws_lambda_permission.devai_beta[0].principal == "apigateway.amazonaws.com" && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
+    condition     = aws_lambda_permission.devai_beta["apply"].function_name == var.devai_beta_function_arns["apply"] && aws_lambda_permission.devai_beta["apply"].principal == "apigateway.amazonaws.com" && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
     error_message = "Permissions name only the configured function ARN and the API Gateway principal."
   }
 }
@@ -151,8 +154,11 @@ run "devai_default_stage_throttling_and_route_scope" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
-    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+    devai_oauth_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
   }
 
   # source_arn is unknown at plan time with the mock provider, so its value is checked by code review (README), not here.
@@ -176,15 +182,18 @@ run "operator_gets_no_route_and_owner_invoke_only_as_iam_principal" {
   command = plan
 
   variables {
-    devai_api_domains_enabled   = true
-    devai_beta_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
     devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
     devai_owner_principal_arn   = "arn:aws:iam::111122223333:role/owner-example"
   }
 
   assert {
-    condition     = aws_apigatewayv2_route.devai_beta[0].route_key == "ANY /beta/{proxy+}" && aws_apigatewayv2_integration.devai_beta[0].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply/invocations"
-    error_message = "The /beta/* route targets only the apply function; the operator is not in any route."
+    condition     = aws_apigatewayv2_route.devai_beta["apply"].route_key == "POST /beta/apply" && aws_apigatewayv2_integration.devai_beta["apply"].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply/invocations"
+    error_message = "The /beta/apply route targets only the apply function; the operator is not in any route."
   }
 
   assert {
@@ -193,7 +202,7 @@ run "operator_gets_no_route_and_owner_invoke_only_as_iam_principal" {
   }
 
   assert {
-    condition     = length(aws_lambda_permission.devai_beta) == 1 && aws_lambda_permission.devai_beta[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    condition     = length(aws_lambda_permission.devai_beta) == 3 && aws_lambda_permission.devai_beta["apply"].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
     error_message = "No permission is created on the operator through the beta route."
   }
 }
@@ -202,8 +211,11 @@ run "beta_route_rejects_the_operator_function" {
   command = plan
 
   variables {
-    devai_api_domains_enabled   = true
-    devai_beta_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
     devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
   }
 
@@ -235,14 +247,17 @@ run "api_host_has_no_default_route_and_oauth_api_has_only_default" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
-    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
     devai_gateway_origin_host = "gateway-origin.example.com"
   }
 
-  # The api host's API carries only /beta/{proxy+} and /api/v1/auth/{proxy+}. No $default, so unmatched paths get API Gateway's 404.
+  # The api host's API carries only the per-function /beta/* routes and /api/v1/auth/{proxy+}. No $default, so unmatched paths get API Gateway's 404.
   assert {
-    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && aws_apigatewayv2_route.devai_beta[0].route_key != "$default" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key != "$default"
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 3 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && aws_apigatewayv2_route.devai_beta["apply"].route_key != "$default" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key != "$default"
     error_message = "api.devai API: only the beta and Gateway auth routes, neither is $default."
   }
 
@@ -261,14 +276,17 @@ run "api_host_has_no_default_route_and_oauth_api_has_only_default" {
 }
 
 # RPL-523 INF85-M01: the operator function is refused by NAME, so an empty devai_operator_function_arn cannot bypass it.
-# Both public Lambda routes allow-list the approved names (beta: apply, invite-accept, signup-link; oauth: *-oauth).
+# Both public Lambda routes allow-list the approved names (beta: apply, invite-accept; oauth: <env>-platform-oauth).
 
 run "beta_empty_operator_input_still_rejects_operator_name" {
   command = plan
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
     # devai_operator_function_arn deliberately left empty.
   }
 
@@ -280,24 +298,28 @@ run "beta_rejects_name_outside_allow_list" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-some-other-fn"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-some-other-fn"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
   }
 
   expect_failures = [aws_apigatewayv2_integration.devai_beta]
 }
 
-run "beta_accepts_public_beta_function_names" {
+run "beta_refuses_signup_link_key_until_its_route_is_decided" {
   command = plan
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+      signup_link   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+    }
   }
 
-  assert {
-    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && aws_lambda_permission.devai_beta[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
-    error_message = "An approved public beta function name (signup-link) must pass the allow-list and get the route and permission."
-  }
+  expect_failures = [var.devai_beta_function_arns]
 }
 
 run "oauth_empty_operator_input_still_rejects_operator_name" {
@@ -330,7 +352,10 @@ run "beta_rejects_suffix_bypass_of_an_approved_name" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply-x"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply-x"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
   }
 
   expect_failures = [aws_apigatewayv2_integration.devai_beta]
@@ -341,7 +366,10 @@ run "beta_rejects_other_prefix_with_an_approved_suffix" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:evil-platform-devai-beta-apply"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:evil-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
   }
 
   expect_failures = [aws_apigatewayv2_integration.devai_beta]
@@ -352,11 +380,14 @@ run "beta_accepts_exact_invite_accept_name" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
   }
 
   assert {
-    condition     = length(aws_apigatewayv2_route.devai_beta) == 1
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 3
     error_message = "The exact invite-accept name must pass the allow-list."
   }
 }
@@ -377,8 +408,147 @@ run "oauth_rejects_suffix_bypass_of_the_approved_name" {
 
   variables {
     devai_api_domains_enabled = true
-    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth-x"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth-x"
   }
 
   expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+# RPL-523: 3 exact POST routes onto 2 functions (oh-my-ai #475 http-handlers.mjs). signup-link has no route.
+run "beta_both_gives_three_routes_two_integrations_three_permissions" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_beta) == 2 && length(aws_apigatewayv2_route.devai_beta) == 3 && length(aws_lambda_permission.devai_beta) == 3
+    error_message = "Both functions: 2 integrations, 3 routes, 3 permissions."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.devai_beta["apply"].route_key == "POST /beta/apply" && aws_apigatewayv2_route.devai_beta["invite"].route_key == "POST /beta/invite" && aws_apigatewayv2_route.devai_beta["invite_accept"].route_key == "POST /beta/invite/accept"
+    error_message = "Exact POST route keys, no ANY and no {proxy+}."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_integration.devai_beta["invite_accept"].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept/invocations"
+    error_message = "invite and invite/accept both integrate the invite-accept function."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_beta["apply"].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply" && aws_lambda_permission.devai_beta["invite"].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept" && aws_lambda_permission.devai_beta["invite_accept"].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    error_message = "Each permission names the function behind its own route."
+  }
+
+  assert {
+    condition     = length(toset([for p in aws_lambda_permission.devai_beta : p.statement_id])) == 3
+    error_message = "Statement ids are distinct per route."
+  }
+}
+
+# source_arn ("${execution_arn}/*/POST/beta/<exact path>") embeds the API execution ARN, unknown at plan time with the mock provider
+# (override and apply of the whole root were both tried and do not work here), so it is checked by code review (README), not asserted.
+
+run "beta_partial_map_is_refused" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    }
+  }
+
+  expect_failures = [var.devai_beta_function_arns]
+}
+
+run "beta_map_with_empty_value_is_refused" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = ""
+    }
+  }
+
+  expect_failures = [var.devai_beta_function_arns]
+}
+
+run "beta_rejects_mismatched_arn_for_key" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_rejects_unknown_key" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+      operator      = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    }
+  }
+
+  expect_failures = [var.devai_beta_function_arns]
+}
+
+run "beta_off_with_arns_set_creates_nothing" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = false
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_beta) == 0 && length(aws_apigatewayv2_route.devai_beta) == 0 && length(aws_lambda_permission.devai_beta) == 0
+    error_message = "Master switch off: no beta resources even with ARNs set."
+  }
+}
+
+run "oauth_rejects_old_pilot_function_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+run "oauth_accepts_dev_platform_oauth_only" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_oauth) == 1
+    error_message = "The DEV OAuth function name (<env>-platform-oauth) must pass the allow-list."
+  }
 }
