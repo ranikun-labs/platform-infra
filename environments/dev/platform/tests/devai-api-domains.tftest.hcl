@@ -552,3 +552,105 @@ run "oauth_accepts_dev_platform_oauth_only" {
     error_message = "The DEV OAuth function name (<env>-platform-oauth) must pass the allow-list."
   }
 }
+
+# RPL-523 INF95-R2-N01: CORS on the api-host API only.
+run "cors_default_adds_no_cors_configuration" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai[0].cors_configuration) == 0
+    error_message = "Default (no origins) must not add cors_configuration."
+  }
+}
+
+run "cors_valid_origin_sets_exact_fields_on_api_host_only" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled    = true
+    devai_api_cors_allow_origins = ["https://devai.ranikunlabs.com"]
+    devai_oauth_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
+  }
+
+  assert {
+    condition = (
+      length(aws_apigatewayv2_api.devai[0].cors_configuration) == 1 &&
+      aws_apigatewayv2_api.devai[0].cors_configuration[0].allow_origins == toset(["https://devai.ranikunlabs.com"]) &&
+      aws_apigatewayv2_api.devai[0].cors_configuration[0].allow_methods == toset(["POST"]) &&
+      aws_apigatewayv2_api.devai[0].cors_configuration[0].allow_headers == toset(["content-type"]) &&
+      aws_apigatewayv2_api.devai[0].cors_configuration[0].allow_credentials == true &&
+      aws_apigatewayv2_api.devai[0].cors_configuration[0].max_age == 300 &&
+      length(coalesce(aws_apigatewayv2_api.devai[0].cors_configuration[0].expose_headers, [])) == 0
+    )
+    error_message = "CORS block must have exactly origins, POST, content-type, credentials true, max_age 300, no expose_headers."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai_oauth[0].cors_configuration) == 0
+    error_message = "The OAuth API must not get CORS."
+  }
+}
+
+run "cors_rejects_wildcard" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["*"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}
+
+run "cors_rejects_subdomain_wildcard" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["https://*.x.com"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}
+
+run "cors_rejects_http" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["http://devai.ranikunlabs.com"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}
+
+run "cors_rejects_trailing_slash" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["https://devai.ranikunlabs.com/"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}
+
+run "cors_rejects_path" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["https://devai.ranikunlabs.com/app"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}
+
+run "cors_rejects_too_many" {
+  command = plan
+
+  variables {
+    devai_api_cors_allow_origins = ["https://a.com", "https://b.com", "https://c.com", "https://d.com", "https://e.com", "https://f.com"]
+  }
+
+  expect_failures = [var.devai_api_cors_allow_origins]
+}

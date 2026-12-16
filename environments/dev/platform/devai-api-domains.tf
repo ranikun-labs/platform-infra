@@ -111,6 +111,20 @@ variable "devai_gateway_origin_host" {
   }
 }
 
+variable "devai_api_cors_allow_origins" {
+  description = "Exact browser origins allowed by CORS on the DevAI api-host API (RPL-523, INF95-R2-N01). Empty (default) adds no cors_configuration. Each entry is https://<host> only: no path, trailing slash, port, wildcard or http. Max 5. The separate OAuth API is not affected."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for o in var.devai_api_cors_allow_origins : can(regex("^https://[a-z0-9.-]+$", o))])
+    error_message = "devai_api_cors_allow_origins entries must be exact https origins like https://devai.example.com (no wildcard, http, path or trailing slash)."
+  }
+  validation {
+    condition     = length(var.devai_api_cors_allow_origins) <= 5 && length(distinct(var.devai_api_cors_allow_origins)) == length(var.devai_api_cors_allow_origins)
+    error_message = "devai_api_cors_allow_origins allows at most 5 distinct origins."
+  }
+}
+
 variable "devai_throttle_burst_limit" {
   description = "Default stage burst limit (requests) for the DevAI API. Applies to every route of the API."
   type        = number
@@ -180,6 +194,19 @@ resource "aws_apigatewayv2_api" "devai" {
   protocol_type                = "HTTP"
   description                  = "DevAI public entry points (api and oauth). RPL-523."
   disable_execute_api_endpoint = true
+
+  # CORS (RPL-523, INF95-R2-N01): the FE sends JSON POST with credentials, so the browser preflights. Only when origins are set.
+  # API Gateway answers the OPTIONS preflight itself, so no OPTIONS route exists. Applies to this (api host) API only.
+  dynamic "cors_configuration" {
+    for_each = length(var.devai_api_cors_allow_origins) > 0 ? [1] : []
+    content {
+      allow_origins     = var.devai_api_cors_allow_origins
+      allow_methods     = ["POST"]
+      allow_headers     = ["content-type"]
+      allow_credentials = true
+      max_age           = 300
+    }
+  }
 }
 
 # Route-level throttling on the default stage: caps a runaway client or a flood on the Gateway proxy route.

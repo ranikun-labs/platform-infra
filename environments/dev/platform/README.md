@@ -113,6 +113,14 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Lambda permissions: one per beta route, `source_arn = <api execution ARN>/*/POST/beta/<exact path>` (statement ids `AllowDevaiApiBetaApply`, `...Invite`, `...InviteAccept`), so a route can invoke only its own function and only with its own method and path. The OAuth permission is `<OAuth API execution ARN>/*/*`, scoped to the OAuth API. The beta source_arn value is unknown at plan time with the mock provider, so it is checked by code review, not by test.
 - Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
 
+### CORS for the api host (RPL-523, review INF95-R2-N01)
+- Why: the FE sends JSON `POST` with `credentials: "include"`, so browsers send an `OPTIONS` preflight. Without `cors_configuration` the preflight fails.
+- Variable `devai_api_cors_allow_origins` (list, default `[]`): exact `https://<host>` origins, max 5, no wildcard, no `http`, no path or trailing slash. Empty adds no `cors_configuration` (plan 0 change for current DEV).
+- When set, on `aws_apigatewayv2_api.devai`: `allow_origins` = the list, `allow_methods = ["POST"]`, `allow_headers = ["content-type"]`, `allow_credentials = true`, `max_age = 300`, no `expose_headers`. API Gateway answers the preflight itself, so no `OPTIONS` route is added. Routes and permissions are untouched.
+- Scope: CORS is on the api-host API only. OAuth has its own API (`devai_oauth`), so it gets no CORS and no origin allowance from this change. `/api/v1/auth/{proxy+}` (ANY) shares the api-host API, so it gets the same CORS config. `allow_methods` is POST only, so a browser cross-origin GET/PUT/DELETE to it is refused by CORS (non-browser clients are not affected; CORS is not access control).
+- Owner-confirmed DEV candidate, to be set later in tfvars (not the default, not in this PR): `["https://devai.ranikunlabs.com"]`. Enable with the `DEV_PLATFORM_TFVARS_JSON` key `devai_api_cors_allow_origins`.
+- Limitation: a browser request with an `Authorization` header or other custom headers would fail the preflight (only `content-type` is allowed). Widen deliberately if the FE needs it.
+
 ### Enablement order (Owner Gate)
 1. `devai_api_domains_enabled = true`, `devai_certificate_issued = false`. Read `devai_api_domain_validation_records`.
 2. Register the validation CNAMEs in Cloudflare. Wait for ISSUED.
@@ -121,7 +129,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### Entry-point rules (Owner direction)
 - `/beta/*` and oauth use direct Lambda integration only. No SCG hop.
 - MCP and Snapshot existing Lambda entry points (function URLs) are reused. This PR creates none of them, and no duplicate Lambda route is added.
-- No new ALB, NAT or always-on ECS. CORS is not added (no new CORS policy).
+- No new ALB, NAT or always-on ECS. CORS is off unless `devai_api_cors_allow_origins` is set (next section).
 - `/api/v1/auth/*` is a proxy with a 30-second integration timeout. It does not wait for ECS or Aurora to start. With 0 Gateway tasks the request fails at once. The FE wakes the stack through the existing Wake API (`ranikun-dev-availability`) and retries.
 
 ### Gateway-0-tasks behavior: status code vs FE contract (UNKNOWN until measured)
