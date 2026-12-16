@@ -73,6 +73,63 @@ gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 provider 6.13.0은 `require_extra_approval_for_unattributed_changes`와 `dismissal_restriction`을 표현하지 못한다. 실측값은 둘 다 꺼져 있다(`false`, `disabled`).
 **plan의 개수가 맞는 것만으로는 승인하지 않는다.** 아래 게이트를 모두 통과해야 다음 단계로 간다. 하나라도 실패하면 **즉시 중단**하고 다음 단계로 넘어가지 않는다.
 
+### Apply 전 확인 사항
+
+- **사전 기준값 비교(필수).** apply 전 GET 결과를 PR 작성 시점에 승인된 기준값 전체와 비교한다. 기준값은 아래 정규화 JSON이다(비밀값 없음). 비교에서 빼는 것은 `updated_at`, `etag`, `_links` 같은 변동 필드뿐이다. 하나라도 다르면 **apply하지 않는다.**
+- **`require_extra_approval_for_unattributed_changes`: UNKNOWN.** GET 응답에는 이 필드가 있지만(실측 false), GitHub "Update a repository ruleset" 공식 문서 body에는 없다. 그래서 PUT이 이 값을 받아들이거나 보존하는지는 확인되지 않았다(UNKNOWN). 1차 apply 뒤 게이트 A가 이 값의 변화를 잡는다. 게이트 A가 실패하면 §5-1의 정규화 PUT으로 사전 JSON을 복구하고, 복구 후 게이트 A가 통과할 때까지 중단한다.
+
+기준값(정규화 JSON, 2026-12-16 실측 · 변동 필드 제거). 이 블록을 `baseline-28547545.json`으로 저장해 사용한다:
+
+```json
+{
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "~DEFAULT_BRANCH"
+      ]
+    }
+  },
+  "created_at": "2026-12-02T07:32:37.177Z",
+  "current_user_can_bypass": "never",
+  "enforcement": "active",
+  "id": 28547545,
+  "name": "protect-main",
+  "node_id": "RRS_lACqUmVwb3NpdG9yec5Uasu-zgGzmdk",
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "parameters": {
+        "allowed_merge_methods": [
+          "merge"
+        ],
+        "dismiss_stale_reviews_on_push": false,
+        "dismissal_restriction": {
+          "allowed_actors": [],
+          "enabled": false
+        },
+        "require_code_owner_review": false,
+        "require_extra_approval_for_unattributed_changes": false,
+        "require_last_push_approval": false,
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": false,
+        "required_reviewers": []
+      },
+      "type": "pull_request"
+    }
+  ],
+  "source": "ranikun-labs/platform-infra",
+  "source_type": "Repository",
+  "target": "branch"
+}
+```
+
 공통 변수와 비교 규칙:
 
 ```sh
@@ -82,11 +139,14 @@ RS=28547545
 CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 ```
 
-1. apply 전 사전 확인과 저장. 사전 include가 원래 값이어야 한다.
+1. apply 전 사전 확인과 저장. GET 결과를 기준값 전체와 비교한다(변동 필드만 제외).
    ```sh
    gh api repos/$REPO/rulesets/$RS > before-raw.json
+   BASE_CMP='del(.updated_at, .etag, ._links)'
+   diff <(jq -S "$BASE_CMP" baseline-28547545.json) <(jq -S "$BASE_CMP" before-raw.json) >/dev/null \
+     || { echo "중단: 사전 상태가 기준값과 다르다"; exit 1; }
    jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' before-raw.json >/dev/null \
-     || { echo "중단: 사전 상태가 실측과 다르다"; exit 1; }
+     || { echo "중단: 사전 include 또는 enforcement가 원래 값이 아니다"; exit 1; }
    ```
 2. stage 1 apply를 한다.
 3. apply 후 다시 읽는다.
@@ -109,6 +169,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 ### 5-1. 실패 시 복구 (PUT 본문 정규화)
 
 - GitHub REST "Update a repository ruleset"(`PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}`)의 본문 필드는 `name`, `target`, `enforcement`, `conditions`, `rules`, `bypass_actors`다. **이 PR 작성 시점에 GitHub 문서 원문을 이 세션에서 열어 확인하지 못했다. 이 목록은 문서 기준으로 적었지만 실제 PUT 수용 여부는 아직 증명되지 않았다.** 복구 전 문서 원문을 다시 확인한다.
+- `require_extra_approval_for_unattributed_changes`는 공식 PUT body에 없으므로 복구 PUT이 이 값을 보존하는지 UNKNOWN이다. 복구 뒤 게이트 A로 이 값을 다시 확인한다(Apply 전 확인 사항 참조).
 - GET 응답을 그대로 PUT하지 않는다. 읽기 전용 필드(`id`, `source`, `source_type`, `node_id`, `_links`, `created_at`, `updated_at`, `current_user_can_bypass`, `etag` 등)를 뺀 정규화 본문만 보낸다. `rules[].parameters`는 그대로 둔다.
   ```sh
   jq -S '{name, target, enforcement, conditions, rules, bypass_actors}' before-raw.json > restore-body.json
@@ -122,7 +183,8 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
   gh api repos/$REPO/rulesets/$RS > restored-raw.json
   diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" restored-raw.json) >/dev/null \
     && echo "복구 비교 통과" || { echo "중단: 복구 후에도 사전 상태와 다르다"; exit 1; }
-  jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"]' restored-raw.json >/dev/null || { echo "중단: 복구 include가 원래 값이 아니다"; exit 1; }
+  jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' restored-raw.json >/dev/null \
+    || { echo "중단: 복구 후 include 또는 enforcement가 복구 기준과 다르다"; exit 1; }
   ```
 - 복구 뒤 `terraform plan`(같은 stage)을 실행해 state와 GitHub 상태의 차이를 본다. 허용되는 plan은 두 가지뿐이다.
   - state에 protect-main이 있는 경우(1단계 apply가 끝난 뒤 복구): **change 1**(protect_main include만, `~DEFAULT_BRANCH` → `refs/heads/main`). 이것은 1단계 변경을 다시 적용하는 의도된 diff다. 다른 change는 나오면 apply하지 않는다.
@@ -132,7 +194,10 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
   terraform import github_repository_ruleset.protect_main platform-infra:28547545
   gh api repos/$REPO/rulesets/$RS > imported-raw.json
   diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" imported-raw.json) >/dev/null || { echo "중단: import 후 비교 실패"; exit 1; }
+  jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' imported-raw.json >/dev/null \
+    || { echo "중단: import 후 복구 기준 include 또는 enforcement가 다르다"; exit 1; }
   ```
+  - 복구용 import도 게이트 A(위 비교)와 게이트 B(복구 기준 include·enforcement)를 모두 통과해야 한다. 하나라도 실패하면 중단한다.
 - 복구 뒤 코드를 되돌리는 PR을 올리거나 state를 맞춘다. 이 사이 `terraform apply`는 하지 않는다.
 
 ## 6. protect-dev 효력 확인 (2단계 직후, 필수)
@@ -182,6 +247,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 - state에서 리소스가 사라졌거나 손상되면 import 블록을 다시 실행한다(import 블록은 `imports.tf`에 있다). `terraform plan`에서 import가 나오면 그 값으로 apply한다.
 - 이미 state에 있는 주소는 import 블록이 무시된다.
 - 복구 후 반드시 §5의 보존 속성 jq diff를 다시 수행한다.
+- state 복구 절차는 §5-1의 Plan 허용 형태와 중단 조건을 그대로 적용한다. 허용되는 plan은 change 1(include만) 또는 import 2 / change 1 / create 0 / destroy 0 뿐이다. 그 밖의 plan이면 apply하지 않는다.
 
 ## 12. 도구 한계
 
