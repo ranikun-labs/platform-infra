@@ -113,6 +113,18 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Lambda permissions: one per beta route, `source_arn = <api execution ARN>/*/POST/beta/<exact path>` (statement ids `AllowDevaiApiBetaApply`, `...Invite`, `...InviteAccept`), so a route can invoke only its own function and only with its own method and path. The OAuth permission is `<OAuth API execution ARN>/*/*`, scoped to the OAuth API. The beta source_arn value is unknown at plan time with the mock provider, so it is checked by code review, not by test.
 - Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
 
+### Beta CORS (RPL-523, review INF95-R2-N01, plan B)
+- Why: the FE sends JSON `POST` with `credentials: "include"`, so browsers send an `OPTIONS` preflight to the beta paths.
+- API Gateway CORS stays OFF: neither HTTP API has `cors_configuration`. An API-wide CORS block would override Core per-path CORS (platform-services #98) and break its no-credentials contract. Test `beta_options_routes_exact_and_api_has_no_cors` pins it.
+- Instead, exact `OPTIONS /beta/apply`, `OPTIONS /beta/invite`, `OPTIONS /beta/invite/accept` routes reuse the POST integrations (apply, invite_accept), with no authorizer and one Lambda permission each (`<api execution ARN>/*/OPTIONS/beta/<path>`, statement ids `...Options`). No OPTIONS route exists for any other path.
+- The beta Lambda answers CORS (handler contract from MCP Main, not verified in this repo):
+  - Allowed origins come from the Lambda env var `BETA_ALLOWED_ORIGINS` (comma-separated, exact match). Empty means no CORS headers (fail-closed). Not `DEV_AI_FE_ORIGIN`, which belongs to the Identity API.
+  - `OPTIONS` with an exact-match `Origin`: 204 with 6 CORS headers (`Max-Age` 300). Mismatched or missing `Origin`: 403 without CORS headers. No store calls.
+  - If `BETA_PUBLIC_API` is off, OPTIONS returns 404 like POST, with no CORS headers.
+  - `POST` success and error responses get `Access-Control-Allow-Origin`, `Allow-Credentials` and `Vary` only on an exact `Origin` match. Other methods stay 405.
+- Owner-confirmed DEV candidate for the origin value: `https://devai.ranikunlabs.com`. Infra does not set Lambda env vars (the deploy script, #485, does).
+- Unchanged: OAuth, MCP, Identity, operator paths, and the `/api/v1/auth/{proxy+}` Gateway route (Core handles its own CORS). `Authorization` is not allowed on beta paths.
+
 ### Enablement order (Owner Gate)
 1. `devai_api_domains_enabled = true`, `devai_certificate_issued = false`. Read `devai_api_domain_validation_records`.
 2. Register the validation CNAMEs in Cloudflare. Wait for ISSUED.
@@ -121,7 +133,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### Entry-point rules (Owner direction)
 - `/beta/*` and oauth use direct Lambda integration only. No SCG hop.
 - MCP and Snapshot existing Lambda entry points (function URLs) are reused. This PR creates none of them, and no duplicate Lambda route is added.
-- No new ALB, NAT or always-on ECS. CORS is not added (no new CORS policy).
+- No new ALB, NAT or always-on ECS. API Gateway CORS is off; beta CORS is answered by the Lambda (see 'Beta CORS').
 - `/api/v1/auth/*` is a proxy with a 30-second integration timeout. It does not wait for ECS or Aurora to start. With 0 Gateway tasks the request fails at once. The FE wakes the stack through the existing Wake API (`ranikun-dev-availability`) and retries.
 
 ### Gateway-0-tasks behavior: status code vs FE contract (UNKNOWN until measured)
@@ -138,7 +150,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 
 ### Known boundary issues (decide before enabling)
 - Resolved (RPL-523 review, Owner decision): OAuth has its own HTTP API. The api host's API has no `$default`, so unmatched api paths return API Gateway's default 404. Test `api_host_has_no_default_route_and_oauth_api_has_only_default` pins it.
-- Resolved (RPL-523, Owner decision 2026-12-16): the beta route is split per function. Deliberate reading of review INF95-m02: every function that has a public route must be present when beta is on (apply and invite_accept), so partial activation fails. signup-link has no route yet (not in #475, FE `/beta/signup/state` proposal dropped after MCP Main confirmed no handler). CORS: no `cors_configuration` is set on this API, so API Gateway answers no OPTIONS preflight and no OPTIONS route is added. Whether the FE needs preflight is UNKNOWN.
+- Resolved (RPL-523, Owner decision 2026-12-16): the beta route is split per function. Deliberate reading of review INF95-m02: every function that has a public route must be present when beta is on (apply and invite_accept), so partial activation fails. signup-link has no route yet (not in #475, FE `/beta/signup/state` proposal dropped after MCP Main confirmed no handler). CORS: no `cors_configuration` is set; the 3 beta paths get exact OPTIONS routes answered by the Lambda (see 'Beta CORS'). The FE does send a preflight (JSON POST with credentials).
 
 ### Logs
 - Beta Lambda log groups stay owned by Terraform (`beta-devai-iam.tf`, 14 days). Recommendation: keep this. Lambda creates the log group automatically if it is missing, and Terraform ownership keeps retention and naming under review. The OAuth Lambda log group is not declared here (script-created function).

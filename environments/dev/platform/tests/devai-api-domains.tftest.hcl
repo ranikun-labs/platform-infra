@@ -552,3 +552,74 @@ run "oauth_accepts_dev_platform_oauth_only" {
     error_message = "The DEV OAuth function name (<env>-platform-oauth) must pass the allow-list."
   }
 }
+
+# RPL-523 plan B: no API-wide CORS (Core #98 per-path CORS passes through); exact OPTIONS routes for the beta paths only.
+run "beta_options_routes_exact_and_api_has_no_cors" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arns = {
+      apply         = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+      invite_accept = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+    }
+    devai_gateway_origin_host = "gw.example.com"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) + length(aws_apigatewayv2_route.devai_beta_options) == 6 && length(aws_apigatewayv2_integration.devai_beta) == 2 && length(aws_lambda_permission.devai_beta) + length(aws_lambda_permission.devai_beta_options) == 6
+    error_message = "Both ARNs: 6 routes (3 POST + 3 OPTIONS), 2 integrations, 6 permissions."
+  }
+
+  assert {
+    condition = (
+      aws_apigatewayv2_route.devai_beta_options["apply"].route_key == "OPTIONS /beta/apply" &&
+      aws_apigatewayv2_route.devai_beta_options["invite"].route_key == "OPTIONS /beta/invite" &&
+      aws_apigatewayv2_route.devai_beta_options["invite_accept"].route_key == "OPTIONS /beta/invite/accept"
+    )
+    error_message = "OPTIONS route keys must be the exact three beta paths."
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_apigatewayv2_route.devai_beta_options : startswith(r.route_key, "OPTIONS /beta/") && r.authorizer_id == null]) && alltrue([for r in aws_apigatewayv2_route.devai_beta : r.authorizer_id == null])
+    error_message = "Beta routes (POST and OPTIONS) must have no authorizer, and OPTIONS exists only under /beta/."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_permission.devai_beta_options["apply"].function_name == var.devai_beta_function_arns["apply"] &&
+      aws_lambda_permission.devai_beta_options["invite"].function_name == var.devai_beta_function_arns["invite_accept"] &&
+      aws_lambda_permission.devai_beta_options["invite_accept"].function_name == var.devai_beta_function_arns["invite_accept"] &&
+      length(toset([for p in concat(values(aws_lambda_permission.devai_beta), values(aws_lambda_permission.devai_beta_options)) : p.statement_id])) == 6
+    )
+    error_message = "OPTIONS permissions must target the same function as the POST route, with unique statement ids."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai[0].cors_configuration) == 0 && length(aws_apigatewayv2_api.devai_oauth[0].cors_configuration) == 0
+    error_message = "No API may carry cors_configuration (Core #98 per-path CORS must pass through)."
+  }
+}
+
+run "beta_options_off_when_no_beta_arns" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta_options) == 0 && length(aws_lambda_permission.devai_beta_options) == 0
+    error_message = "No beta ARNs: no OPTIONS routes or permissions."
+  }
+}
+
+run "disabled_creates_no_options_routes" {
+  command = plan
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta_options) == 0 && length(aws_lambda_permission.devai_beta_options) == 0
+    error_message = "Master switch off: nothing."
+  }
+}

@@ -2,7 +2,7 @@
 # devai_api_domains_enabled = false creates nothing.
 #
 # Shape: one NEW regional HTTP API (not the ranikun-dev-availability Wake API, which is untouched) with two custom domains.
-# - Beta: 3 exact POST routes onto 2 AWS_PROXY Lambdas (devai_beta_function_arns, keyed apply and invite_accept; both or none):
+# - Beta: 3 exact POST routes plus 3 exact OPTIONS routes (CORS preflight, answered by the Lambda) onto 2 AWS_PROXY Lambdas (devai_beta_function_arns, keyed apply and invite_accept; both or none):
 #   POST /beta/apply, POST /beta/invite, POST /beta/invite/accept. signup-link has no public route yet.
 # - /api/v1/auth/{proxy+}     -> HTTP_PROXY to the Gateway origin (devai_gateway_origin_host). Created only when set.
 # - oauth host, separate API  -> $default AWS_PROXY Lambda (devai_oauth_function_arn). Own API; the api host has no $default.
@@ -180,6 +180,8 @@ resource "aws_apigatewayv2_api" "devai" {
   protocol_type                = "HTTP"
   description                  = "DevAI public entry points (api and oauth). RPL-523."
   disable_execute_api_endpoint = true
+  # No cors_configuration on purpose (RPL-523 plan B): API-wide CORS would override Core per-path CORS (platform-services #98).
+  # Beta CORS is answered by the beta Lambda behind the exact OPTIONS routes below.
 }
 
 # Route-level throttling on the default stage: caps a runaway client or a flood on the Gateway proxy route.
@@ -222,6 +224,24 @@ resource "aws_apigatewayv2_route" "devai_beta" {
   api_id    = aws_apigatewayv2_api.devai[0].id
   route_key = "${each.value.method} ${each.value.path}"
   target    = "integrations/${aws_apigatewayv2_integration.devai_beta[each.value.fn_key].id}"
+}
+
+# CORS preflight (plan B): exact OPTIONS routes for the same 3 beta paths, same integration as the POST route, no authorizer.
+# The beta Lambda answers the preflight and does no data access. No OPTIONS for any other path.
+resource "aws_apigatewayv2_route" "devai_beta_options" {
+  for_each  = local.devai_beta_routes_active
+  api_id    = aws_apigatewayv2_api.devai[0].id
+  route_key = "OPTIONS ${each.value.path}"
+  target    = "integrations/${aws_apigatewayv2_integration.devai_beta[each.value.fn_key].id}"
+}
+
+resource "aws_lambda_permission" "devai_beta_options" {
+  for_each      = local.devai_beta_routes_active
+  statement_id  = "${each.value.statement_id}Options"
+  action        = "lambda:InvokeFunction"
+  function_name = local.devai_beta_active[each.value.fn_key]
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.devai[0].execution_arn}/*/OPTIONS${each.value.path}"
 }
 
 # One permission per route, each scoped to that route's method and path only (a function is not invokable by another route).
