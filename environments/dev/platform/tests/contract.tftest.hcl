@@ -1600,8 +1600,8 @@ run "m20_revoke_retry_off_keeps_table_and_oauth_policy" {
   }
 
   assert {
-    condition     = toset([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Sid]) == toset(["OwnLogGroupWrite", "AccountStatusGetOnly", "IdentityHandoffConsumeOnly", "OauthStateRecordAccess", "OauthStateIndexQuery", "DenyGrantRecordDelete"])
-    error_message = "Switch off: OAuth policy must have exactly the six main statements, with no revoke-retry statement."
+    condition     = toset([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Sid]) == toset(["OwnLogGroupWrite", "AccountStatusGetOnly", "IdentityHandoffConsumeOnly", "OauthStateRecordAccess", "OauthStateIndexQuery", "DenyGrantRecordDelete", "OauthSsmParamRead", "OauthSsmKmsDecrypt"])
+    error_message = "Switch off: OAuth policy must have exactly the six main statements plus the two RPL-448 SSM statements, with no revoke-retry statement."
   }
 }
 
@@ -1641,8 +1641,8 @@ run "m20_revoke_retry_on_oauth_policy_adds_one_query" {
   }
 
   assert {
-    condition     = length(jsondecode(output.u10_lambda_policy_json["oauth"]).Statement) == 7
-    error_message = "Switch on: OAuth policy adds exactly one statement (6 to 7)."
+    condition     = length(jsondecode(output.u10_lambda_policy_json["oauth"]).Statement) == 9
+    error_message = "Switch on: OAuth policy adds exactly one statement (8 to 9; 8 includes the two RPL-448 SSM/KMS statements)."
   }
 
   assert {
@@ -1661,5 +1661,49 @@ run "m20_revoke_retry_on_oauth_policy_adds_one_query" {
   assert {
     condition     = alltrue([for k, p in output.u10_lambda_policy_json : length([for s in jsondecode(p).Statement : s if contains(s.Action, "dynamodb:Scan")]) == 0])
     error_message = "No Scan in any U-10 Lambda policy."
+  }
+}
+
+# RPL-448: the OAuth role reads exactly two SecureString parameters. No other U-10 role and no beta role gets ssm/kms.
+run "oauth_ssm_read_exact_parameters_only" {
+  command = plan
+
+  assert {
+    condition     = length(jsondecode(output.u10_lambda_policy_json["oauth"]).Statement) == 8
+    error_message = "OAuth policy (switch off): 6 existing statements plus OauthSsmParamRead and OauthSsmKmsDecrypt."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s if s.Sid == "OauthSsmParamRead" && s.Effect == "Allow" && s.Action == ["ssm:GetParameter"] && s.Resource == ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/oauth/provider-jwk", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/oauth/cookie-keys"] && !can(s.Condition)]) == 1
+    error_message = "OauthSsmParamRead must be ssm:GetParameter on exactly the provider-jwk and cookie-keys parameter ARNs (no double slash, no wildcard)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s if s.Sid == "OauthSsmKmsDecrypt" && s.Effect == "Allow" && s.Action == ["kms:Decrypt"] && s.Resource == ["arn:aws:kms:ap-northeast-2:111122223333:key/*"] && try(s.Condition, null) == { StringEquals = { "kms:ViaService" = "ssm.ap-northeast-2.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN" = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/oauth/provider-jwk", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/oauth/cookie-keys"] } }]) == 1
+    error_message = "OauthSsmKmsDecrypt must be kms:Decrypt via ssm only, bound to the two parameter ARNs by encryption context."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Effect == "Allow" ? [for a in s.Action : a if startswith(a, "ssm:") || startswith(a, "kms:")] : []])))) == jsonencode(["kms:Decrypt", "ssm:GetParameter"])
+    error_message = "OAuth policy must allow only ssm:GetParameter and kms:Decrypt (no GetParameters, GetParametersByPath, other kms)."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["mcp_resource", "snapshot_revoke", "snapshot_read"] : length([for s in jsondecode(output.u10_lambda_policy_json[k]).Statement : s if anytrue([for a in s.Action : startswith(a, "ssm:") || startswith(a, "kms:")])]) == 0])
+    error_message = "mcp_resource, snapshot_revoke and snapshot_read must carry no ssm or kms actions."
+  }
+}
+
+run "beta_roles_have_no_ssm_or_kms" {
+  command = plan
+
+  variables {
+    beta_infra_enabled            = true
+    beta_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda"
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.beta_devai_policy_json : length([for s in jsondecode(p).Statement : s if anytrue([for a in s.Action : startswith(a, "ssm:") || startswith(a, "kms:")])]) == 0])
+    error_message = "No beta role policy may carry ssm or kms actions (RPL-448)."
   }
 }
