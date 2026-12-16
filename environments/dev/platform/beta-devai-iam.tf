@@ -135,8 +135,9 @@ locals {
   # GetItem, PutItem and UpdateItem keep only their key-prefix conditioned statements (beta_allow_specs.operator): an
   # unconditioned Allow for them would widen access, because the existing boundary already allows those three.
   # Every other Deny stays for every role. The public beta roles (apply, invite_accept, signup_link) keep Scan and
-  # DeleteItem denied. Effective rights are still the AND with the beta boundary (dev-platform-beta-lambda), which does not
-  # allow Scan or DeleteItem yet: widening the boundary is a separate release-boundaries Owner Gate.
+  # DeleteItem denied by their explicit Deny. Effective rights are the AND with the beta boundary (dev-platform-beta-lambda).
+  # The boundary now allows Scan and DeleteItem on the beta table (release-boundaries, RPL-525 A, applied 2026-12-16), so
+  # the operator's table-wide Scan and four-prefix DeleteItem are effective.
   beta_operator_lifted_actions = ["dynamodb:Scan", "dynamodb:DeleteItem"]
 
   beta_operator_table_allow = [{
@@ -150,10 +151,11 @@ locals {
   # - GetItem, PutItem, UpdateItem: allowed only under the operator's key-prefix conditions, including inside a
   #   TransactWriteItems (the operator's deny for that value is removed). The boundary allows these three.
   # - TransactGetItems: still denied for the operator.
-  # - Scan: table-wide Allow, but the boundary does not allow it, so it is denied in effect. Operator Scan fails until the
-  #   boundary adds Scan (Owner Gate).
-  # - DeleteItem (RPL-525): Allow only on the four operator prefixes. The boundary does not allow it, so it is denied in
-  #   effect today. Operator delete (#475) fails until the boundary adds DeleteItem (Owner Gate).
+  # - Scan: table-wide Allow. The beta boundary now allows Scan on the beta table (release-boundaries, RPL-525 A, applied
+  #   2026-12-16), so the operator's Scan is effective. The public roles stay denied by their explicit Deny.
+  # - DeleteItem (RPL-525): Allow only on the four operator prefixes. The beta boundary now allows DeleteItem on the beta
+  #   table (RPL-525 A, applied 2026-12-16), so operator delete (#475) is effective on those prefixes only. The public roles
+  #   stay denied by their explicit Deny.
   # - ConditionCheckItem and TransactWriteItems: no Allow. TransactWriteItems is not an IAM action (see above). Do not add
   #   either Allow. A transaction that needs a condition check fails.
   # apply and signup_link keep both transaction values denied. invite_accept: see beta_deny_statements_invite_accept.

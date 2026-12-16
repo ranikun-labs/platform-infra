@@ -356,9 +356,9 @@ resource "aws_iam_policy" "lambda" {
 # beta-devai-iam.tf). Separate from the shared dev-platform-lambda above, which is unchanged: the U-10 roles use that
 # boundary and must not get beta grants. Scope: the beta table with item actions only (no index), SES send on the notify
 # identity and its configuration set with ses:FromAddress pinned, and the beta functions' own log groups only.
-# The Scan/DeleteItem ceiling exists for the operator only. Effective rights are role policy ∩ boundary: the apply,
-# invite_accept and signup_link role policies explicitly Deny Scan and DeleteItem (platform beta-devai-iam.tf; PR #88
-# narrows the operator's DeleteItem to 4 prefixes). The shared dev-platform-lambda boundary (U-10/OAuth) is unchanged.
+# The Scan/DeleteItem ceiling is shared by the four beta roles. It becomes operator-only only when combined with the role
+# policies: effective rights are role policy ∩ boundary, and the apply, invite_accept and signup_link role policies
+# explicitly Deny Scan and DeleteItem (platform beta-devai-iam.tf; PR #88 narrows the operator's DeleteItem to 4 prefixes). The shared dev-platform-lambda boundary (U-10/OAuth) is unchanged.
 # Names match environments/dev/platform/ses-notify.tf and beta-devai-dynamodb.tf. Creating this policy is an
 # administrator local apply of this root (Owner Gate). CI never applies this root.
 
