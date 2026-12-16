@@ -122,6 +122,41 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 Note: `plan_role_split_enabled = false` puts the `dev-plan` trust back on the admin role. That re-opens the admin path the split closes, so it is never an automatic step.
 
+## oh-my-ai deploy role (RPL-400, moved from CloudFormation)
+
+**Why:** the GitHub OIDC deploy role of the oh-my-ai remote-harness Lambda pilot was created by a CloudFormation stack. DEC-085 says IAM is managed from this repository only. This change moves ownership of that one role to this root without recreating it. It is an ownership move only: no permission is added or removed. Owner decision: 2026-12-16, OIDC IAM single-source move approved. Apply and CloudFormation release are separate Owner gates (below).
+
+| Item | Value |
+| --- | --- |
+| Role | the live CloudFormation-generated name (`omai_deploy_role_name`, kept as is; the ARN in the oh-my-ai environment variable `AWS_DEPLOY_ROLE_ARN` must not change) |
+| Trust | reused GitHub OIDC provider, `aud` `sts.amazonaws.com`, one exact `sub`: `repo:ranikun-labs@211108135/oh-my-ai@1253020391:environment:lambda-pilot` |
+| Permissions | one inline policy `remote-harness-lambda-pilot-deploy` (7 statements). No managed policy, no boundary, no tags (live has none) |
+| Code | `omai-deploy-role.tf` (role, policy), `imports.tf` (2 import blocks), outputs `omai_deploy_*` |
+| Not managed here | the exec role (`<function>-<region>-exec`), the OIDC provider, the Lambda, the CloudFormation stack itself |
+
+**Live vs template (read-only check on 2026-12-16):** the deployed stack template, the repository template, the live role and this Terraform code agree. Role description, max session 3600, trust document, the policy name and all 7 statements (Sid, actions, resources, the `iam:PassedToService` condition) match. No drift. The deploy stack parameters are `CreateOidcProvider=false` and `CreateExecRole=false`, so the stack owns only the deploy role. Checked by comparing the rendered policy with the live policy after masking the account ID (`tests/rendered/omai_deploy_*.json`).
+
+**Which root applies it:** this root, by an administrator locally (the existing pattern: `ranikun-dev-terraform-ci` and the state role are applied the same way). This root is not in any CI workflow: plan and apply happen only by an administrator locally. That operating rule is the real guard. It is not an IAM boundary: the admin CI role has AdministratorAccess and can write this root's state (see "Remaining bypasses" item 5 under "IAM write cap"), and the imported role has no permissions boundary and sits at path `/`, outside `/dev-boundary/`. Nothing in IAM stops a CI job from touching it, so no workflow may be added for this root.
+
+**Expected plan (admin local, step a):** `2 to import, 0 to add, 0 to change, 0 to destroy` for `aws_iam_role.omai_deploy` and `aws_iam_role_policy.omai_deploy`. Any `will be created`, `will be updated`, `replace` or `destroy` on these two: stop, do not apply. Other resources of this root may show their own pending changes that predate this PR (for example the plan-only role steps G1 to G5). Read them separately. This PR does not change them.
+
+**Migration plan. Each step is a separate Owner gate. Verify after each step that the role ARN and the trust document are unchanged** (`aws iam get-role --role-name <name> --query 'Role.[Arn,AssumeRolePolicyDocument]'`; compare in a private shell, do not paste the account ID).
+
+- **a. Merge this PR, then plan.** Administrator local plan (same commands as "One-time bootstrap" step 4, with the private tfvars file). Expect the import-only plan above. Stop on anything else.
+- **b. Apply the import (Owner "적용해").** The apply writes state only. It does not call any IAM write if the plan is import-only. Verify ARN, trust and the policy document are unchanged.
+- **c. Release from CloudFormation (oh-my-ai repo, two Owner gates):**
+  1. oh-my-ai PR: set `DeletionPolicy: Retain` (and `UpdateReplacePolicy: Retain`) on `DeployRole` only, with no other template change. Owner updates the stack with that template. Verify the role is unchanged.
+  2. Owner deletes the stack `oh-my-ai-remote-harness-github-deploy`. The role is retained. Check in the delete preview and the stack events that `DeployRole` shows `DELETE_SKIPPED`. Do not delete before step 1 is applied: without Retain, stack deletion deletes the role and cuts off the Lambda deploy workflow. Verify ARN and trust again, then run the workflow once (`remote-harness-lambda-deploy`, status only).
+  3. Later cleanup in oh-my-ai: remove the template and its references (`server/deploy/README.md`, tests). Not part of this change.
+- **d. No double management.** Freeze every edit of `github-oidc-deploy-role.yaml` and every stack update from the moment of step b until step c.2 is done. During that window the only allowed stack action is the Retain update in c.1, which changes no IAM property. Policy changes (for example the OAuth statements of `server/deploy/OAUTH-LAMBDA.md` section 4) wait until step c.2, then go in as a separate Terraform PR.
+- **e. Rollback.**
+  - Before b: close the PR. Nothing changed.
+  - After b, before c.2: the role is still in the stack. Remove the two resources from state without destroying them (`terraform state rm aws_iam_role_policy.omai_deploy aws_iam_role.omai_deploy`, administrator, Owner gate), then revert this PR. Never `terraform destroy` or apply a plan that deletes them.
+  - After c.1 (Retain set), before c.2: same as above. The stack still lists the role.
+  - After c.2 (stack deleted): the role exists only in Terraform. To go back, import it into a new CloudFormation stack (resource import) from a reviewed template, as a new Owner decision. In an incident, the live role keeps working in both states because the role is never recreated.
+
+**Known limits:** this root also holds other roles, so its plan must be read as a whole. `terraform state rm` and stack deletion are manual Owner actions, not automated. The OAuth statements are not in this change.
+
 ## IAM write cap (RPL-404)
 
 **What this is:** a mistake guard for the DEV CI role. It stops the CI role from editing the `/dev-boundary/` and `/ci-boundary/` policies, and from changing its own boundary, trust and policies, when a normal merge contains an error.
@@ -195,6 +230,7 @@ External requirements (outside this repository; the bucket is not managed here):
 
 - `terraform fmt -check`, `terraform validate` and `terraform test` (`tests/trust.tftest.hcl`, mock provider, no AWS call) run in `terraform-validate.yml`.
 - `tests/rendered/ci_trust.json` holds the trust document as Terraform renders it. `.github/scripts/test_bootstrap_policies.py` checks it: one allow, the STS audience, exactly the two environment subjects (`dev-plan`, `dev-infra-apply`), no wildcard, no `ref` condition.
+- `tests/rendered/omai_deploy_trust.json` and `omai_deploy_policy.json` hold the oh-my-ai deploy role documents (RPL-400); `test_bootstrap_policies.py` checks the exact subject and the 7 statements.
 - `tests/rendered/ci_boundary.json` holds the CI boundary (`CiRoleBoundaryTest`). The same test module checks the Deny lists, the paths and the absence of conditions.
 - Re-render after changing `main.tf`: `python3 .github/scripts/render_bootstrap_policies.py` (set `TERRAFORM` to a binary other than `terraform` if needed). CI runs it with `--check` and fails on any difference.
 

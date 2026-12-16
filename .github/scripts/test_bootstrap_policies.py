@@ -435,5 +435,108 @@ class AdminRoleUnchangedByDefaultTest(unittest.TestCase):
         self.assertEqual(sorted(subs), EXPECTED_SUBS)
 
 
+# ---- RPL-400: oh-my-ai remote-harness deploy role (moved from CloudFormation). Rendered trust and inline policy. ----------
+OMAI_SUB = "repo:ranikun-labs@211108135/oh-my-ai@1253020391:environment:lambda-pilot"
+OMAI_FN = "ranikun-remote-harness-pilot"
+OMAI_ACCT = "123456789012"
+OMAI_EXEC = f"arn:aws:iam::{OMAI_ACCT}:role/{OMAI_FN}-ap-northeast-2-exec"
+
+
+class OmaiDeployRoleTrustTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = json.loads((RENDERED / "omai_deploy_trust.json").read_text())
+
+    def test_single_allow_exact_subject_and_audience_no_wildcard(self):
+        self.assertEqual(len(self.doc["Statement"]), 1)
+        st = self.doc["Statement"][0]
+        self.assertEqual(st["Effect"], "Allow")
+        self.assertEqual(st["Action"], "sts:AssumeRoleWithWebIdentity")
+        self.assertEqual(st["Principal"], {"Federated": PROVIDER})
+        self.assertEqual(sorted(st["Condition"]), ["StringEquals"])
+        cond = st["Condition"]["StringEquals"]
+        self.assertEqual(cond["token.actions.githubusercontent.com:aud"], "sts.amazonaws.com")
+        self.assertEqual(cond["token.actions.githubusercontent.com:sub"], OMAI_SUB)
+        self.assertNotIn("*", OMAI_SUB)
+
+
+def omai_expected_statements():
+    """Exact live statements (account masked), one entry per Sid. Compared as sets, so order does not matter."""
+    fn = f"arn:aws:lambda:ap-northeast-2:{OMAI_ACCT}:function:{OMAI_FN}"
+    log = f"arn:aws:logs:ap-northeast-2:{OMAI_ACCT}:log-group"
+    bud = f"arn:aws:budgets::{OMAI_ACCT}:budget/{OMAI_FN}-ap-northeast-2"
+    return {
+        "LambdaPilotFunction": ({
+            "lambda:CreateFunction", "lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode",
+            "lambda:UpdateFunctionConfiguration", "lambda:PutFunctionConcurrency", "lambda:GetFunctionConcurrency",
+            "lambda:CreateFunctionUrlConfig", "lambda:GetFunctionUrlConfig", "lambda:AddPermission",
+            "lambda:ListTags", "lambda:TagResource"}, {fn}, None),
+        "ExecRoleRead": ({"iam:GetRole", "iam:ListRoleTags"}, {OMAI_EXEC}, None),
+        "PassExecRoleToLambdaOnly": ({"iam:PassRole"}, {OMAI_EXEC},
+                                     {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}),
+        "LogGroupManage": ({"logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:TagResource",
+                            "logs:ListTagsForResource"},
+                           {f"{log}:/aws/lambda/{OMAI_FN}", f"{log}:/aws/lambda/{OMAI_FN}:*"}, None),
+        "LogGroupDescribe": ({"logs:DescribeLogGroups"}, {f"{log}:*", f"{log}::log-stream:"}, None),
+        "BudgetsRead": ({"budgets:ViewBudget"}, {f"{bud}-budget-low", f"{bud}-budget-high"}, None),
+        "WhoAmI": ({"sts:GetCallerIdentity"}, {"*"}, None),
+    }
+
+
+def check_omai_policy(doc):
+    """Return a list of differences between a policy document and the exact live statements. Empty means equal."""
+    problems = []
+    expected = omai_expected_statements()
+    got = {}
+    for st in doc["Statement"]:
+        if st["Sid"] in got:
+            problems.append("duplicate " + st["Sid"])
+        got[st["Sid"]] = st
+    if set(got) != set(expected):
+        problems.append("sid set differs")
+    for sid, (actions, resources, cond) in expected.items():
+        st = got.get(sid)
+        if st is None:
+            continue
+        if st["Effect"] != "Allow":
+            problems.append(sid + " effect")
+        if set(as_list(st["Action"])) != actions or len(as_list(st["Action"])) != len(actions):
+            problems.append(sid + " action")
+        if set(as_list(st["Resource"])) != resources or len(as_list(st["Resource"])) != len(resources):
+            problems.append(sid + " resource")
+        if st.get("Condition") != cond:
+            problems.append(sid + " condition")
+        if set(st) - {"Sid", "Effect", "Action", "Resource", "Condition"}:
+            problems.append(sid + " extra keys")
+    if doc.get("Version") != "2012-10-17":
+        problems.append("version")
+    return problems
+
+
+class OmaiDeployRolePolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = json.loads((RENDERED / "omai_deploy_policy.json").read_text())
+
+    def test_all_seven_statements_equal_the_live_policy_exactly(self):
+        self.assertEqual(check_omai_policy(self.doc), [])
+        self.assertEqual(len(self.doc["Statement"]), 7)
+
+    def test_a_swapped_action_is_detected(self):
+        mutated = json.loads(json.dumps(self.doc))
+        st = next(s for s in mutated["Statement"] if s["Sid"] == "LambdaPilotFunction")
+        st["Action"] = [a if a != "lambda:AddPermission" else "lambda:DeleteFunction" for a in st["Action"]]
+        self.assertIn("LambdaPilotFunction action", check_omai_policy(mutated))
+
+    def test_a_widened_resource_or_dropped_condition_is_detected(self):
+        mutated = json.loads(json.dumps(self.doc))
+        for st in mutated["Statement"]:
+            if st["Sid"] == "BudgetsRead":
+                st["Resource"] = "*"
+            if st["Sid"] == "PassExecRoleToLambdaOnly":
+                del st["Condition"]
+        problems = check_omai_policy(mutated)
+        self.assertIn("BudgetsRead resource", problems)
+        self.assertIn("PassExecRoleToLambdaOnly condition", problems)
+
+
 if __name__ == "__main__":
     unittest.main()
