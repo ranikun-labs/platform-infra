@@ -2,8 +2,8 @@
 # devai_api_domains_enabled = false creates nothing.
 #
 # Shape: one NEW regional HTTP API (not the ranikun-dev-availability Wake API, which is untouched) with two custom domains.
-# - /beta/apply, /beta/invite-accept, /beta/signup-link -> one AWS_PROXY Lambda each (devai_beta_function_arns, keyed apply,
-#   invite_accept, signup_link). One integration, route and permission per key; created only for keys that are set.
+# - Beta: 3 exact POST routes onto 2 AWS_PROXY Lambdas (devai_beta_function_arns, keyed apply and invite_accept; both or none):
+#   POST /beta/apply, POST /beta/invite, POST /beta/invite/accept. signup-link has no public route yet.
 # - /api/v1/auth/{proxy+}     -> HTTP_PROXY to the Gateway origin (devai_gateway_origin_host). Created only when set.
 # - oauth host, separate API  -> $default AWS_PROXY Lambda (devai_oauth_function_arn). Own API; the api host has no $default.
 #
@@ -50,12 +50,20 @@ variable "devai_certificate_issued" {
 }
 
 variable "devai_beta_function_arns" {
-  description = "Public beta Lambda function ARNs (no qualifier), keyed apply, invite_accept, signup_link. Each key gets its own route (/beta/apply, /beta/invite-accept, /beta/signup-link) and a permission scoped to that route. Empty map (default) or an empty value creates nothing for that key. Replaces the single devai_beta_function_arn (RPL-523)."
+  description = "Public beta Lambda function ARNs (no qualifier), keyed apply and invite_accept. Routes: POST /beta/apply (apply), POST /beta/invite and POST /beta/invite/accept (invite_accept). Both keys must be set and non-empty, or the map must be empty (default: no beta routes). A partial map is refused. signup_link is refused until its public route is decided. Replaces the single devai_beta_function_arn (RPL-523)."
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.devai_beta_function_arns) : contains(["apply", "invite_accept", "signup_link"], k)])
-    error_message = "devai_beta_function_arns keys must be among apply, invite_accept, signup_link."
+    condition     = !contains(keys(var.devai_beta_function_arns), "signup_link")
+    error_message = "signup-link 공개 경로는 #112 계약 기반 별도 PR에서 확정 전까지 열지 않는다 (devai_beta_function_arns must not contain signup_link)."
+  }
+  validation {
+    condition     = alltrue([for k in keys(var.devai_beta_function_arns) : contains(["apply", "invite_accept"], k)])
+    error_message = "devai_beta_function_arns keys must be among apply, invite_accept."
+  }
+  validation {
+    condition     = length(var.devai_beta_function_arns) == 0 || (alltrue([for k in ["apply", "invite_accept"] : contains(keys(var.devai_beta_function_arns), k)]) && alltrue([for v in values(var.devai_beta_function_arns) : v != ""]))
+    error_message = "devai_beta_function_arns must be empty (no beta routes) or set both apply and invite_accept, non-empty. Partial activation is refused."
   }
   validation {
     condition     = alltrue([for v in values(var.devai_beta_function_arns) : v == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", v))])
@@ -134,18 +142,20 @@ locals {
   # RPL-523 #85 Delta 85-01 / INF85-M01: exact-name allow-lists, no pattern matching. The operator name is not in either list.
   # Beta: the three public beta functions of this environment. OAuth: the one DEV OAuth function, <env>-platform-oauth
   # (local.u10_lambda_functions.oauth in lambda-dynamodb-iam.tf, the function whose role this root manages).
-  # Beta: per key, the one approved function name and its own route. The operator name is in no entry.
-  # ANY on an exact path: /beta/apply does not match /beta/apply/x (API Gateway 404). Subpaths are UNKNOWN (README).
+  # Beta: route table (route id -> function key). Exact POST routes, no {proxy+}, no ANY. Paths follow oh-my-ai #475
+  # server/beta/http-handlers.mjs (all POST, JSON body). signup-link (function dev-platform-devai-beta-signup-link) gets no route here.
   devai_beta_routes = {
-    apply         = { fn = "apply", path = "/beta/apply", statement_id = "AllowDevaiApiBetaApply" }
-    invite_accept = { fn = "invite-accept", path = "/beta/invite-accept", statement_id = "AllowDevaiApiBetaInviteAccept" }
-    signup_link   = { fn = "signup-link", path = "/beta/signup-link", statement_id = "AllowDevaiApiBetaSignupLink" }
+    apply         = { fn_key = "apply", method = "POST", path = "/beta/apply", statement_id = "AllowDevaiApiBetaApply" }
+    invite        = { fn_key = "invite_accept", method = "POST", path = "/beta/invite", statement_id = "AllowDevaiApiBetaInvite" }
+    invite_accept = { fn_key = "invite_accept", method = "POST", path = "/beta/invite/accept", statement_id = "AllowDevaiApiBetaInviteAccept" }
   }
-  devai_beta_active = var.devai_api_domains_enabled ? {
-    for k, v in var.devai_beta_function_arns : k => v if v != "" && contains(keys(local.devai_beta_routes), k)
-  } : {}
-  devai_beta_allowed_arn = { for k, r in local.devai_beta_routes :
-    k => "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-devai-beta-${r.fn}"
+  # Function key -> approved function name. The operator is in no entry.
+  devai_beta_function_names = { apply = "apply", invite_accept = "invite-accept" }
+  # Empty map or master switch off: nothing. A non-empty map is validated to hold both keys.
+  devai_beta_active        = var.devai_api_domains_enabled ? { for k, v in var.devai_beta_function_arns : k => v if contains(keys(local.devai_beta_function_names), k) } : {}
+  devai_beta_routes_active = length(local.devai_beta_active) > 0 ? local.devai_beta_routes : {}
+  devai_beta_allowed_arn = { for k, n in local.devai_beta_function_names :
+    k => "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-devai-beta-${n}"
   }
   devai_oauth_allowed_arn = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.u10_lambda_functions.oauth}"
 }
@@ -185,7 +195,7 @@ resource "aws_apigatewayv2_stage" "devai_default" {
   }
 }
 
-# Beta: one Lambda proxy integration, route and permission per public function (apply, invite-accept, signup-link).
+# Beta: one Lambda proxy integration, route and permission per public function (apply, invite-accept): 2 integrations, 3 routes, 3 permissions.
 resource "aws_apigatewayv2_integration" "devai_beta" {
   for_each               = local.devai_beta_active
   api_id                 = aws_apigatewayv2_api.devai[0].id
@@ -208,20 +218,20 @@ resource "aws_apigatewayv2_integration" "devai_beta" {
 }
 
 resource "aws_apigatewayv2_route" "devai_beta" {
-  for_each  = local.devai_beta_active
+  for_each  = local.devai_beta_routes_active
   api_id    = aws_apigatewayv2_api.devai[0].id
-  route_key = "ANY ${local.devai_beta_routes[each.key].path}"
-  target    = "integrations/${aws_apigatewayv2_integration.devai_beta[each.key].id}"
+  route_key = "${each.value.method} ${each.value.path}"
+  target    = "integrations/${aws_apigatewayv2_integration.devai_beta[each.value.fn_key].id}"
 }
 
+# One permission per route, each scoped to that route's method and path only (a function is not invokable by another route).
 resource "aws_lambda_permission" "devai_beta" {
-  for_each      = local.devai_beta_active
-  statement_id  = local.devai_beta_routes[each.key].statement_id
+  for_each      = local.devai_beta_routes_active
+  statement_id  = each.value.statement_id
   action        = "lambda:InvokeFunction"
-  function_name = each.value
+  function_name = local.devai_beta_active[each.value.fn_key]
   principal     = "apigateway.amazonaws.com"
-  # Scoped to this function's own route on this API (any stage, any method): a function cannot be invoked by another route.
-  source_arn = "${aws_apigatewayv2_api.devai[0].execution_arn}/*/*${local.devai_beta_routes[each.key].path}"
+  source_arn    = "${aws_apigatewayv2_api.devai[0].execution_arn}/*/${each.value.method}${each.value.path}"
 }
 
 # Gateway auth: HTTP_PROXY to the Tunnel hostname. The Gateway origin is reached only through the Tunnel. Expected 0-task
