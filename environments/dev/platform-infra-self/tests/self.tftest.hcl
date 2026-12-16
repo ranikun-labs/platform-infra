@@ -1,0 +1,202 @@
+# platform-infra 자기 보호 root 검증. mock provider라 GitHub를 호출하지 않는다.
+# 검사: 1단계 protect-main이 실측 규칙과 같은지, include가 refs/heads/main인지, 2단계 protect-dev 대상이 dev인지,
+# 기본 브랜치 기본값(main)과 3단계 전환, protect-develop이 4단계 전에는 관리되지 않는지, 잘못된 stage 거부.
+# 실측 기준: 2026-12-16 gh api repos/ranikun-labs/platform-infra/rulesets/28547545 (protect-main), 28547607 (protect-develop).
+mock_provider "github" {}
+
+run "stage1_protect_main_matches_live" {
+  command = plan
+
+  variables {
+    stage = 1
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_main.conditions[0].ref_name[0].include == tolist(["refs/heads/main"])
+    error_message = "protect-main은 refs/heads/main만 대상이어야 한다(실측 ~DEFAULT_BRANCH에서 바꾼 값)."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.protect_main.conditions[0].ref_name[0].exclude) == 0
+    error_message = "protect-main exclude는 비어 있어야 한다(실측 빈 목록)."
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_main.target == "branch" && github_repository_ruleset.protect_main.enforcement == "active"
+    error_message = "protect-main은 branch 대상이고 active여야 한다(실측 일치)."
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_main.rules[0].deletion == true && github_repository_ruleset.protect_main.rules[0].non_fast_forward == true
+    error_message = "protect-main은 deletion과 non_fast_forward가 켜져 있어야 한다(실측 일치)."
+  }
+
+  assert {
+    condition = (
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].allowed_merge_methods == tolist(["merge"]) &&
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].required_approving_review_count == 0 &&
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].dismiss_stale_reviews_on_push == false &&
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].require_code_owner_review == false &&
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].require_last_push_approval == false &&
+      github_repository_ruleset.protect_main.rules[0].pull_request[0].required_review_thread_resolution == false
+    )
+    error_message = "protect-main PR 규칙 파라미터가 실측(merge만, 승인 0, 나머지 false)과 달라졌다."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.protect_main.bypass_actors) == 0
+    error_message = "protect-main bypass_actors는 비어 있어야 한다(실측 빈 목록)."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.protect_dev) == 0
+    error_message = "1단계에는 protect-dev를 만들면 안 된다."
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "main"
+    error_message = "1단계 기본 브랜치 기본값은 main이어야 한다."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 0
+    error_message = "1단계에는 protect-develop이 관리되면 안 된다(4단계 전)."
+  }
+}
+
+run "stage2_protect_dev_targets_dev_only" {
+  command = plan
+
+  variables {
+    stage = 2
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_dev[0].conditions[0].ref_name[0].include == tolist(["refs/heads/dev"])
+    error_message = "protect-dev는 refs/heads/dev만 대상이어야 한다."
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_dev[0].rules[0].pull_request[0].allowed_merge_methods == tolist(["rebase"])
+    error_message = "protect-dev 병합 방식은 rebase 하나여야 한다."
+  }
+
+  assert {
+    condition     = github_repository_ruleset.protect_dev[0].rules[0].deletion == true && github_repository_ruleset.protect_dev[0].rules[0].non_fast_forward == true
+    error_message = "protect-dev는 삭제와 force push를 막아야 한다."
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "main"
+    error_message = "2단계에서도 기본 브랜치는 main이어야 한다(3단계 전)."
+  }
+}
+
+run "stage3_default_branch_is_dev" {
+  command = plan
+
+  variables {
+    stage = 3
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "dev"
+    error_message = "3단계 기본 브랜치는 dev여야 한다."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 0
+    error_message = "3단계에도 protect-develop은 관리되지 않아야 한다(4단계 전)."
+  }
+}
+
+run "stage4_legacy_develop_is_exact" {
+  command = plan
+
+  variables {
+    stage = 4
+  }
+
+  override_resource {
+    target = github_repository_ruleset.legacy_develop["develop"]
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 1 && github_repository_ruleset.legacy_develop["develop"].conditions[0].ref_name[0].include == tolist(["refs/heads/develop"])
+    error_message = "4단계 protect-develop 대상은 refs/heads/develop 하나여야 한다."
+  }
+
+  assert {
+    condition     = github_repository_ruleset.legacy_develop["develop"].rules[0].pull_request[0].allowed_merge_methods == tolist(["rebase"])
+    error_message = "protect-develop 병합 방식은 실측 rebase여야 한다."
+  }
+}
+
+run "default_stage_is_one" {
+  command = plan
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "main" && length(github_repository_ruleset.protect_dev) == 0
+    error_message = "stage 기본값은 1이어야 한다."
+  }
+}
+
+run "invalid_stage_rejected" {
+  command = plan
+
+  variables {
+    stage = 5
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    var.stage,
+  ]
+}
