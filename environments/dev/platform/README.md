@@ -97,10 +97,10 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Two new regional HTTP APIs, separate from the Wake API `ranikun-dev-availability` (unchanged): `<name_prefix>-devai-api-domains` (api host) and `<name_prefix>-devai-oauth-domains` (oauth host). Default execute-api endpoint disabled on both; each has a `$default` stage with throttling (burst 20, 10 req/s, variables).
 - One ACM certificate for both hosts (DNS validation). Terraform does not create validation records and has no `aws_acm_certificate_validation`. Records are the output `devai_api_domain_validation_records`.
 - Routes (each only when its input is set):
-  - `ANY /beta/{proxy+}` → AWS_PROXY Lambda (`devai_beta_function_arn`), payload 2.0.
+  - Beta, three routes, one per public Lambda (`devai_beta_function_arns`, map keyed `apply`, `invite_accept`, `signup_link`; replaces the old single `devai_beta_function_arn`): `ANY /beta/apply`, `ANY /beta/invite-accept`, `ANY /beta/signup-link` → AWS_PROXY, payload 2.0. One integration, route and permission per key. Exact paths: a subpath such as `/beta/apply/x` gets API Gateway's 404.
   - `ANY /api/v1/auth/{proxy+}` → HTTP_PROXY `https://<devai_gateway_origin_host>/api/v1/auth/{proxy}`. Only this path goes to the Gateway.
   - OAuth API only: `$default` → AWS_PROXY Lambda (`devai_oauth_function_arn`). The api host's API has no `$default`, so an unmatched api path gets API Gateway's default 404 and never reaches the OAuth Lambda.
-- Lambda permissions: `source_arn = <the entry point's own API execution ARN>/*/*`. The OAuth permission is scoped to the OAuth API.
+- Lambda permissions: beta `source_arn = <api execution ARN>/*/*/beta/<own path>` (statement ids `AllowDevaiApiBetaApply`, `...InviteAccept`, `...SignupLink`), so a function can be invoked only by its own route. The OAuth permission is `<OAuth API execution ARN>/*/*`, scoped to the OAuth API. The beta source_arn value is unknown at plan time with the mock provider, so it is checked by code review, not by test.
 - Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
 
 ### Enablement order (Owner Gate)
@@ -128,7 +128,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 
 ### Known boundary issues (decide before enabling)
 - Resolved (RPL-523 review, Owner decision): OAuth has its own HTTP API. The api host's API has no `$default`, so unmatched api paths return API Gateway's default 404. Test `api_host_has_no_default_route_and_oauth_api_has_only_default` pins it.
-- Four beta functions share one `/beta/*` route (`devai_beta_function_arn`). The per-path split (apply, invite, invite/accept, signup/state) is not decided.
+- Resolved (RPL-523, Owner decision 2026-12-16): the beta route is split into three routes, one per public Lambda. UNKNOWN: the exact methods and subpaths the handlers use (the oh-my-ai #475 handlers were not found read-only), so each route is `ANY` on the exact path with no `{proxy+}`. If a handler needs subpaths, add a `{proxy+}` route in a follow-up.
 
 ### Logs
 - Beta Lambda log groups stay owned by Terraform (`beta-devai-iam.tf`, 14 days). Recommendation: keep this. Lambda creates the log group automatically if it is missing, and Terraform ownership keeps retention and naming under review. The OAuth Lambda log group is not declared here (script-created function).
@@ -136,7 +136,7 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 ### Cost (rationale; not a measured number)
 - Fixed monthly cost of the off state: 0 (no resources).
 - On, no traffic: no hourly API charge. HTTP API is billed per request, ACM public certificates are free. Seoul per-request unit price: UNKNOWN (the pricing page fetched here shows generic per-million rates, not the Seoul rate). Check the Seoul rate before enabling.
-- Resource count when on, all inputs set: 13 without an issued certificate (ACM certificate 1, HTTP APIs 2, stages 2, integrations 3, routes 3, Lambda permissions 2). With `devai_certificate_issued = true`: 17 (adds 2 custom domain names and 2 API mappings). The operator grant adds 1 only when both its ARN and the Owner principal are set.
+- Resource count when on, all inputs set: 19 without an issued certificate (ACM certificate 1, HTTP APIs 2, stages 2, integrations 5, routes 5, Lambda permissions 4). With `devai_certificate_issued = true`: 23 (adds 2 custom domain names and 2 API mappings). The operator grant adds 1 only when both its ARN and the Owner principal are set.
 
 ### Other UNKNOWN
 - Actual DEV plan counts (CI Plan) are reported in the PR.
@@ -145,10 +145,10 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - `dev-platform-devai-beta-operator` has no API Gateway route, no Function URL, and no public integration. Test `beta_route_rejects_the_operator_function` pins it (precondition fails the plan if the beta route points at the operator).
 - Owner direct invoke: `aws_lambda_permission.devai_operator_owner` (lambda:InvokeFunction, IAM principal only). Created only when both `devai_operator_function_arn` and `devai_owner_principal_arn` are set.
 - Exact-name allow-list (RPL-523 INF85-M01 / 85-01, #85 Delta): no pattern matching. The operator is refused by name, so an empty `devai_operator_function_arn` cannot bypass it.
-  - `devai_beta_function_arn` must exactly equal one of `arn:aws:lambda:<aws_region>:<aws_account_id>:function:<env>-platform-devai-beta-{apply,invite-accept,signup-link}` (`env` = `dev`).
-  - `devai_oauth_function_arn` must exactly equal `arn:aws:lambda:<aws_region>:<aws_account_id>:function:ranikun-remote-harness-pilot-oauth` (the default name in `oauth-lambda-deploy.sh`; no README entry names it).
+  - Each `devai_beta_function_arns[key]` must exactly equal that key's function: `apply` → `...:function:<env>-platform-devai-beta-apply`, `invite_accept` → `-invite-accept`, `signup_link` → `-signup-link` (`env` = `dev`). Another beta function under the wrong key, or the operator under any key, is refused. Unknown keys fail variable validation.
+  - `devai_oauth_function_arn` must exactly equal `arn:aws:lambda:<aws_region>:<aws_account_id>:function:<env>-platform-oauth` (`local.u10_lambda_functions.oauth`, the DEV function whose role this root manages). The old pilot name `ranikun-remote-harness-pilot-oauth` is refused.
   - Both are preconditions on the integrations (computed from env, region and account). Variable validation cannot compare against them.
-  - Tests: `beta_empty_operator_input_still_rejects_operator_name`, `beta_rejects_name_outside_allow_list`, `beta_rejects_suffix_bypass_of_an_approved_name`, `beta_rejects_other_prefix_with_an_approved_suffix`, `beta_accepts_exact_invite_accept_name`, `beta_accepts_public_beta_function_names`, `oauth_empty_operator_input_still_rejects_operator_name`, `oauth_rejects_beta_function_name`, `oauth_rejects_other_prefix_with_oauth_suffix`, `oauth_rejects_suffix_bypass_of_the_approved_name`.
+  - Tests: `beta_empty_operator_input_still_rejects_operator_name`, `beta_rejects_name_outside_allow_list`, `beta_rejects_suffix_bypass_of_an_approved_name`, `beta_rejects_other_prefix_with_an_approved_suffix`, `beta_accepts_exact_invite_accept_name`, `beta_accepts_public_beta_function_names`, `beta_three_routes_one_per_function`, `beta_rejects_mismatched_arn_for_key`, `beta_rejects_operator_under_any_key`, `beta_rejects_unknown_key`, `beta_off_with_arns_set_creates_nothing`, `oauth_rejects_old_pilot_function_name`, `oauth_accepts_dev_platform_oauth_only`, `oauth_empty_operator_input_still_rejects_operator_name`, `oauth_rejects_beta_function_name`, `oauth_rejects_other_prefix_with_oauth_suffix`, `oauth_rejects_suffix_bypass_of_the_approved_name`.
 - Known limitation (RPL-523 #85 finding 85-02, Owner decision 2026-12-15): the Apply CI role (`github-terraform-apply`, AdministratorAccess) and any other administrator-level role in the same account can invoke the operator function. This change does not block it, because changing the Apply role or its boundary is out of scope here. The operator function's resource policy allows only the Owner principal.
   - Follow-up: RPL-525 (explicit Deny on operator Invoke in the Apply role boundary). Activation gate: the operator function must not be enabled (`devai_operator_function_arn` set in any environment) until RPL-525 is merged.
 
