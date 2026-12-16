@@ -37,6 +37,9 @@ locals {
       { sid = "OperatorInviteSendGetPutUpdate", actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], prefixes = ["BetaInviteSend#*"] },
       # operator.mjs:245 putIfAbsent: Owner-triggered ticket replacement (recoverSignupTicket). Confirmed in PR #452.
       { sid = "OperatorSignupTicketPut", actions = ["dynamodb:PutItem"], prefixes = ["BetaSignupTicket#*"] },
+      # RPL-525: DeleteItem is limited to the four prefixes the operator writes (conditional deletes inside TransactWriteItems).
+      # Every item action in a transaction is authorized separately with its own LeadingKeys, so this statement covers them too.
+      { sid = "OperatorDeleteItemPrefixes", actions = ["dynamodb:DeleteItem"], prefixes = ["BetaApplication#*", "BetaInviteToken#*", "BetaSignupTicket#*", "BetaInviteSend#*"] },
     ]
     invite_accept = [
       { sid = "InviteAcceptTokenGet", actions = ["dynamodb:GetItem"], prefixes = ["BetaInviteToken#*"] },
@@ -127,7 +130,8 @@ locals {
   } }
 
   # Owner decision (oh-my-ai #475): the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on
-  # those two is lifted, and it gets one table-wide Allow for exactly Scan and DeleteItem (RPL-523 INF85-m01 / 85-03).
+  # those two is lifted. Scan keeps one table-wide Allow (Owner decision, kept). DeleteItem is NOT table-wide: RPL-525 limits
+  # it to the four operator prefixes (beta_allow_specs.operator, OperatorDeleteItemPrefixes) through LeadingKeys.
   # GetItem, PutItem and UpdateItem keep only their key-prefix conditioned statements (beta_allow_specs.operator): an
   # unconditioned Allow for them would widen access, because the existing boundary already allows those three.
   # Every other Deny stays for every role. The public beta roles (apply, invite_accept, signup_link) keep Scan and
@@ -136,9 +140,9 @@ locals {
   beta_operator_lifted_actions = ["dynamodb:Scan", "dynamodb:DeleteItem"]
 
   beta_operator_table_allow = [{
-    Sid      = "OperatorTableScanItemOps"
+    Sid      = "OperatorTableScan"
     Effect   = "Allow"
-    Action   = ["dynamodb:Scan", "dynamodb:DeleteItem"]
+    Action   = ["dynamodb:Scan"]
     Resource = [local.beta_table_arn]
   }]
 
@@ -146,8 +150,10 @@ locals {
   # - GetItem, PutItem, UpdateItem: allowed only under the operator's key-prefix conditions, including inside a
   #   TransactWriteItems (the operator's deny for that value is removed). The boundary allows these three.
   # - TransactGetItems: still denied for the operator.
-  # - Scan, DeleteItem: the operator role allows them, but the boundary does not, so they are denied. Operator delete
-  #   (#475) fails until the boundary adds DeleteItem (Owner Gate).
+  # - Scan: table-wide Allow, but the boundary does not allow it, so it is denied in effect. Operator Scan fails until the
+  #   boundary adds Scan (Owner Gate).
+  # - DeleteItem (RPL-525): Allow only on the four operator prefixes. The boundary does not allow it, so it is denied in
+  #   effect today. Operator delete (#475) fails until the boundary adds DeleteItem (Owner Gate).
   # - ConditionCheckItem and TransactWriteItems: no Allow. TransactWriteItems is not an IAM action (see above). Do not add
   #   either Allow. A transaction that needs a condition check fails.
   # apply and signup_link keep both transaction values denied. invite_accept: see beta_deny_statements_invite_accept.
