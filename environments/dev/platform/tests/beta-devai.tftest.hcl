@@ -233,9 +233,10 @@ run "beta_denies_present_in_every_role" {
     error_message = "Operator role must not Allow ConditionCheckItem or TransactWriteItems (RPL-523 D85-M01)."
   }
 
+  # RPL-529: invite_accept is excluded here. Its TransactWriteItems deny is lifted (see beta_invite_accept_transaction_write_scoped).
   assert {
-    condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : alltrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems", "TransactWriteItems"]) : true])])
-    error_message = "Public beta roles must keep DenyTransactionalItemCalls for both TransactWriteItems and TransactGetItems (RPL-523 B475-DM01)."
+    condition     = alltrue([for k in ["apply", "signup_link"] : alltrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems", "TransactWriteItems"]) : true])])
+    error_message = "apply and signup_link must keep DenyTransactionalItemCalls for both TransactWriteItems and TransactGetItems (RPL-523 B475-DM01, RPL-529)."
   }
 
   # RPL-523 INF85-m01 / 85-03: the original key-prefix scoped GetItem, PutItem and UpdateItem statements stay as they were:
@@ -274,6 +275,43 @@ run "beta_no_transaction_path_and_no_non_iam_action_names" {
   assert {
     condition     = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : !strcontains(output.beta_devai_policy_json[k], "\"dynamodb:TransactWriteItems\"") && !strcontains(output.beta_devai_policy_json[k], "\"dynamodb:ExecuteStatement\"")])
     error_message = "TransactWriteItems and ExecuteStatement are not IAM actions: a Deny on them matches nothing. Use the item actions with EnclosingOperation and the PartiQL* actions."
+  }
+}
+
+# RPL-529: invite_accept may run TransactWriteItems only through its own prefix-scoped Put (BetaSignupTicket#) and Update
+# (BetaApplication#). DynamoDB authorizes transaction items per item action, so no transaction-specific Allow is added.
+# TransactGetItems stays denied, and no wildcard action or wildcard key prefix exists in any beta role.
+run "beta_invite_accept_transaction_write_scoped" {
+  command = plan
+
+  variables {
+    beta_infra_enabled              = true
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : s if s.Sid == "DenyTransactionalItemCalls"]) == 1 && alltrue([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems"]) : true])
+    error_message = "invite_accept DenyTransactionalItemCalls must deny only EnclosingOperation TransactGetItems; TransactWriteItems is lifted (RPL-529)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : s if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:PutItem")]) == 1 && alltrue([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : jsonencode(s.Action) == jsonencode(["dynamodb:PutItem"]) && jsonencode(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) == jsonencode(["BetaSignupTicket#*"]) if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:PutItem")])
+    error_message = "invite_accept: the only PutItem Allow is exactly PutItem on BetaSignupTicket#* (RPL-529)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : s if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:UpdateItem")]) == 1 && alltrue([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : jsonencode(sort(s.Action)) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem"]) && jsonencode(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) == jsonencode(["BetaApplication#*"]) if s.Effect == "Allow" && contains(try(s.Action, []), "dynamodb:UpdateItem")])
+    error_message = "invite_accept: the only UpdateItem Allow is GetItem and UpdateItem on BetaApplication#* (RPL-529)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in output.beta_devai_policy_json : !anytrue([for s in jsondecode(p).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : can(regex("dynamodb:\\*", a)) || a == "*"])]) && !anytrue([for s in jsondecode(p).Statement : s.Effect == "Allow" && contains(try(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], []), "*")])])
+    error_message = "No beta role may Allow dynamodb:* or any action '*', or use a bare '*' key prefix (RPL-529)."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(output.beta_devai_policy_json["invite_accept"]).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : a == "dynamodb:DeleteItem" || a == "dynamodb:ConditionCheckItem" || a == "dynamodb:TransactWriteItems"])])
+    error_message = "invite_accept must not Allow DeleteItem, ConditionCheckItem or TransactWriteItems (RPL-529)."
   }
 }
 
