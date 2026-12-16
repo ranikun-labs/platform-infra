@@ -89,8 +89,8 @@ locals {
       Resource = [local.beta_table_arn]
     },
     {
-      # Item actions made inside a transaction carry dynamodb:EnclosingOperation. No beta role uses transactions, so an
-      # explicit Deny on those calls is the enforcement. A Deny does not cancel a needed path: none exists in PR #452.
+      # Item actions made inside a transaction carry dynamodb:EnclosingOperation. This Deny is the enforcement for apply and
+      # signup_link (both transaction values). The operator and invite_accept use their own variants below (RPL-523, RPL-529).
       Sid       = "DenyTransactionalItemCalls"
       Effect    = "Deny"
       Action    = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
@@ -150,14 +150,27 @@ locals {
   #   (#475) fails until the boundary adds DeleteItem (Owner Gate).
   # - ConditionCheckItem and TransactWriteItems: no Allow. TransactWriteItems is not an IAM action (see above). Do not add
   #   either Allow. A transaction that needs a condition check fails.
-  # Public beta roles keep both transaction values denied.
+  # apply and signup_link keep both transaction values denied. invite_accept: see beta_deny_statements_invite_accept.
+  # Transaction Deny with TransactGetItems only. Shared by the operator and invite_accept (RPL-529).
+  beta_deny_transact_get_only = merge(local.beta_deny_statements[1], {
+    Condition = { "ForAnyValue:StringEquals" = { "dynamodb:EnclosingOperation" = ["TransactGetItems"] } }
+  })
+
   beta_deny_statements_operator = [
     merge(local.beta_deny_statements[0], {
       Action = [for a in local.beta_denied_data_actions : a if !contains(local.beta_operator_lifted_actions, a)]
     }),
-    merge(local.beta_deny_statements[1], {
-      Condition = { "ForAnyValue:StringEquals" = { "dynamodb:EnclosingOperation" = ["TransactGetItems"] } }
-    }),
+    local.beta_deny_transact_get_only,
+    local.beta_deny_statements[2],
+  ]
+
+  # RPL-529 (invite_accept, public beta): TransactWriteItems is no longer denied. It is effective only through this role's
+  # prefix-scoped Allows: PutItem on BetaSignupTicket# and GetItem+UpdateItem on BetaApplication#. Both are inside the
+  # transaction-capable Allows already in beta_allow_specs.invite_accept, so no new Allow is added. TransactGetItems stays
+  # denied. No ConditionCheckItem or DeleteItem Allow exists, so a transaction that needs either fails.
+  beta_deny_statements_invite_accept = [
+    local.beta_deny_statements[0],
+    local.beta_deny_transact_get_only,
     local.beta_deny_statements[2],
   ]
 
@@ -168,7 +181,7 @@ locals {
       local.beta_allow_statements[k],
       k == "operator" ? local.beta_ses_statements : [],
       k == "operator" ? local.beta_operator_table_allow : [],
-      k == "operator" ? local.beta_deny_statements_operator : local.beta_deny_statements,
+      k == "operator" ? local.beta_deny_statements_operator : k == "invite_accept" ? local.beta_deny_statements_invite_accept : local.beta_deny_statements,
     )
   } }
 }
