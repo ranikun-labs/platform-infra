@@ -624,13 +624,13 @@ run "lambda_boundary_ceiling" {
   }
 
   assert {
-    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "ses:SendEmail", "ses:SendRawEmail"]))
-    error_message = "Beta boundary actions must be exactly Get/Put/UpdateItem, CreateLogStream, PutLogEvents, SendEmail, SendRawEmail."
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "ses:SendEmail", "ses:SendRawEmail"]))
+    error_message = "Beta boundary actions must be exactly Get/Put/Update/Delete/Scan item, CreateLogStream, PutLogEvents, SendEmail, SendRawEmail."
   }
 
   assert {
-    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid != "BetaTableItemCeiling" || (sort(s.Action) == sort(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-devai-beta"])])
-    error_message = "Beta table ceiling must be exactly Get/Put/UpdateItem on dev-platform-devai-beta (no index)."
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Sid != "BetaTableItemCeiling" || (sort(s.Action) == sort(["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan", "dynamodb:UpdateItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-devai-beta"])])
+    error_message = "Beta table ceiling must be exactly Get/Put/Update/Delete/Scan on dev-platform-devai-beta (table ARN only, no index)."
   }
 
   assert {
@@ -646,5 +646,21 @@ run "lambda_boundary_ceiling" {
   assert {
     condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Effect == "Allow" && alltrue([for r in s.Resource : r != "*"]) && alltrue([for a in s.Action : a != "*" && !endswith(a, ":*")])])
     error_message = "Beta boundary: Allow only, no * resource, no wildcard action (ses:*, dynamodb:*, logs:*)."
+  }
+
+  # RPL-525: Scan/DeleteItem ceiling is table-only.
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : !anytrue([for a in s.Action : a == "dynamodb:Scan" || a == "dynamodb:DeleteItem"]) || (s.Sid == "BetaTableItemCeiling" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-devai-beta"])])
+    error_message = "Beta Scan/DeleteItem must apply to the beta table ARN only (no index, no wildcard)."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:Scan"])])
+    error_message = "Shared dev-platform-lambda boundary must still have no Scan."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : anytrue([for a in s.Action : a == "dynamodb:BatchWriteItem" || a == "dynamodb:TransactGetItems" || a == "dynamodb:ExecuteStatement" || a == "dynamodb:*" || a == "*"])])
+    error_message = "Beta boundary must not include BatchWriteItem, TransactGetItems, ExecuteStatement or wildcards."
   }
 }
