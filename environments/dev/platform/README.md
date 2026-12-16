@@ -32,6 +32,16 @@ Operational notes for idle scale-to-zero:
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.
 
+## OAuth Lambda SSM read (RPL-448)
+
+- The OAuth Lambda role `dev-platform-oauth-exec` may read exactly two SSM SecureString parameters (AWS managed key `alias/aws/ssm`): `/dev/platform/oauth/provider-jwk` and `/dev/platform/oauth/cookie-keys`. Statements: `OauthSsmParamRead` (`ssm:GetParameter` on those two ARNs) and `OauthSsmKmsDecrypt` (`kms:Decrypt` on `key/*` only via `ssm.<region>.amazonaws.com`, bound to the two parameter ARNs by `kms:EncryptionContext:PARAMETER_ARN`).
+- No `GetParameters`, `GetParametersByPath`, or wildcard parameter path. No other U-10 role and no beta role gets ssm/kms.
+- The parameters are created out of band (never in Terraform state). Lambda environment variables (set by the function deploy, not here):
+  - `OAUTH_PROVIDER_JWK_PARAM=/dev/platform/oauth/provider-jwk`
+  - `OAUTH_COOKIE_KEYS_PARAM=/dev/platform/oauth/cookie-keys`
+- The ceiling is in release-boundaries (`dev-platform-lambda`, `LambdaOauthSsmParamRead` and `LambdaOauthSsmKmsDecrypt`). Apply that boundary first (administrator local apply, Owner Gate), then platform.
+- Known limitation: whether the `kms:EncryptionContext:PARAMETER_ARN` condition matches live SSM decrypt calls is UNKNOWN until tested in DEV.
+
 ## DevAI MCP Private Beta: table and Lambda roles (off by default)
 
 - What this adds, only when `beta_infra_enabled = true`:

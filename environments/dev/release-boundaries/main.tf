@@ -319,7 +319,7 @@ resource "aws_iam_policy" "core_task" {
 
 # ---- Lambda permissions boundary (U-10). Ceiling for the four U-10 Lambda execution roles (platform root, §17.3).
 # Created here (not imported). The platform root references it by ARN only (variable lambda_permissions_boundary_arn).
-# Each role's identity policy is narrower than this ceiling. Log writes are capped to /aws/lambda/dev-platform-* only.
+# Each role's identity policy is narrower than this ceiling. SSM GetParameter is capped to /dev/platform/oauth/* (RPL-448). Log writes are capped to /aws/lambda/dev-platform-* only.
 # No CreateLogGroup: the platform root creates each log group (14-day retention) before its function exists.
 
 locals {
@@ -337,6 +337,21 @@ locals {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["arn:aws:logs:${local.region}:${local.acct}:log-group:/aws/lambda/dev-platform-*:*"]
+      },
+      {
+        # RPL-448: OAuth Lambda reads its two SecureString parameters. Ceiling is the oauth path only, GetParameter only.
+        Sid      = "LambdaOauthSsmParamRead"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/oauth/*"]
+      },
+      {
+        # Decrypt only when called through SSM (alias/aws/ssm managed key). The role policy narrows further by encryption context.
+        Sid       = "LambdaOauthSsmKmsDecrypt"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt"]
+        Resource  = ["arn:aws:kms:${local.region}:${local.acct}:key/*"]
+        Condition = { StringEquals = { "kms:ViaService" = "ssm.${local.region}.amazonaws.com" } }
       },
     ]
   }

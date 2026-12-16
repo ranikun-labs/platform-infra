@@ -572,8 +572,8 @@ run "lambda_boundary_ceiling" {
   }
 
   assert {
-    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents"]))
-    error_message = "Lambda boundary actions must be exactly the 6 DynamoDB item actions and CreateLogStream, PutLogEvents."
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(sort(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "kms:Decrypt", "logs:CreateLogStream", "logs:PutLogEvents", "ssm:GetParameter"]))
+    error_message = "Lambda boundary actions must be exactly the 6 DynamoDB item actions, CreateLogStream, PutLogEvents, ssm:GetParameter and kms:Decrypt (RPL-448)."
   }
 
   assert {
@@ -582,8 +582,8 @@ run "lambda_boundary_ceiling" {
   }
 
   assert {
-    condition     = length(jsondecode(aws_iam_policy.lambda.policy).Statement) == 2
-    error_message = "Lambda boundary must have exactly two statements (DynamoDB ceiling, own log groups)."
+    condition     = length(jsondecode(aws_iam_policy.lambda.policy).Statement) == 4
+    error_message = "Lambda boundary must have exactly four statements (DynamoDB ceiling, own log groups, oauth SSM read, SSM KMS decrypt)."
   }
 
   assert {
@@ -606,10 +606,21 @@ run "lambda_boundary_ceiling" {
     error_message = "Lambda boundary must not include Scan, batch, transaction, PartiQL, CreateLogGroup or wildcard actions."
   }
 
-  # Shared dev-platform-lambda boundary: statements are the origin/main pair only. Beta grants must not appear here.
+  # RPL-448: SSM ceiling is GetParameter on the oauth path only; Decrypt only via SSM. No Resource wildcard beyond that.
   assert {
-    condition     = jsonencode([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid]) == jsonencode(["LambdaDynamoDbItemCeiling", "LambdaOwnLogGroupsWrite"])
-    error_message = "Shared dev-platform-lambda boundary must keep exactly its origin/main statements. Beta grants belong in dev-platform-beta-lambda."
+    condition     = length([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s if s.Sid == "LambdaOauthSsmParamRead" && s.Effect == "Allow" && s.Action == ["ssm:GetParameter"] && s.Resource == ["arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/oauth/*"] && !can(s.Condition)]) == 1
+    error_message = "Lambda boundary must allow ssm:GetParameter on parameter/dev/platform/oauth/* only."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s if s.Sid == "LambdaOauthSsmKmsDecrypt" && s.Effect == "Allow" && s.Action == ["kms:Decrypt"] && s.Resource == ["arn:aws:kms:ap-northeast-2:123456789012:key/*"] && try(s.Condition, null) == { StringEquals = { "kms:ViaService" = "ssm.ap-northeast-2.amazonaws.com" } }]) == 1
+    error_message = "Lambda boundary must allow kms:Decrypt on keys only with kms:ViaService = ssm.<region>.amazonaws.com."
+  }
+
+  # Shared dev-platform-lambda boundary: statements are the origin/main pair plus the RPL-448 SSM pair. Beta grants must not appear here.
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Sid]) == jsonencode(["LambdaDynamoDbItemCeiling", "LambdaOwnLogGroupsWrite", "LambdaOauthSsmParamRead", "LambdaOauthSsmKmsDecrypt"])
+    error_message = "Shared dev-platform-lambda boundary must keep exactly its origin/main statements plus the RPL-448 SSM pair. Beta grants belong in dev-platform-beta-lambda."
   }
 
   # Beta boundary (#73): separate policy for the four beta roles only.

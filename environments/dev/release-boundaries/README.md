@@ -22,6 +22,9 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 - DynamoDB: `dev-platform-*` 테이블 4개와 그 인덱스에 대한 item 액션 6개(GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem, Query).
 - CloudWatch Logs: `/aws/lambda/dev-platform-*:*`에 대한 CreateLogStream, PutLogEvents만. CreateLogGroup은 없다(로그 그룹은 platform root가 만든다).
+- SSM (RPL-448): `parameter/dev/platform/oauth/*`에 대한 `ssm:GetParameter`만(`LambdaOauthSsmParamRead`). GetParameters, GetParametersByPath, 다른 경로는 없다. 실제 허용은 OAuth 역할 정책이 정확한 파라미터 2개(`provider-jwk`, `cookie-keys`)로 더 좁힌다.
+- KMS (RPL-448): `key/*`에 대한 `kms:Decrypt`만, `kms:ViaService = ssm.<region>.amazonaws.com` 조건 필수(`LambdaOauthSsmKmsDecrypt`). SecureString은 AWS 관리형 키 `alias/aws/ssm`을 쓴다.
+- 기존 경계 정책의 변경이다: 적용(apply)은 관리자 로컬이며 Owner 승인이 필요하다(plan: 정책 1개 in-place update).
 
 ## Beta 권한 경계 (#73, 신규 생성)
 

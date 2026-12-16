@@ -77,6 +77,15 @@ locals {
     },
   ] : []
 
+  # RPL-448: the OAuth Lambda reads exactly two SSM SecureString parameters (AWS managed key alias/aws/ssm).
+  # Names are fixed by the contract (env vars OAUTH_PROVIDER_JWK_PARAM / OAUTH_COOKIE_KEYS_PARAM). The parameters
+  # themselves are created out of band, never in Terraform state. No GetParameters, no path read, no wildcard.
+  u10_oauth_ssm_param_names = [
+    "/${local.platform_table_env}/platform/oauth/provider-jwk",
+    "/${local.platform_table_env}/platform/oauth/cookie-keys",
+  ]
+  u10_oauth_ssm_param_arns = [for n in local.u10_oauth_ssm_param_names : "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${n}"]
+
   u10_lambda_policies = {
     # OAuth Lambda (§17.3): account-status read, handoff consume only, oauth-state token/grant access, index Query.
     oauth = {
@@ -127,6 +136,26 @@ locals {
           Action    = ["dynamodb:DeleteItem"]
           Resource  = [local.u10_oauth_state_arn]
           Condition = { "ForAnyValue:StringLike" = { "dynamodb:LeadingKeys" = ["Grant#*"] } }
+        },
+        {
+          Sid      = "OauthSsmParamRead"
+          Effect   = "Allow"
+          Action   = ["ssm:GetParameter"]
+          Resource = local.u10_oauth_ssm_param_arns
+        },
+        {
+          # alias/aws/ssm key id is account-specific and not managed here, so Resource is key/* and the grant is
+          # narrowed by SSM as the caller and by the encryption context (the two parameter ARNs).
+          Sid      = "OauthSsmKmsDecrypt"
+          Effect   = "Allow"
+          Action   = ["kms:Decrypt"]
+          Resource = ["arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/*"]
+          Condition = {
+            StringEquals = {
+              "kms:ViaService"                      = "ssm.${var.aws_region}.amazonaws.com"
+              "kms:EncryptionContext:PARAMETER_ARN" = local.u10_oauth_ssm_param_arns
+            }
+          }
         },
       ], local.m20_oauth_revoke_retry_statements)
     }
