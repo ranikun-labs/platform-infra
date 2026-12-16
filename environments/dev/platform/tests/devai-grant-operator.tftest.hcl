@@ -180,3 +180,17 @@ run "boundary_arn_must_be_the_grant_boundary" {
   }
   expect_failures = [var.devai_grant_operator_permissions_boundary_arn]
 }
+
+run "trusted_principal_rejects_cross_account_sso_role" {
+  command = plan
+
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::999988887777:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+  }
+
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}

@@ -20,7 +20,7 @@ variable "devai_grant_operator_enabled" {
 }
 
 variable "devai_grant_operator_trusted_principal_arns" {
-  description = "Owner SSO role ARNs allowed to assume the operator role. Exact ARNs only (AWSReservedSSO_* roles); no wildcard, no root, no user. Required (non-empty) when devai_grant_operator_enabled is true."
+  description = "Owner SSO role ARNs allowed to assume the operator role. Exact ARNs only (AWSReservedSSO_* roles of this DEV account, checked at plan); no wildcard, no root, no user. Required (non-empty) when devai_grant_operator_enabled is true."
   type        = list(string)
   default     = []
   validation {
@@ -72,8 +72,8 @@ locals {
   devai_grant_account_id = try(data.aws_caller_identity.devai_grant[0].account_id, "")
 
   # Stored in SSM operator-role-arn. Owner-confirmed form: the IAM role ARN (path /, so name only).
-  # NOTE (RPL-537 review point): PR #100 compares roleLevel(sts:GetCallerIdentity ARN) to this value. For an assumed
-  # role that is arn:aws:sts::<acct>:assumed-role/<name>, which differs from this IAM role ARN. See README and PR body.
+  # PR #100 (HEAD 9618d85, commit 9c04c2b) compares the partition, account and role name of the STS caller with this
+  # value, so the IAM role ARN form matches an assumed-role session of this role.
   devai_grant_operator_role_arn = "arn:aws:iam::${local.devai_grant_account_id}:role/${local.devai_grant_role_name}"
 
   devai_grant_params = var.devai_grant_operator_enabled ? {
@@ -164,6 +164,11 @@ resource "aws_iam_role" "devai_grant_operator" {
     precondition {
       condition     = var.devai_grant_operator_permissions_boundary_arn != null
       error_message = "devai_grant_operator_permissions_boundary_arn is required when devai_grant_operator_enabled is true."
+    }
+    # PI98-M01: only SSO roles of this DEV account may assume the role. The account comes from the caller identity, not a literal.
+    precondition {
+      condition     = alltrue([for a in var.devai_grant_operator_trusted_principal_arns : try(split(":", a)[4], "") == local.devai_grant_account_id])
+      error_message = "Every devai_grant_operator_trusted_principal_arns entry must belong to the same AWS account as the DEV caller identity (no cross-account principal)."
     }
     precondition {
       condition     = length(var.devai_grant_operator_trusted_principal_arns) > 0
