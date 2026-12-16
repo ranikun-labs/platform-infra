@@ -89,3 +89,35 @@ variable "plan_role_split_enabled" {
   type        = bool
   default     = false
 }
+
+# ---- RPL-400: oh-my-ai remote-harness Lambda pilot deploy role (moved from CloudFormation, DEC-085) -----------------------
+variable "omai_deploy_role_name" {
+  description = "Existing IAM role name of the oh-my-ai GitHub OIDC deploy role (CloudFormation-generated name, imported as is; never renamed). Its ARN is the oh-my-ai environment variable AWS_DEPLOY_ROLE_ARN."
+  type        = string
+  default     = "oh-my-ai-remote-harness-github-deploy-DeployRole-SQTaWcYCBqrm"
+  validation {
+    condition     = can(regex("^oh-my-ai-remote-harness-github-deploy-DeployRole-[A-Za-z0-9]+$", var.omai_deploy_role_name))
+    error_message = "omai_deploy_role_name must be the existing CloudFormation-generated deploy role name."
+  }
+}
+
+# Observed immutable GitHub repository ID of ranikun-labs/oh-my-ai (same value as the CloudFormation parameter GitHubOidcSubject).
+variable "omai_github_repository_id" {
+  description = "Observed immutable GitHub repository ID of ranikun-labs/oh-my-ai."
+  type        = string
+  default     = "1253020391"
+  validation {
+    condition     = can(regex("^[0-9]+$", var.omai_github_repository_id))
+    error_message = "Supply the observed numeric GitHub repository ID."
+  }
+}
+
+variable "omai_function_name" {
+  description = "Lambda function name of the remote-harness pilot (same as lambda-pilot.sh --name)."
+  type        = string
+  default     = "ranikun-remote-harness-pilot"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9-]{0,39}$", var.omai_function_name))
+    error_message = "omai_function_name must match the Lambda pilot function name pattern."
+  }
+}

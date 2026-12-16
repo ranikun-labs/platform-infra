@@ -435,5 +435,64 @@ class AdminRoleUnchangedByDefaultTest(unittest.TestCase):
         self.assertEqual(sorted(subs), EXPECTED_SUBS)
 
 
+# ---- RPL-400: oh-my-ai remote-harness deploy role (moved from CloudFormation). Rendered trust and inline policy. ----------
+OMAI_SUB = "repo:ranikun-labs@211108135/oh-my-ai@1253020391:environment:lambda-pilot"
+OMAI_FN = "ranikun-remote-harness-pilot"
+OMAI_ACCT = "123456789012"
+OMAI_EXEC = f"arn:aws:iam::{OMAI_ACCT}:role/{OMAI_FN}-ap-northeast-2-exec"
+
+
+class OmaiDeployRoleTrustTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = json.loads((RENDERED / "omai_deploy_trust.json").read_text())
+
+    def test_single_allow_exact_subject_and_audience_no_wildcard(self):
+        self.assertEqual(len(self.doc["Statement"]), 1)
+        st = self.doc["Statement"][0]
+        self.assertEqual(st["Effect"], "Allow")
+        self.assertEqual(st["Action"], "sts:AssumeRoleWithWebIdentity")
+        self.assertEqual(st["Principal"], {"Federated": PROVIDER})
+        self.assertEqual(sorted(st["Condition"]), ["StringEquals"])
+        cond = st["Condition"]["StringEquals"]
+        self.assertEqual(cond["token.actions.githubusercontent.com:aud"], "sts.amazonaws.com")
+        self.assertEqual(cond["token.actions.githubusercontent.com:sub"], OMAI_SUB)
+        self.assertNotIn("*", OMAI_SUB)
+
+
+class OmaiDeployRolePolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = json.loads((RENDERED / "omai_deploy_policy.json").read_text())
+        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
+
+    def test_sids_are_exactly_the_live_seven(self):
+        self.assertEqual(sorted(self.statements), sorted([
+            "LambdaPilotFunction", "ExecRoleRead", "PassExecRoleToLambdaOnly", "LogGroupManage",
+            "LogGroupDescribe", "BudgetsRead", "WhoAmI"]))
+        self.assertTrue(all(st["Effect"] == "Allow" for st in self.doc["Statement"]))
+
+    def test_lambda_actions_are_the_live_eleven_on_one_function(self):
+        st = self.statements["LambdaPilotFunction"]
+        self.assertEqual(len(st["Action"]), 11)
+        self.assertEqual(st["Resource"], f"arn:aws:lambda:ap-northeast-2:{OMAI_ACCT}:function:{OMAI_FN}")
+        for banned in ("lambda:DeleteFunction", "lambda:DeleteFunctionUrlConfig", "lambda:RemovePermission"):
+            self.assertNotIn(banned, st["Action"])
+
+    def test_no_iam_write_and_passrole_only_to_lambda_for_the_exec_role(self):
+        self.assertEqual(sorted(self.statements["ExecRoleRead"]["Action"]), ["iam:GetRole", "iam:ListRoleTags"])
+        self.assertEqual(self.statements["ExecRoleRead"]["Resource"], OMAI_EXEC)
+        passrole = self.statements["PassExecRoleToLambdaOnly"]
+        self.assertEqual(passrole["Action"], "iam:PassRole")
+        self.assertEqual(passrole["Resource"], OMAI_EXEC)
+        self.assertEqual(passrole["Condition"], {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}})
+        iam = [a for st in self.doc["Statement"] for a in as_list(st["Action"]) if a.startswith("iam:")]
+        self.assertEqual(sorted(iam), ["iam:GetRole", "iam:ListRoleTags", "iam:PassRole"])
+
+    def test_only_whoami_uses_a_star_resource(self):
+        for sid, st in self.statements.items():
+            stars = [r for r in as_list(st["Resource"]) if r == "*"]
+            self.assertEqual(bool(stars), sid == "WhoAmI", sid)
+        self.assertEqual(self.statements["WhoAmI"]["Action"], "sts:GetCallerIdentity")
+
+
 if __name__ == "__main__":
     unittest.main()

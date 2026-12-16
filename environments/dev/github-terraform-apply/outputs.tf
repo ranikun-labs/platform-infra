@@ -11,3 +11,17 @@ output "trust_subjects" {
 output "trust_audience" {
   value = local.trust_audience
 }
+
+output "omai_deploy_role_arn" {
+  description = "oh-my-ai remote-harness deploy role ARN (RPL-400). Must stay identical to the oh-my-ai environment variable AWS_DEPLOY_ROLE_ARN."
+  value       = aws_iam_role.omai_deploy.arn
+}
+
+output "omai_deploy_trust_subjects" {
+  description = "Exact OIDC subject allowed to assume the oh-my-ai deploy role (environment lambda-pilot only)."
+  value       = [local.omai_sub]
+}
+
+output "omai_deploy_role_name" {
+  value = aws_iam_role.omai_deploy.name
+}

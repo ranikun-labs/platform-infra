@@ -35,6 +35,9 @@ DOCUMENTS = {
     # RPL-499: DEV plan-only role (trust and inline policy). DEV only.
     "plan_trust": "plan_trust",
     "plan_policy": "plan",
+    # RPL-400: oh-my-ai remote-harness deploy role (moved from CloudFormation).
+    "omai_deploy_trust": "omai_deploy_trust",
+    "omai_deploy_policy": "omai_deploy",
 }
 
 # Values are config only (no secrets). The account is a placeholder so committed fixtures never carry a real account id.
@@ -88,7 +91,7 @@ def render():
     """Return {fixture name: normalized JSON text} rendered by Terraform from main.tf."""
     with tempfile.TemporaryDirectory() as scratch_str:
         scratch = Path(scratch_str)
-        for name in ("main.tf", "variables.tf", "outputs.tf"):
+        for name in ("main.tf", "omai-deploy-role.tf", "variables.tf", "outputs.tf"):
             shutil.copy(ROOT / name, scratch / name)
         (scratch / "scratch_provider.tf").write_text(SCRATCH_PROVIDER)
         outputs = "\n".join(
