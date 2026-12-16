@@ -459,39 +459,83 @@ class OmaiDeployRoleTrustTest(unittest.TestCase):
         self.assertNotIn("*", OMAI_SUB)
 
 
+def omai_expected_statements():
+    """Exact live statements (account masked), one entry per Sid. Compared as sets, so order does not matter."""
+    fn = f"arn:aws:lambda:ap-northeast-2:{OMAI_ACCT}:function:{OMAI_FN}"
+    log = f"arn:aws:logs:ap-northeast-2:{OMAI_ACCT}:log-group"
+    bud = f"arn:aws:budgets::{OMAI_ACCT}:budget/{OMAI_FN}-ap-northeast-2"
+    return {
+        "LambdaPilotFunction": ({
+            "lambda:CreateFunction", "lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode",
+            "lambda:UpdateFunctionConfiguration", "lambda:PutFunctionConcurrency", "lambda:GetFunctionConcurrency",
+            "lambda:CreateFunctionUrlConfig", "lambda:GetFunctionUrlConfig", "lambda:AddPermission",
+            "lambda:ListTags", "lambda:TagResource"}, {fn}, None),
+        "ExecRoleRead": ({"iam:GetRole", "iam:ListRoleTags"}, {OMAI_EXEC}, None),
+        "PassExecRoleToLambdaOnly": ({"iam:PassRole"}, {OMAI_EXEC},
+                                     {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}),
+        "LogGroupManage": ({"logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:TagResource",
+                            "logs:ListTagsForResource"},
+                           {f"{log}:/aws/lambda/{OMAI_FN}", f"{log}:/aws/lambda/{OMAI_FN}:*"}, None),
+        "LogGroupDescribe": ({"logs:DescribeLogGroups"}, {f"{log}:*", f"{log}::log-stream:"}, None),
+        "BudgetsRead": ({"budgets:ViewBudget"}, {f"{bud}-budget-low", f"{bud}-budget-high"}, None),
+        "WhoAmI": ({"sts:GetCallerIdentity"}, {"*"}, None),
+    }
+
+
+def check_omai_policy(doc):
+    """Return a list of differences between a policy document and the exact live statements. Empty means equal."""
+    problems = []
+    expected = omai_expected_statements()
+    got = {}
+    for st in doc["Statement"]:
+        if st["Sid"] in got:
+            problems.append("duplicate " + st["Sid"])
+        got[st["Sid"]] = st
+    if set(got) != set(expected):
+        problems.append("sid set differs")
+    for sid, (actions, resources, cond) in expected.items():
+        st = got.get(sid)
+        if st is None:
+            continue
+        if st["Effect"] != "Allow":
+            problems.append(sid + " effect")
+        if set(as_list(st["Action"])) != actions or len(as_list(st["Action"])) != len(actions):
+            problems.append(sid + " action")
+        if set(as_list(st["Resource"])) != resources or len(as_list(st["Resource"])) != len(resources):
+            problems.append(sid + " resource")
+        if st.get("Condition") != cond:
+            problems.append(sid + " condition")
+        if set(st) - {"Sid", "Effect", "Action", "Resource", "Condition"}:
+            problems.append(sid + " extra keys")
+    if doc.get("Version") != "2012-10-17":
+        problems.append("version")
+    return problems
+
+
 class OmaiDeployRolePolicyTest(unittest.TestCase):
     def setUp(self):
         self.doc = json.loads((RENDERED / "omai_deploy_policy.json").read_text())
-        self.statements = {st["Sid"]: st for st in self.doc["Statement"]}
 
-    def test_sids_are_exactly_the_live_seven(self):
-        self.assertEqual(sorted(self.statements), sorted([
-            "LambdaPilotFunction", "ExecRoleRead", "PassExecRoleToLambdaOnly", "LogGroupManage",
-            "LogGroupDescribe", "BudgetsRead", "WhoAmI"]))
-        self.assertTrue(all(st["Effect"] == "Allow" for st in self.doc["Statement"]))
+    def test_all_seven_statements_equal_the_live_policy_exactly(self):
+        self.assertEqual(check_omai_policy(self.doc), [])
+        self.assertEqual(len(self.doc["Statement"]), 7)
 
-    def test_lambda_actions_are_the_live_eleven_on_one_function(self):
-        st = self.statements["LambdaPilotFunction"]
-        self.assertEqual(len(st["Action"]), 11)
-        self.assertEqual(st["Resource"], f"arn:aws:lambda:ap-northeast-2:{OMAI_ACCT}:function:{OMAI_FN}")
-        for banned in ("lambda:DeleteFunction", "lambda:DeleteFunctionUrlConfig", "lambda:RemovePermission"):
-            self.assertNotIn(banned, st["Action"])
+    def test_a_swapped_action_is_detected(self):
+        mutated = json.loads(json.dumps(self.doc))
+        st = next(s for s in mutated["Statement"] if s["Sid"] == "LambdaPilotFunction")
+        st["Action"] = [a if a != "lambda:AddPermission" else "lambda:DeleteFunction" for a in st["Action"]]
+        self.assertIn("LambdaPilotFunction action", check_omai_policy(mutated))
 
-    def test_no_iam_write_and_passrole_only_to_lambda_for_the_exec_role(self):
-        self.assertEqual(sorted(self.statements["ExecRoleRead"]["Action"]), ["iam:GetRole", "iam:ListRoleTags"])
-        self.assertEqual(self.statements["ExecRoleRead"]["Resource"], OMAI_EXEC)
-        passrole = self.statements["PassExecRoleToLambdaOnly"]
-        self.assertEqual(passrole["Action"], "iam:PassRole")
-        self.assertEqual(passrole["Resource"], OMAI_EXEC)
-        self.assertEqual(passrole["Condition"], {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}})
-        iam = [a for st in self.doc["Statement"] for a in as_list(st["Action"]) if a.startswith("iam:")]
-        self.assertEqual(sorted(iam), ["iam:GetRole", "iam:ListRoleTags", "iam:PassRole"])
-
-    def test_only_whoami_uses_a_star_resource(self):
-        for sid, st in self.statements.items():
-            stars = [r for r in as_list(st["Resource"]) if r == "*"]
-            self.assertEqual(bool(stars), sid == "WhoAmI", sid)
-        self.assertEqual(self.statements["WhoAmI"]["Action"], "sts:GetCallerIdentity")
+    def test_a_widened_resource_or_dropped_condition_is_detected(self):
+        mutated = json.loads(json.dumps(self.doc))
+        for st in mutated["Statement"]:
+            if st["Sid"] == "BudgetsRead":
+                st["Resource"] = "*"
+            if st["Sid"] == "PassExecRoleToLambdaOnly":
+                del st["Condition"]
+        problems = check_omai_policy(mutated)
+        self.assertIn("BudgetsRead resource", problems)
+        self.assertIn("PassExecRoleToLambdaOnly condition", problems)
 
 
 if __name__ == "__main__":
