@@ -85,10 +85,14 @@ gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 결론:
 - dev push·병합 때 돌아가는 것은 자격 없는 terraform-validate뿐이다.
 - 3단계 뒤에는 기본 브랜치가 dev가 되므로, workflow_dispatch 기본 ref도 dev가 된다. main 전용 job은 그 ref에서 건너뛴다(skip). 운영자는 반드시 `ref=main`을 지정해 실행한다. 지정하지 않으면 운영 plan·apply가 실행되지 않는다(실패 방식이 아니라 건너뛰기다).
+- dev-shared-plan을 수동(workflow_dispatch)으로 실행하는 것은 진단용이며 실제 Plan·Apply가 아니다.
+- 실제 Plan·Apply는 main push 조건에서만 실행된다.
 - 이 확인은 3차 직전에 다시 한다. 워크플로가 그 사이 바뀌었을 수 있기 때문이다. 재확인 명령:
 
 ```sh
-git fetch origin main
+git fetch origin main dev
+# 0) dev와 main의 워크플로·액션·스크립트가 같아야 한다. 차이가 하나라도 있으면 3단계를 멈추고 Owner가 다시 판단한다
+git diff --exit-code origin/main origin/dev -- .github/workflows .github/actions .github/scripts
 # 1) 트리거 브랜치 필터: main만 남아 있어야 한다(terraform-validate는 필터가 없다는 것이 기준선이다)
 git grep -n "branches:" origin/main -- .github/workflows
 # 2) 운영 자격 발급 줄과 그 job의 if 조건을 확인한다. 자격 발급은 모두 refs/heads/main 조건 안에 있어야 한다
@@ -97,6 +101,8 @@ git grep -n "refs/heads/main" origin/main -- .github/workflows
 # 3) 실제로 등록된 워크플로와 상태를 확인한다
 gh api repos/ranikun-labs/platform-infra/actions/workflows --jq '.workflows[] | [.name,.path,.state] | @tsv'
 ```
+
+- 0번 `git diff --exit-code`의 exit code가 0이 아니면(차이 있음) 3단계 apply를 하지 않는다.
 
 - 재확인 결과가 위 표와 다르면(새 push 트리거, `refs/heads/main` 조건이 없는 자격 발급, 새 워크플로) **3차 apply를 하지 않는다.** 표를 고친 뒤 Owner가 다시 판단한다.
 - 기존 `develop` 브랜치와 protect-develop(28547607) 규칙은 dev 병합의 우회 경로로 쓰지 않는다. 운영 Apply는 main push와 `dev-infra-apply` 승인으로만 일어난다. develop에 대한 병합이나 push가 있는지도 3차 직전에 확인한다.
