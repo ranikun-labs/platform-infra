@@ -68,6 +68,39 @@ gh api repos/ranikun-labs/platform-infra/rulesets/28547545 --jq '{enforcement, i
 gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 ```
 
+### 3차 전 확인: dev 병합이 운영 Apply를 일으키지 않음
+
+3단계(기본 브랜치를 dev로 전환)를 하기 전에, dev에 대한 push·병합이 운영 Apply를 일으키지 않는다는 것을 확인한다. 근거는 `origin/main` 94d7e60 기준 정적 확인이다(2026-12-16).
+
+| 워크플로 | 트리거 | 운영 AWS 자격 | dev push·병합 시 실행 |
+| --- | --- | --- | --- |
+| dev-platform-plan.yml | push, `branches: [main]` | plan·apply job의 `if`에 `refs/heads/main` | 아니오 |
+| dev-shared-plan.yml | push, `branches: [main]`, workflow_dispatch | plan·apply job의 `if`에 `refs/heads/main` | 아니오 |
+| dev-terraform-apply.yml | workflow_call 전용 | job `if`가 push && `refs/heads/main` | 아니오 |
+| dev-github-settings-plan.yml | pull_request(paths 필터), workflow_dispatch | plan job `if`가 workflow_dispatch && `refs/heads/main` | pull_request는 validate만 실행(자격 없음). plan은 건너뜀 |
+| dev-github-settings-apply.yml | workflow_dispatch 전용 | 두 job `if`가 `refs/heads/main` | 아니오 |
+| terraform-validate.yml | pull_request, push(모든 브랜치) | 없음(fmt·validate·test만) | **예. 자격 없는 검사만 실행** |
+| dev-ecs-release.yml | workflow_call 전용(제품 저장소가 호출) | 호출한 쪽 설정에 따름 | 아니오(이 저장소의 dev push로는 실행되지 않음) |
+
+결론:
+- dev push·병합 때 돌아가는 것은 자격 없는 terraform-validate뿐이다.
+- 3단계 뒤에는 기본 브랜치가 dev가 되므로, workflow_dispatch 기본 ref도 dev가 된다. main 전용 job은 그 ref에서 건너뛴다(skip). 운영자는 반드시 `ref=main`을 지정해 실행한다. 지정하지 않으면 운영 plan·apply가 실행되지 않는다(실패 방식이 아니라 건너뛰기다).
+- 이 확인은 3차 직전에 다시 한다. 워크플로가 그 사이 바뀌었을 수 있기 때문이다. 재확인 명령:
+
+```sh
+git fetch origin main
+# 1) 트리거 브랜치 필터: main만 남아 있어야 한다(terraform-validate는 필터가 없다는 것이 기준선이다)
+git grep -n "branches:" origin/main -- .github/workflows
+# 2) 운영 자격 발급 줄과 그 job의 if 조건을 확인한다. 자격 발급은 모두 refs/heads/main 조건 안에 있어야 한다
+git grep -n "role-to-assume" origin/main -- .github/workflows
+git grep -n "refs/heads/main" origin/main -- .github/workflows
+# 3) 실제로 등록된 워크플로와 상태를 확인한다
+gh api repos/ranikun-labs/platform-infra/actions/workflows --jq '.workflows[] | [.name,.path,.state] | @tsv'
+```
+
+- 재확인 결과가 위 표와 다르면(새 push 트리거, `refs/heads/main` 조건이 없는 자격 발급, 새 워크플로) **3차 apply를 하지 않는다.** 표를 고친 뒤 Owner가 다시 판단한다.
+- 기존 `develop` 브랜치와 protect-develop(28547607) 규칙은 dev 병합의 우회 경로로 쓰지 않는다. 운영 Apply는 main push와 `dev-infra-apply` 승인으로만 일어난다. develop에 대한 병합이나 push가 있는지도 3차 직전에 확인한다.
+
 ## 5. 1단계 보존 속성 검증 (필수)
 
 provider 6.13.0은 `require_extra_approval_for_unattributed_changes`와 `dismissal_restriction`을 표현하지 못한다. 실측값은 둘 다 꺼져 있다(`false`, `disabled`).
