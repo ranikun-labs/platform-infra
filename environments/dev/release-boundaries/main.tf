@@ -420,6 +420,46 @@ resource "aws_iam_policy" "beta_lambda" {
   }
 }
 
+# ---- DEVAI grant operator boundary (RPL-537). Ceiling for the CLI-only role dev-platform-devai-grant-operator (platform root,
+# devai-grant-operator.tf) ONLY. A new boundary, so the shared dev-platform-lambda and the beta boundary stay unchanged
+# (their ceilings are for Lambda roles and must not widen for a human-assumed role). Ceiling = SSM GetParameter on the
+# seven /dev/platform/devai-grant/* parameters' path, and GetItem/UpdateItem on the account-status table (the only actions
+# PR #100's grant path calls). No Aurora action (rds-db:connect, Secrets Manager) until a follow-up after approval.
+# Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
+
+locals {
+  devai_grant_param_arn_pattern = "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/*"
+  devai_grant_account_status    = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-account-status"
+
+  devai_grant_operator_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "GrantTargetParamRead"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = [local.devai_grant_param_arn_pattern]
+      },
+      {
+        Sid      = "AccountStatusGetUpdate"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = [local.devai_grant_account_status]
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "devai_grant_operator" {
+  name   = "dev-platform-devai-grant-operator"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.devai_grant_operator_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
 # Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
 

@@ -27,3 +27,8 @@ output "lambda_boundary_arn" {
   description = "ARN of the U-10 Lambda permissions boundary (dev-platform-lambda). Set as lambda_permissions_boundary_arn in the platform root (dev) after this root is applied."
   value       = aws_iam_policy.lambda.arn
 }
+
+output "devai_grant_operator_boundary_arn" {
+  description = "ARN of the DEVAI grant operator role boundary (dev-platform-devai-grant-operator, RPL-537). Set as devai_grant_operator_permissions_boundary_arn in the platform root (dev) after an administrator applies this root (Owner Gate)."
+  value       = aws_iam_policy.devai_grant_operator.arn
+}
