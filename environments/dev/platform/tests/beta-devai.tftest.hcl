@@ -190,10 +190,59 @@ run "beta_denies_present_in_every_role" {
 
   assert {
     condition = alltrue([for k in ["apply", "operator", "invite_accept", "signup_link"] : alltrue([for a in [
-      "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
+      "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem",
       "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete",
     ] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
-    error_message = "Every beta role must explicitly deny DeleteItem, Scan, Query, BatchGetItem, BatchWriteItem and the four PartiQL actions (real IAM names)."
+    error_message = "Every beta role must explicitly deny Query, BatchGetItem, BatchWriteItem and the four PartiQL actions (real IAM names)."
+  }
+
+  # Owner decision (#475): Scan and DeleteItem are denied for the public beta roles only. The operator Deny is lifted.
+  assert {
+    condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : alltrue([for a in ["dynamodb:DeleteItem", "dynamodb:Scan"] : contains(flatten([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Action if s.Effect == "Deny"]), a)])])
+    error_message = "Public beta roles (apply, invite_accept, signup_link) must keep Scan and DeleteItem denied."
+  }
+
+  assert {
+    # Scoped to DenyForbiddenDataActions. DenyTransactionalItemCalls (transaction-only) keeps DeleteItem by design.
+    condition     = alltrue([for a in ["dynamodb:DeleteItem", "dynamodb:Scan"] : !contains(flatten([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Action if s.Effect == "Deny" && s.Sid == "DenyForbiddenDataActions"]), a)])
+    error_message = "Operator role: the explicit Deny on Scan and DeleteItem is lifted (Owner decision #475)."
+  }
+
+  # RPL-523 INF85-m01: the table-wide statement carries Scan and DeleteItem only. GetItem, PutItem and UpdateItem stay
+  # under their key-prefix conditions (OperatorApplicationGetUpdate, OperatorInviteTokenPut, ...).
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "OperatorTableScanItemOps" && s.Effect == "Allow" && jsonencode(sort(s.Action)) == jsonencode(["dynamodb:DeleteItem", "dynamodb:Scan"]) && !contains(keys(s), "Condition")]) == 1
+    error_message = "Operator table-wide Allow must be exactly Scan and DeleteItem, with no key condition (RPL-523 INF85-m01)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && !contains(keys(s), "Condition") && length(setintersection(toset(s.Action), toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]))) > 0]) == 0
+    error_message = "Operator: GetItem, PutItem and UpdateItem may appear only under a key-prefix condition, never in an unconditioned Allow (RPL-523 INF85-m01)."
+  }
+
+  # RPL-523 B475-DM01: the operator may run TransactWriteItems. Only the operator's deny list for TransactWriteItems is removed;
+  # TransactGetItems stays denied, and the item Allows stay prefix-scoped. Public beta roles keep both values denied.
+  assert {
+    condition     = alltrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems"]) : true]) && length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Sid == "DenyTransactionalItemCalls"]) == 1
+    error_message = "Operator DenyTransactionalItemCalls must deny only EnclosingOperation TransactGetItems; TransactWriteItems is lifted (RPL-523 B475-DM01)."
+  }
+
+  # RPL-523 D85-M01: the operator policy must not Allow ConditionCheckItem (no transaction condition-check right is granted).
+  assert {
+    condition     = !anytrue([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : a == "dynamodb:ConditionCheckItem" || a == "dynamodb:TransactWriteItems"])])
+    error_message = "Operator role must not Allow ConditionCheckItem or TransactWriteItems (RPL-523 D85-M01)."
+  }
+
+  assert {
+    condition     = alltrue([for k in ["apply", "invite_accept", "signup_link"] : alltrue([for s in jsondecode(output.beta_devai_policy_json[k]).Statement : s.Sid == "DenyTransactionalItemCalls" ? jsonencode(sort(s.Condition["ForAnyValue:StringEquals"]["dynamodb:EnclosingOperation"])) == jsonencode(["TransactGetItems", "TransactWriteItems"]) : true])])
+    error_message = "Public beta roles must keep DenyTransactionalItemCalls for both TransactWriteItems and TransactGetItems (RPL-523 B475-DM01)."
+  }
+
+  # RPL-523 INF85-m01 / 85-03: the original key-prefix scoped GetItem, PutItem and UpdateItem statements stay as they were:
+  # GetItem in 2 statements (OperatorApplicationGetUpdate, OperatorInviteSendGetPutUpdate), PutItem in 3, each with LeadingKeys.
+  assert {
+    condition     = length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && contains(s.Action, "dynamodb:GetItem") && contains(keys(s), "Condition") && can(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])]) == 2 && length([for s in jsondecode(output.beta_devai_policy_json["operator"]).Statement : s if s.Effect == "Allow" && contains(s.Action, "dynamodb:PutItem") && contains(keys(s), "Condition") && can(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])]) == 3
+    error_message = "Operator GetItem (2 statements) and PutItem (3 statements) must keep their key-prefix (LeadingKeys) conditions (RPL-523 INF85-m01 / 85-03)."
   }
 
   assert {

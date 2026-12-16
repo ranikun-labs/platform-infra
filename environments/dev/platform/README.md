@@ -88,3 +88,94 @@ Owner steps:
 1. `notify_ses_enabled = true` is committed in `dev-pinned.tfvars`, which the plan action passes last (after the secret tfvars). No secret change is needed. `beta_reply_to_address` is optional (default empty, unused) and, if set, goes in `DEV_PLATFORM_TFVARS_JSON` only, never in the repo.
 2. Merging that pinned change is a main push on a platform path, so it starts the plan (this root has no manual plan trigger). Expected with beta off: 4 SES resources to add, 0 change, 0 destroy. Review the plan (no secret values are printed), then approve the apply.
 3. Enter every record from `notify_ses_dns_records` in DNS (Cloudflare). Wait for the identity to verify before sending.
+
+## DevAI API domains: `devai-api-domains.tf` (RPL-523, off by default)
+
+Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.ranikunlabs.com`. Off by default: `devai_api_domains_enabled = false` creates nothing (tests: `tests/devai-api-domains.tftest.hcl`, mock provider only). No AWS change happens from this PR; apply, Cloudflare DNS and enabling are Owner Gates.
+
+### What it creates (on, all inputs set)
+- Two new regional HTTP APIs, separate from the Wake API `ranikun-dev-availability` (unchanged): `<name_prefix>-devai-api-domains` (api host) and `<name_prefix>-devai-oauth-domains` (oauth host). Default execute-api endpoint disabled on both; each has a `$default` stage with throttling (burst 20, 10 req/s, variables).
+- One ACM certificate for both hosts (DNS validation). Terraform does not create validation records and has no `aws_acm_certificate_validation`. Records are the output `devai_api_domain_validation_records`.
+- Routes (each only when its input is set):
+  - `ANY /beta/{proxy+}` → AWS_PROXY Lambda (`devai_beta_function_arn`), payload 2.0.
+  - `ANY /api/v1/auth/{proxy+}` → HTTP_PROXY `https://<devai_gateway_origin_host>/api/v1/auth/{proxy}`. Only this path goes to the Gateway.
+  - OAuth API only: `$default` → AWS_PROXY Lambda (`devai_oauth_function_arn`). The api host's API has no `$default`, so an unmatched api path gets API Gateway's default 404 and never reaches the OAuth Lambda.
+- Lambda permissions: `source_arn = <the entry point's own API execution ARN>/*/*`. The OAuth permission is scoped to the OAuth API.
+- Custom domain names and API mappings only when `devai_certificate_issued = true` (a pending certificate makes the domain name fail).
+
+### Enablement order (Owner Gate)
+1. `devai_api_domains_enabled = true`, `devai_certificate_issued = false`. Read `devai_api_domain_validation_records`.
+2. Register the validation CNAMEs in Cloudflare. Wait for ISSUED.
+3. `devai_certificate_issued = true`. Read `devai_api_domain_targets` and register the CNAMEs in Cloudflare.
+
+### Entry-point rules (Owner direction)
+- `/beta/*` and oauth use direct Lambda integration only. No SCG hop.
+- MCP and Snapshot existing Lambda entry points (function URLs) are reused. This PR creates none of them, and no duplicate Lambda route is added.
+- No new ALB, NAT or always-on ECS. CORS is not added (no new CORS policy).
+- `/api/v1/auth/*` is a proxy with a 30-second integration timeout. It does not wait for ECS or Aurora to start. With 0 Gateway tasks the request fails at once. The FE wakes the stack through the existing Wake API (`ranikun-dev-availability`) and retries.
+
+### Gateway-0-tasks behavior: status code vs FE contract (UNKNOWN until measured)
+- FE contract expects `503` when the Gateway is down.
+- What the HTTP_PROXY integration returns with 0 tasks: NOT verified. The AWS docs pages checked (HTTP API troubleshooting, HTTP integrations) rendered without the status text, so no official status-code citation was confirmed in this session. The Tunnel side can also return a Cloudflare error page (not an API Gateway code) when no connector is online.
+- Action: measure in DEV with the Gateway at 0 tasks. Until then FE must treat any 5xx (502/503/504) from this route as "stack down, wake and retry". Do not hard-code 503.
+
+### Gateway bypass (open, TODO)
+- The Gateway origin is a Cloudflare Tunnel hostname. Anyone who knows that hostname can reach the Gateway without the API.
+- No parameter-mapping header check is added. Two options, neither done here:
+  - Cloudflare Access service token: keep the secret in Cloudflare; no secret in Terraform state. Recommended.
+  - Shared secret header via API Gateway parameter mapping: the value must sit in Terraform state or code (stage variable or literal), so state exposure. Not chosen.
+- Cloudflare checklist (outside this repo): the Tunnel ingress allows only `/api/v1/auth/*`; all other paths return 404. Confirm the Tunnel hostname is not publicly listed for other paths.
+
+### Known boundary issues (decide before enabling)
+- Resolved (RPL-523 review, Owner decision): OAuth has its own HTTP API. The api host's API has no `$default`, so unmatched api paths return API Gateway's default 404. Test `api_host_has_no_default_route_and_oauth_api_has_only_default` pins it.
+- Four beta functions share one `/beta/*` route (`devai_beta_function_arn`). The per-path split (apply, invite, invite/accept, signup/state) is not decided.
+
+### Logs
+- Beta Lambda log groups stay owned by Terraform (`beta-devai-iam.tf`, 14 days). Recommendation: keep this. Lambda creates the log group automatically if it is missing, and Terraform ownership keeps retention and naming under review. The OAuth Lambda log group is not declared here (script-created function).
+
+### Cost (rationale; not a measured number)
+- Fixed monthly cost of the off state: 0 (no resources).
+- On, no traffic: no hourly API charge. HTTP API is billed per request, ACM public certificates are free. Seoul per-request unit price: UNKNOWN (the pricing page fetched here shows generic per-million rates, not the Seoul rate). Check the Seoul rate before enabling.
+- Resource count when on, all inputs set: 13 without an issued certificate (ACM certificate 1, HTTP APIs 2, stages 2, integrations 3, routes 3, Lambda permissions 2). With `devai_certificate_issued = true`: 17 (adds 2 custom domain names and 2 API mappings). The operator grant adds 1 only when both its ARN and the Owner principal are set.
+
+### Other UNKNOWN
+- Actual DEV plan counts (CI Plan) are reported in the PR.
+
+### Operator invocation boundary (Owner decision, code evidence)
+- `dev-platform-devai-beta-operator` has no API Gateway route, no Function URL, and no public integration. Test `beta_route_rejects_the_operator_function` pins it (precondition fails the plan if the beta route points at the operator).
+- Owner direct invoke: `aws_lambda_permission.devai_operator_owner` (lambda:InvokeFunction, IAM principal only). Created only when both `devai_operator_function_arn` and `devai_owner_principal_arn` are set.
+- Exact-name allow-list (RPL-523 INF85-M01 / 85-01, #85 Delta): no pattern matching. The operator is refused by name, so an empty `devai_operator_function_arn` cannot bypass it.
+  - `devai_beta_function_arn` must exactly equal one of `arn:aws:lambda:<aws_region>:<aws_account_id>:function:<env>-platform-devai-beta-{apply,invite-accept,signup-link}` (`env` = `dev`).
+  - `devai_oauth_function_arn` must exactly equal `arn:aws:lambda:<aws_region>:<aws_account_id>:function:ranikun-remote-harness-pilot-oauth` (the default name in `oauth-lambda-deploy.sh`; no README entry names it).
+  - Both are preconditions on the integrations (computed from env, region and account). Variable validation cannot compare against them.
+  - Tests: `beta_empty_operator_input_still_rejects_operator_name`, `beta_rejects_name_outside_allow_list`, `beta_rejects_suffix_bypass_of_an_approved_name`, `beta_rejects_other_prefix_with_an_approved_suffix`, `beta_accepts_exact_invite_accept_name`, `beta_accepts_public_beta_function_names`, `oauth_empty_operator_input_still_rejects_operator_name`, `oauth_rejects_beta_function_name`, `oauth_rejects_other_prefix_with_oauth_suffix`, `oauth_rejects_suffix_bypass_of_the_approved_name`.
+- Known limitation (RPL-523 #85 finding 85-02, Owner decision 2026-12-15): the Apply CI role (`github-terraform-apply`, AdministratorAccess) and any other administrator-level role in the same account can invoke the operator function. This change does not block it, because changing the Apply role or its boundary is out of scope here. The operator function's resource policy allows only the Owner principal.
+  - Follow-up: RPL-525 (explicit Deny on operator Invoke in the Apply role boundary). Activation gate: the operator function must not be enabled (`devai_operator_function_arn` set in any environment) until RPL-525 is merged.
+
+| Caller | Can invoke operator? | Evidence in this repo | Live account check |
+|---|---|---|---|
+| Public Beta Lambdas (apply, invite-accept, signup-link) | No | Operator is not in any route or resource policy; `beta-devai-iam.tf` role policies allow only the beta table and own log group, no `lambda:InvokeFunction` | UNKNOWN (not verified in a real account) |
+| OAuth Lambda | No | Its execution role is outside this root; no resource policy grants it | UNKNOWN |
+| MCP / Snapshot existing Lambda entry points | No | Reused, not created here; no permission on the operator added | UNKNOWN |
+| Apply CI role (`github-terraform-apply`, AdministratorAccess) | Yes, not blocked (known limitation 85-02, follow-up RPL-525) | Administrator access covers `lambda:InvokeFunction`. The operator's resource policy does not block it | UNKNOWN |
+| Owner IAM principal | Yes (only via the permission above) | `devai_owner_principal_arn` | n/a |
+
+### TTL and retention
+- The beta table already has TTL enabled on attribute `ttl` (`beta-devai-dynamodb.tf`, TTL block). No change was needed in this PR.
+- The retention split 90/90/30 is not defined in this repository. UNKNOWN: Owner must confirm which rows map to which TTL value before any writer sets `ttl`.
+
+### Permission boundary change: operator Deny lifted (Owner decision, oh-my-ai #475)
+- Changed: the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on those two is lifted, and it gets one table-wide Allow for exactly Scan and DeleteItem (no key-prefix condition). GetItem, PutItem and UpdateItem stay under their existing key-prefix conditions (RPL-523 INF85-m01 / 85-03: an unconditioned Allow for them would widen access, since the boundary already allows those three).
+- Operator transactions (RPL-523 B475-DM01): the operator's `DenyTransactionalItemCalls` drops the `TransactWriteItems` value and keeps `TransactGetItems`. No `TransactWriteItems` Allow is added: it is not an IAM action, so an Allow would be inert.
+- Effective rights for the operator (role policy AND beta boundary `dev-platform-beta-lambda`), as of this change:
+  - `GetItem`, `PutItem`, `UpdateItem`: allowed only under the operator's key-prefix conditions. This includes a write transaction (`TransactWriteItems`) built from those Put/Update items. The boundary allows these three. This is effective now, before any boundary change.
+  - `TransactGetItems`: still denied.
+  - `Scan`, `DeleteItem`: the operator role allows them, but the boundary does not. They are denied. Operator delete (#475) fails until the boundary adds `DeleteItem` (Owner Gate).
+  - `ConditionCheckItem`: no Allow. Denied. A transaction that needs a condition check fails.
+  - Other tables: denied (`DenyAllOtherTables`).
+- Unchanged: the public beta roles (apply, invite_accept, signup_link) keep Scan and DeleteItem denied, and keep `DenyTransactionalItemCalls` for both `TransactWriteItems` and `TransactGetItems`. Every role keeps the other Deny statements, the transaction Deny (`DenyTransactionalItemCalls`, which keeps DeleteItem for transactions) and the other-table Deny.
+- Effective rights are the AND with the beta permissions boundary (`dev-platform-beta-lambda`). The boundary does not allow Scan or DeleteItem, so the operator's Scan and DeleteItem are not effective until the boundary is widened. The transaction change above is effective now (see the effective-rights list). The boundary is a separate release-boundaries administrator apply (Owner Gate).
+- Boundary status (RPL-523 #85 finding 85-03 / B475-DM01): `dev-platform-beta-lambda` is an existing policy (`release-boundaries/main.tf`, `aws_iam_policy.beta_lambda`, `prevent_destroy`). This root only takes its ARN as input, so this change does not modify it.
+  - Known limitation: the operator's Scan and DeleteItem Allows have no effect until the boundary allows them. The transaction change above is effective now, for prefix-scoped Put and Update. Changing the boundary is an Owner decision (release-boundaries Owner Gate).
+- Tests: `tests/beta-devai.tftest.hcl` (`beta_denies_present_in_every_role`) pins the public roles' denies and the operator's lifted deny.
+- Wake work is not part of this change.

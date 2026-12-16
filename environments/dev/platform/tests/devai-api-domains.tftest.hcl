@@ -1,0 +1,384 @@
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+}
+
+variables {
+  beta_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda"
+  core_task_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-core-task"
+  aws_region                         = "ap-northeast-2"
+  aws_account_id                     = "111122223333"
+  name_prefix                        = "test-dev"
+  vpc_id                             = "vpc-0123456789abcdef0"
+  private_subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+  public_subnet_ids                  = ["subnet-0123456789abcdef2", "subnet-0123456789abcdef3"]
+  cluster_arn                        = "arn:aws:ecs:ap-northeast-2:111122223333:cluster/test-dev"
+  namespace_id                       = "ns-0123456789abcdef0"
+  namespace_name                     = "dev.internal"
+  certificate_arn                    = "arn:aws:acm:ap-northeast-2:111122223333:certificate/11111111-1111-1111-1111-111111111111"
+  alb_ingress_cidrs                  = ["192.0.2.0/24"]
+  gateway_readiness_path             = "/actuator/health/readiness"
+  gateway_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/gateway"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+  core_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+}
+
+# RPL-523 DevAI public entry points (devai-api-domains.tf). Mock provider only: no AWS calls, no apply against AWS.
+# Off must create nothing. On must scope every Lambda permission to the new HTTP API and create only the routes whose input is set.
+
+run "devai_off_creates_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_api) == 0 && length(aws_apigatewayv2_api.devai) == 0 && length(aws_apigatewayv2_stage.devai_default) == 0
+    error_message = "devai_api_domains_enabled defaults to false: no certificate, HTTP API or stage may be planned."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_beta) == 0 && length(aws_apigatewayv2_route.devai_beta) == 0 && length(aws_lambda_permission.devai_beta) == 0 && length(aws_apigatewayv2_integration.devai_gateway_auth) == 0 && length(aws_apigatewayv2_route.devai_gateway_auth) == 0 && length(aws_apigatewayv2_integration.devai_oauth) == 0 && length(aws_apigatewayv2_route.devai_oauth) == 0 && length(aws_lambda_permission.devai_oauth) == 0
+    error_message = "Off: no integration, route or Lambda permission for the DevAI entry points."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_domain_name.devai_api) == 0 && length(aws_apigatewayv2_domain_name.devai_oauth) == 0 && length(aws_apigatewayv2_api_mapping.devai_api) == 0 && length(aws_apigatewayv2_api_mapping.devai_oauth) == 0
+    error_message = "Off: no custom domain name and no API mapping."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai_oauth) == 0 && length(aws_apigatewayv2_stage.devai_oauth_default) == 0
+    error_message = "Off: no OAuth HTTP API and no OAuth stage."
+  }
+
+  assert {
+    condition     = output.devai_api_domain_validation_records == null && output.devai_api_domain_targets == null
+    error_message = "Off: outputs are null."
+  }
+}
+
+run "devai_on_without_routes_or_issued_cert_creates_api_and_certificate_only" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_api) == 1 && length(aws_apigatewayv2_api.devai) == 1 && length(aws_apigatewayv2_stage.devai_default) == 1
+    error_message = "Enabled: one certificate, one new HTTP API and one $default stage."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_api.devai[0].protocol_type == "HTTP" && aws_apigatewayv2_api.devai[0].disable_execute_api_endpoint == true && aws_apigatewayv2_stage.devai_default[0].name == "$default"
+    error_message = "The API must be a new HTTP API with the default execute-api endpoint disabled."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_beta) == 0 && length(aws_apigatewayv2_integration.devai_gateway_auth) == 0 && length(aws_apigatewayv2_integration.devai_oauth) == 0 && length(aws_lambda_permission.devai_beta) == 0 && length(aws_lambda_permission.devai_oauth) == 0
+    error_message = "Empty route inputs: no integration and no permission (count 0 per route)."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_domain_name.devai_api) == 0 && length(aws_apigatewayv2_api_mapping.devai_api) == 0
+    error_message = "Certificate not issued yet: no custom domain name or API mapping (they fail on a pending certificate)."
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai_oauth) == 1 && length(aws_apigatewayv2_stage.devai_oauth_default) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 0
+    error_message = "OAuth has its own HTTP API and stage (one API per host), even with no OAuth route yet."
+  }
+}
+
+run "devai_routes_match_their_inputs" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_gateway_origin_host = "gateway-origin.example.com"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 1 && length(aws_lambda_permission.devai_beta) == 1 && length(aws_lambda_permission.devai_oauth) == 1
+    error_message = "Each input set: one route per entry point, one permission per Lambda integration."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.devai_beta[0].route_key == "ANY /beta/{proxy+}" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key == "ANY /api/v1/auth/{proxy+}" && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default"
+    error_message = "Route keys: /beta/{proxy+}, /api/v1/auth/{proxy+} (Gateway only, not the whole Gateway) and $default (OAuth)."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_integration.devai_gateway_auth[0].integration_type == "HTTP_PROXY" && aws_apigatewayv2_integration.devai_gateway_auth[0].integration_uri == "https://gateway-origin.example.com/api/v1/auth/{proxy}"
+    error_message = "Gateway auth integration is HTTP_PROXY to the Tunnel host, path /api/v1/auth/{proxy}."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_integration.devai_beta[0].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_oauth[0].integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.devai_beta[0].payload_format_version == "2.0"
+    error_message = "Lambda integrations are AWS_PROXY with payload format 2.0."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_beta[0].function_name == var.devai_beta_function_arn && aws_lambda_permission.devai_beta[0].principal == "apigateway.amazonaws.com" && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
+    error_message = "Permissions name only the configured function ARN and the API Gateway principal."
+  }
+}
+
+run "devai_default_stage_throttling_and_route_scope" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+  }
+
+  # source_arn is unknown at plan time with the mock provider, so its value is checked by code review (README), not here.
+  assert {
+    condition     = aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_burst_limit == 20 && aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_rate_limit == 10
+    error_message = "Default stage throttling: burst 20, rate 10 req/s unless overridden."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_stage.devai_oauth_default[0].default_route_settings[0].throttling_burst_limit == 20 && aws_apigatewayv2_stage.devai_oauth_default[0].default_route_settings[0].throttling_rate_limit == 10
+    error_message = "OAuth API stage has the same throttling as the api host's stage."
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_operator_owner) == 0
+    error_message = "No operator permission without both the operator ARN and the Owner principal."
+  }
+}
+
+run "operator_gets_no_route_and_owner_invoke_only_as_iam_principal" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled   = true
+    devai_beta_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    devai_owner_principal_arn   = "arn:aws:iam::111122223333:role/owner-example"
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.devai_beta[0].route_key == "ANY /beta/{proxy+}" && aws_apigatewayv2_integration.devai_beta[0].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply/invocations"
+    error_message = "The /beta/* route targets only the apply function; the operator is not in any route."
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_operator_owner) == 1 && aws_lambda_permission.devai_operator_owner[0].action == "lambda:InvokeFunction" && aws_lambda_permission.devai_operator_owner[0].principal == "arn:aws:iam::111122223333:role/owner-example"
+    error_message = "Owner principal gets lambda:InvokeFunction on the operator, as an IAM principal only (no API, no Function URL)."
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_beta) == 1 && aws_lambda_permission.devai_beta[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    error_message = "No permission is created on the operator through the beta route."
+  }
+}
+
+run "beta_route_rejects_the_operator_function" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled   = true
+    devai_beta_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    devai_operator_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+  }
+
+  # INF85-M01: the beta exact-name allow-list refuses the operator (precondition on the integration).
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "devai_domains_and_mappings_after_issued_certificate" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_certificate_issued  = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_domain_name.devai_api) == 1 && length(aws_apigatewayv2_domain_name.devai_oauth) == 1 && length(aws_apigatewayv2_api_mapping.devai_api) == 1 && length(aws_apigatewayv2_api_mapping.devai_oauth) == 1
+    error_message = "Issued certificate: two regional domain names and two API mappings."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_domain_name.devai_api[0].domain_name == "api.devai.ranikunlabs.com" && aws_apigatewayv2_domain_name.devai_oauth[0].domain_name == "oauth.devai.ranikunlabs.com" && aws_apigatewayv2_domain_name.devai_api[0].domain_name_configuration[0].endpoint_type == "REGIONAL"
+    error_message = "Domain names are the two DevAI hosts, REGIONAL endpoints."
+  }
+}
+
+run "api_host_has_no_default_route_and_oauth_api_has_only_default" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth"
+    devai_gateway_origin_host = "gateway-origin.example.com"
+  }
+
+  # The api host's API carries only /beta/{proxy+} and /api/v1/auth/{proxy+}. No $default, so unmatched paths get API Gateway's 404.
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && length(aws_apigatewayv2_route.devai_gateway_auth) == 1 && aws_apigatewayv2_route.devai_beta[0].route_key != "$default" && aws_apigatewayv2_route.devai_gateway_auth[0].route_key != "$default"
+    error_message = "api.devai API: only the beta and Gateway auth routes, neither is $default."
+  }
+
+  # The OAuth API has exactly one route, and it is $default.
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_oauth) == 1 && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default" && length(aws_apigatewayv2_api.devai_oauth) == 1
+    error_message = "OAuth API: exactly one route, $default, on its own API."
+  }
+
+  # OAuth permission is scoped to the OAuth API only. Its source_arn is built from aws_apigatewayv2_api.devai_oauth[0]; the value is not
+  # known at plan time with the mock provider, so this is checked by code review (README), not by an assertion here.
+  assert {
+    condition     = length(aws_lambda_permission.devai_oauth) == 1 && aws_lambda_permission.devai_oauth[0].principal == "apigateway.amazonaws.com"
+    error_message = "OAuth Lambda permission exists once, for the API Gateway principal."
+  }
+}
+
+# RPL-523 INF85-M01: the operator function is refused by NAME, so an empty devai_operator_function_arn cannot bypass it.
+# Both public Lambda routes allow-list the approved names (beta: apply, invite-accept, signup-link; oauth: *-oauth).
+
+run "beta_empty_operator_input_still_rejects_operator_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    # devai_operator_function_arn deliberately left empty.
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_rejects_name_outside_allow_list" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-some-other-fn"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_accepts_public_beta_function_names" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1 && aws_lambda_permission.devai_beta[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-signup-link"
+    error_message = "An approved public beta function name (signup-link) must pass the allow-list and get the route and permission."
+  }
+}
+
+run "oauth_empty_operator_input_still_rejects_operator_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+    # devai_operator_function_arn deliberately left empty.
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+run "oauth_rejects_beta_function_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+# RPL-523 #85 Delta (152912d) 85-01 / INF85-M01: exact-name allow-list, no regex. Each bypass below must be refused.
+
+run "beta_rejects_suffix_bypass_of_an_approved_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-apply-x"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_rejects_other_prefix_with_an_approved_suffix" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:evil-platform-devai-beta-apply"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_beta]
+}
+
+run "beta_accepts_exact_invite_accept_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_beta_function_arn   = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-invite-accept"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_beta) == 1
+    error_message = "The exact invite-accept name must pass the allow-list."
+  }
+}
+
+run "oauth_rejects_other_prefix_with_oauth_suffix" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-other-oauth"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}
+
+run "oauth_rejects_suffix_bypass_of_the_approved_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_function_arn  = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-remote-harness-pilot-oauth-x"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_oauth]
+}

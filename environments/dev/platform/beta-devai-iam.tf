@@ -126,13 +126,49 @@ locals {
     Resource = [local.beta_log_group_arn[k]]
   } }
 
+  # Owner decision (oh-my-ai #475): the operator role alone may Scan and DeleteItem on the beta table. Its explicit Deny on
+  # those two is lifted, and it gets one table-wide Allow for exactly Scan and DeleteItem (RPL-523 INF85-m01 / 85-03).
+  # GetItem, PutItem and UpdateItem keep only their key-prefix conditioned statements (beta_allow_specs.operator): an
+  # unconditioned Allow for them would widen access, because the existing boundary already allows those three.
+  # Every other Deny stays for every role. The public beta roles (apply, invite_accept, signup_link) keep Scan and
+  # DeleteItem denied. Effective rights are still the AND with the beta boundary (dev-platform-beta-lambda), which does not
+  # allow Scan or DeleteItem yet: widening the boundary is a separate release-boundaries Owner Gate.
+  beta_operator_lifted_actions = ["dynamodb:Scan", "dynamodb:DeleteItem"]
+
+  beta_operator_table_allow = [{
+    Sid      = "OperatorTableScanItemOps"
+    Effect   = "Allow"
+    Action   = ["dynamodb:Scan", "dynamodb:DeleteItem"]
+    Resource = [local.beta_table_arn]
+  }]
+
+  # RPL-523 B475-DM01 (effective rights, role policy AND beta boundary dev-platform-beta-lambda):
+  # - GetItem, PutItem, UpdateItem: allowed only under the operator's key-prefix conditions, including inside a
+  #   TransactWriteItems (the operator's deny for that value is removed). The boundary allows these three.
+  # - TransactGetItems: still denied for the operator.
+  # - Scan, DeleteItem: the operator role allows them, but the boundary does not, so they are denied. Operator delete
+  #   (#475) fails until the boundary adds DeleteItem (Owner Gate).
+  # - ConditionCheckItem and TransactWriteItems: no Allow. TransactWriteItems is not an IAM action (see above). Do not add
+  #   either Allow. A transaction that needs a condition check fails.
+  # Public beta roles keep both transaction values denied.
+  beta_deny_statements_operator = [
+    merge(local.beta_deny_statements[0], {
+      Action = [for a in local.beta_denied_data_actions : a if !contains(local.beta_operator_lifted_actions, a)]
+    }),
+    merge(local.beta_deny_statements[1], {
+      Condition = { "ForAnyValue:StringEquals" = { "dynamodb:EnclosingOperation" = ["TransactGetItems"] } }
+    }),
+    local.beta_deny_statements[2],
+  ]
+
   beta_policies = { for k, fn in local.beta_functions : k => {
     Version = "2012-10-17"
     Statement = concat(
       [local.beta_log_statement[k]],
       local.beta_allow_statements[k],
       k == "operator" ? local.beta_ses_statements : [],
-      local.beta_deny_statements,
+      k == "operator" ? local.beta_operator_table_allow : [],
+      k == "operator" ? local.beta_deny_statements_operator : local.beta_deny_statements,
     )
   } }
 }
