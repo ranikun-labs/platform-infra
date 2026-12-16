@@ -11,10 +11,13 @@ variable "github_token" {
 variable "repositories" {
   description = "관리 대상 저장소의 현재·목표 상태."
   type = map(object({
-    default_branch         = string
-    dev_branch_exists      = bool
-    create_dev_branch      = optional(bool, false)
-    dev_source_branch      = optional(string, "main")
+    default_branch    = string
+    dev_branch_exists = bool
+    create_dev_branch = optional(bool, false)
+    dev_source_branch = optional(string, "main")
+    # false면 이 저장소에 branch ruleset을 하나도 만들지 않는다(dev-protection·extra_rulesets 0개). 기본 true.
+    # 저장소 단위로 ruleset 생성을 막는 게이트다. 플랜 403(무료 플랜 비공개 저장소)인 저장소에 쓴다.
+    rulesets_enabled       = optional(bool, true)
     dev_ruleset_enabled    = optional(bool, false)
     dev_ruleset_create     = optional(bool, false)
     required_status_checks = optional(list(string), [])
@@ -35,6 +38,11 @@ variable "repositories" {
       enabled = optional(bool, true)
     })), {})
   }))
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : v.rulesets_enabled || (!v.dev_ruleset_enabled && !v.dev_ruleset_create && length(v.extra_rulesets) == 0)])
+    error_message = "rulesets_enabled가 false인 저장소는 dev_ruleset_enabled·dev_ruleset_create·extra_rulesets를 쓸 수 없다(ruleset을 만들지 않는다)."
+  }
 
   validation {
     condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.environment_branches) : contains(v.environments, env)])])
@@ -159,6 +167,20 @@ variable "repositories" {
       dev_branch_exists   = true
       create_dev_branch   = false
       dev_ruleset_enabled = false
+    }
+    # RPL-499 oh-my-ai-fe(A안): Owner가 main에서 dev를 직접 생성한다(Apply 토큰이 Contents Read뿐이라 CreateRef 불가).
+    # Terraform은 imports.tf의 기존 import 블록으로 dev를 가져온다. 기본 브랜치를 main에서 dev로 바꾼다.
+    # 기대 plan: oh-my-ai-fe에 import 2(github_branch.dev, github_branch_default.this), 변경 1(기본 브랜치 main -> dev), 생성 0, 삭제 0, 다른 13개 저장소 변경 0.
+    #   근거: 2026-12-15 state 조회에서 oh-my-ai-fe 주소 0건. 모듈 코드상 이 저장소가 만드는 리소스는 두 개뿐이다.
+    # 2026-12-15 live 조회: 저장소 private 무료 플랜이라 rulesets API 403. 그래서 rulesets_enabled = false로 두어 ruleset 리소스를 0개로 고정한다.
+    # 적용 전 필수: App 설치 범위에 oh-my-ai-fe가 있어야 한다(없으면 토큰 발급이 실패해 모든 저장소의 plan·apply가 막힌다).
+    # 되돌리기: default_branch를 "main"으로 바꾸면 기본 브랜치가 main으로 돌아간다. dev 브랜치는 삭제하지 않는다(prevent_destroy).
+    "oh-my-ai-fe" = {
+      default_branch    = "dev"
+      dev_branch_exists = true
+      create_dev_branch = false
+      rulesets_enabled  = false
+      environments      = []
     }
     # RPL-499 3단계(기본 브랜치 전환): oh-my-ai 기본 브랜치를 master에서 dev로 바꾼다. 1·2단계 값은 2026-12-14 live 조회값이다.
     # 3단계 사전조건(2026-12-15 API 검증): protect-master-ref(29543776)·protect-dev(29543779)·protect-main(29543771) active,

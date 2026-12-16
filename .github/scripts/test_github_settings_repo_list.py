@@ -33,6 +33,13 @@ def oh_my_ai_block(text):
     return block[start:end]
 
 
+def oh_my_ai_fe_block(text):
+    block = repositories_default_block(text)
+    start = block.index('    "oh-my-ai-fe" = {')
+    end = block.index("\n    }\n", start) + len("\n    }\n")
+    return block[start:end]
+
+
 def token_allowlist(text):
     lines = text.splitlines()
     idx = next(i for i, line in enumerate(lines) if line.strip() == "repositories: |")
@@ -57,13 +64,26 @@ class GithubSettingsRepoListTest(unittest.TestCase):
                 self.assertEqual(len(allowlist), len(set(allowlist)), "중복 저장소가 있다")
                 self.assertEqual(set(allowlist), repo_keys)
 
-    def test_count_is_thirteen_and_platform_infra_excluded(self):
-        self.assertEqual(len(repo_keys_from_variables(self.variables)), 13)
+    def test_count_is_fourteen_and_platform_infra_excluded(self):
+        self.assertEqual(len(repo_keys_from_variables(self.variables)), 14)
         for workflow in WORKFLOWS:
             with self.subTest(workflow=workflow.name):
                 allowlist = token_allowlist(workflow.read_text(encoding="utf-8"))
-                self.assertEqual(len(allowlist), 13)
+                self.assertEqual(len(allowlist), 14)
                 self.assertNotIn("platform-infra", allowlist)
+
+    def test_oh_my_ai_fe_creates_dev_branch_only_without_rulesets(self):
+        # RPL-499: oh-my-ai-fe는 dev 브랜치를 main에서 만들고 기본 브랜치를 dev로 바꾼다. ruleset·보호 리소스는 0개다.
+        block = oh_my_ai_fe_block(self.variables)
+        self.assertIn('default_branch    = "dev"', block)
+        self.assertIn("dev_branch_exists = false", block)
+        self.assertIn("create_dev_branch = true", block)
+        self.assertIn('dev_source_branch = "main"', block)
+        self.assertIn("rulesets_enabled  = false", block)
+        self.assertNotIn("dev_ruleset_enabled", block)
+        self.assertNotIn("dev_ruleset_create", block)
+        self.assertNotIn("extra_rulesets", block)
+        self.assertNotIn("ruleset_id", block)
 
     def test_oh_my_ai_import_values_match_live_settings(self):
         block = oh_my_ai_block(self.variables)

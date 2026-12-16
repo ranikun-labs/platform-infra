@@ -92,7 +92,7 @@ class OhMyAiBranchContractTest(unittest.TestCase):
     def test_module_creates_only_enabled_extra_rulesets(self):
         # module 정적 확인: extra 리소스는 enabled인 항목만 for_each로 만든다(off면 0개).
         module = (ROOT / "modules/github-repo-settings/main.tf").read_text(encoding="utf-8")
-        self.assertIn("if rs.enabled", module)
+        self.assertIn("if cfg.rulesets_enabled && rs.enabled", module)
         self.assertIn('resource "github_repository_ruleset" "extra" {\n  for_each    = local.extra_rulesets', module)
 
 
