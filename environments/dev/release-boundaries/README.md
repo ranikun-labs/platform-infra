@@ -26,7 +26,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 ## Beta 권한 경계 (#73, 신규 생성)
 
 `dev-platform-beta-lambda`(`/dev-boundary/`)는 DevAI 베타 Lambda 역할 4종만의 상한이다. 공유 `dev-platform-lambda`는 바꾸지 않는다(U-10 역할이 쓰므로 베타 권한을 넣으면 안 된다).
-- 베타 테이블 `dev-platform-devai-beta`: GetItem, PutItem, UpdateItem만(인덱스 없음).
+- 베타 테이블 `dev-platform-devai-beta`: GetItem, PutItem, UpdateItem, Scan, DeleteItem만(테이블 ARN만, 인덱스 없음). Scan·DeleteItem 상한은 운영자(operator) 전용이다. apply·invite_accept·signup_link 역할 정책은 Scan·DeleteItem을 명시적으로 Deny하므로 실효 권한은 역할 정책 ∩ 경계다.
 - SES: SendEmail, SendRawEmail만. 식별자 `notify.ranikunlabs.com`과 구성 세트 `dev-platform-beta-invite`에 한정하고 `ses:FromAddress = invite@notify.ranikunlabs.com`을 건다.
 - CloudWatch Logs: `/aws/lambda/dev-platform-devai-beta-*:*`에 대한 CreateLogStream, PutLogEvents만.
 - 출력 `beta_lambda_boundary_arn`을 platform root의 `beta_permissions_boundary_arn`에 넣는다. 관리자 로컬 apply 전용이며 Owner 승인 게이트다. CI는 이 root를 apply하지 않는다.
