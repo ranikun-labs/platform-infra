@@ -153,6 +153,14 @@ locals {
         Resource = ["*"]
       },
       {
+        # RPL-537: the operator (SSO) path never starts the DB bootstrap task (shared-db-admin injected there only).
+        # Explicit Deny so a later Allow or boundary edit cannot open it. Normal CLI RunTask is a separate PR.
+        Sid      = "DenyBootstrapTaskLaunch"
+        Effect   = "Deny"
+        Action   = ["ecs:RunTask", "ecs:StartTask", "ecs:ExecuteCommand", "iam:PassRole"]
+        Resource = ["*"]
+      },
+      {
         # No role chaining from this role.
         Sid      = "DenyRoleChaining"
         Effect   = "Deny"

@@ -105,7 +105,7 @@ run "on_creates_role_policy_and_seven_parameters" {
   }
 
   assert {
-    condition     = alltrue([for sid in ["DenyTargetParamWrite", "DenyIam", "DenyRoleChaining", "DenyProdNamedResources"] : anytrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid == sid && s.Effect == "Deny"])])
+    condition     = alltrue([for sid in ["DenyTargetParamWrite", "DenyIam", "DenyRoleChaining", "DenyProdNamedResources", "DenyBootstrapTaskLaunch"] : anytrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid == sid && s.Effect == "Deny"])])
     error_message = "The four explicit Deny statements must be present."
   }
 
@@ -115,6 +115,18 @@ run "on_creates_role_policy_and_seven_parameters" {
       s.Resource == ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/*"]
     )])
     error_message = "SSM write Deny must cover the seven write actions on the devai-grant path."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyBootstrapTaskLaunch" || (
+      sort(s.Action) == sort(["ecs:RunTask", "ecs:StartTask", "ecs:ExecuteCommand", "iam:PassRole"]) && s.Resource == ["*"] && s.Effect == "Deny"
+    )])
+    error_message = "RPL-537: the operator role must explicitly deny RunTask, StartTask, ExecuteCommand and PassRole (bootstrap task is not reachable from the SSO path)."
+  }
+
+  assert {
+    condition     = !anytrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" && anytrue([for a in try(s.Action, []) : can(regex("^(ecs:|iam:PassRole)", a))])])
+    error_message = "RPL-537: no Allow statement in the operator policy may grant ECS task launch or iam:PassRole."
   }
 
   assert {
