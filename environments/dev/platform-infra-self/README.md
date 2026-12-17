@@ -265,6 +265,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 3. §4 선행 조건 3가지를 읽기로 확인한다. dev 브랜치는 Terraform이 만들었으므로 수동 생성 단계는 없다.
 4. 3단계 plan(change 1)을 보고 apply한다. 3단계 plan에 `dev_source_sha`를 계속 넣는다(stage 3 precondition은 없지만 dev 생성 리소스 주소를 유지한다).
 5. 3단계 후 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`가 dev인지 확인한다.
+- 2단계 복구: protect-dev는 ruleset 제거(Terraform 코드에서 빼고 apply)로 되돌릴 수 있다. dev 브랜치 삭제는 되돌리기 어려우므로 별도 Owner 승인을 받은 뒤에만 한다.
 - main 전용 워크플로(`github.ref == refs/heads/main`)는 영향이 없다. `workflow_dispatch`는 `ref=main`으로 실행한다는 운영 규칙을 지킨다.
 
 ## 8. 4단계 (protect-develop import)
