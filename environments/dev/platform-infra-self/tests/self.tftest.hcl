@@ -11,6 +11,13 @@ run "stage1_protect_main_matches_live" {
     stage = 1
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -80,6 +87,13 @@ run "stage2_protect_dev_targets_dev_only" {
     dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -127,6 +141,13 @@ run "stage2_dev_branch_from_main_pinned_sha" {
     dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -158,6 +179,13 @@ run "stage2_requires_source_sha" {
     stage = 2
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -173,6 +201,13 @@ run "stage2_requires_source_sha" {
 
 run "stage1_has_no_dev_branch" {
   command = plan
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
 
   override_resource {
     target = github_repository_ruleset.protect_main
@@ -196,6 +231,13 @@ run "invalid_source_sha_rejected" {
     dev_source_sha = "main"
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -215,6 +257,13 @@ run "stage3_rejected_without_owner_approval" {
   variables {
     stage          = 3
     dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
   }
 
   override_resource {
@@ -238,6 +287,13 @@ run "stage4_rejected_without_owner_approval" {
     dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -251,12 +307,19 @@ run "stage4_rejected_without_owner_approval" {
   ]
 }
 
-run "stage2_unapproved_sha_rejected" {
+run "stage2_sha_not_main_head_rejected" {
   command = plan
 
   variables {
     stage          = 2
     dev_source_sha = "0123456789abcdef0123456789abcdef01234567"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
   }
 
   override_resource {
@@ -279,6 +342,13 @@ run "stage1_default_branch_is_main" {
     stage = 1
   }
 
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
   override_resource {
     target = github_repository_ruleset.protect_main
   }
@@ -295,6 +365,13 @@ run "stage1_default_branch_is_main" {
 
 run "default_stage_is_one" {
   command = plan
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
 
   override_resource {
     target = github_repository_ruleset.protect_main
@@ -315,6 +392,13 @@ run "invalid_stage_rejected" {
 
   variables {
     stage = 5
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
   }
 
   override_resource {

@@ -37,7 +37,7 @@ terraform init \
   -backend-config="bucket=<DEV state 버킷 이름>" \
   -backend-config="region=<버킷 리전>" \
   -input=false
-terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner 확정 SHA>" -var="approved_dev_source_sha=<같은 SHA>" -input=false -no-color
+terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner가 확인한 main HEAD SHA>" -input=false -no-color
 ```
 
 - `dev_source_sha`는 stage 2 이상에서 필수다. stage 1에서는 넣지 않아도 된다.
@@ -50,7 +50,7 @@ terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner 확정 SHA>" -v
 | stage | 변경 | 선행 조건 | 기대 plan | 확인할 것 |
 | --- | --- | --- | --- | --- |
 | 1 | protect-main(28547545) import, include `~DEFAULT_BRANCH` → `refs/heads/main`, 기본 브랜치 import(main) | 이 PR 병합, 실측 JSON 보존(§5 1단계) | **import 2 / change 1 / create 0 / destroy 0** | change는 include 하나만. 나머지 규칙·파라미터는 그대로. |
-| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) + dev 브랜치 생성(`source_branch = main`, `source_sha = dev_source_sha` = `approved_dev_source_sha`) | 1단계 apply 후 protect-main 실측 확인, Owner 시작 SHA 확정, 조상 확인(§7) | **create 2 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 protect-dev 뒤에 만들어진다(depends_on). |
+| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) + dev 브랜치 생성(`source_branch = main`, `source_sha = dev_source_sha` = 실제 main HEAD) | 1단계 apply 후 protect-main 실측 확인, #101 병합, main HEAD 확인(§7) | **create 2 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 protect-dev 뒤에 만들어진다(depends_on). |
 | 3 (현재 실행 불가) | 기본 브랜치를 dev로 변경 | 별도 Owner 승인 + 별도 PR. 이 코드에서는 `stage` validation이 3을 거부하고 `default_branch`는 `"main"` 고정이다 | - | 이 PR에는 기본 브랜치 변경 경로가 없다. |
 | 4 (현재 실행 불가) | protect-develop(28547607) import만 | 별도 Owner 승인 + 별도 PR. `stage` validation이 4를 거부한다 | - | 리소스 정의(주소)는 유지한다. |
 | 4b(별도 PR) | protect-develop 삭제 | 4단계 import 후 Owner 별도 승인 | destroy 1 | 이 PR에는 없다. `removed` 블록으로 따로 한다. |
@@ -259,25 +259,19 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 
 이 PR로 실행 가능한 단계는 1과 2뿐이다. 기본 브랜치 전환(3)과 protect-develop import(4)는 별도 Owner 승인 후 별도 PR로 연다.
 
-### dev 시작점 선택 (Owner 결정 대기)
+### dev 시작점 (Owner 확정: #101 병합 후 검증된 최신 main HEAD)
 
-| 방식 | 시작 SHA | 결과 |
-| --- | --- | --- |
-| (a) | #99 병합 커밋 `8676047c33e479b84749fa39d384a1ef13e39540` (현재 `approved_dev_source_sha` 기본값) | dev에 #101 자체가 빠진다. 첫 dev→main 승격 때 main이 dev보다 앞선 상태가 된다(main에만 있는 커밋을 먼저 dev로 가져와야 한다). |
-| (b) 검수자 추천 | #101 병합 이후의 main HEAD | dev와 main이 같은 지점에서 시작한다. Apply 직전에 Owner가 그 SHA를 확정하고 `-var="approved_dev_source_sha=<SHA>"`로 넣는다. |
-
-- 기본값 8676047은 Owner 결정 없이 바꾸지 않는다.
+- 시작 SHA는 코드에 하드코딩하지 않는다. Owner가 Apply 직전에 확인한 SHA를 `dev_source_sha`로 넣는다.
+- plan은 `data.github_branch.main`으로 실제 main HEAD를 읽고, 입력값과 다르면 precondition으로 실패한다.
 
 ### 순서
 
-0. Owner가 시작 SHA(방식 a 또는 b)를 확정한다.
-1. 확정 SHA가 main의 조상(또는 main HEAD 자신)인지 읽기로 확인한다. 아니면 멈춘다.
-   - `git fetch origin main && git merge-base --is-ancestor <SHA> origin/main && echo OK`
-   - 또는 `gh api repos/ranikun-labs/platform-infra/compare/<SHA>...main --jq .status`가 `ahead` 또는 `identical`
-2. `-var="stage=2" -var="dev_source_sha=<SHA>" -var="approved_dev_source_sha=<SHA>"`로 plan한다. 두 값이 다르면 precondition이 plan을 막는다.
-3. 실제 plan은 Owner가 로컬에서 실행한다. 기대 plan은 **create 2(protect-dev, dev) / change 0 / destroy 0**이다. 그 밖의 변경(protect-main 변경, stage 1 리소스 생성 포함)이 나오면 apply하지 않고 멈춘다.
-4. Owner가 로컬에서 apply한다.
-5. §6 효력 확인: protect-dev 규칙과 `rules/branches/dev`를 읽는다. 기본 브랜치가 main 그대로인지 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`로 확인한다.
+1. #101을 병합한다(Owner 승인 한시 부트스트랩 예외, base main).
+2. Merge SHA와 main HEAD를 확인한다: `gh api repos/ranikun-labs/platform-infra/git/ref/heads/main --jq .object.sha`. 두 값이 같거나, Merge SHA가 main HEAD의 조상인지 확인한다.
+3. 확인한 main HEAD를 `-var="stage=2" -var="dev_source_sha=<40자리 SHA>"`로 넣는다.
+4. 실제 plan은 Owner가 로컬에서 실행한다. **2 add / 0 change / 0 destroy**(protect-dev, dev)가 아니면 중단한다. protect-main 변경, stage 1 리소스 생성이 나와도 중단한다.
+5. Owner가 로컬에서 apply한다.
+6. GitHub에서 다시 조회해 확인한다: `gh api repos/ranikun-labs/platform-infra/branches/dev --jq .commit.sha`(입력 SHA와 같아야 한다), `gh api repos/ranikun-labs/platform-infra/rules/branches/dev`(protect-dev 규칙), `gh api repos/ranikun-labs/platform-infra --jq .default_branch`(main 그대로).
 
 ### 복구
 

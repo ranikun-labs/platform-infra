@@ -77,6 +77,15 @@ resource "github_repository_ruleset" "protect_dev" {
   }
 }
 
+# ---- main HEAD 실측 (2단계에서만 읽는다) ----------------------------------------------------------
+# dev 시작점은 코드에 하드코딩하지 않는다. Owner 입력(dev_source_sha)과 실제 main HEAD가 같은지 plan에서 확인한다.
+data "github_branch" "main" {
+  count = var.stage >= 2 ? 1 : 0
+
+  repository = local.repository
+  branch     = "main"
+}
+
 # ---- dev 브랜치 (2단계 생성, main의 고정 SHA에서) -----------------------------------------------------
 # 순서: protect-dev가 먼저 생겨야 dev가 보호 없이 존재하는 창이 없다(depends_on). 시작점은 main의 dev_source_sha 커밋이다.
 # 기본 브랜치는 3단계 전까지 main이므로 이 리소스는 default_branch를 바꾸지 않는다.
@@ -99,10 +108,10 @@ resource "github_branch" "dev" {
       error_message = "stage 2는 dev_source_sha(main의 40자리 커밋 SHA)가 필요하다. Owner가 확정한 승인 SHA를 넣는다."
     }
 
-    # 형식 검사만으로는 임의 커밋을 막지 못한다. Owner가 확정한 승인 SHA와 정확히 같아야 한다.
+    # 형식 검사만으로는 임의 커밋을 막지 못한다. plan 시점에 실제 main HEAD를 읽어 입력값과 같아야 한다.
     precondition {
-      condition     = var.dev_source_sha == var.approved_dev_source_sha
-      error_message = "dev_source_sha가 승인 SHA(approved_dev_source_sha)와 다르다. Owner 확정 SHA만 dev 시작점으로 쓸 수 있다."
+      condition     = var.dev_source_sha == data.github_branch.main[0].sha
+      error_message = "dev_source_sha가 현재 main HEAD와 다르다. #101 병합 후 Owner가 확인한 main HEAD SHA를 넣는다."
     }
   }
 }
