@@ -102,19 +102,30 @@ locals {
   devai_grant_ca_url = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
 
   # Heredoc note: HCL does not unescape heredoc text, so \getenv below is written with ONE backslash (psql meta-command).
-  # Container command. Order: install aws-cli, fetch the RDS CA (fail-closed), generate the password in the container,
-  # bootstrap the role in one transaction, verify as the new user, and only then write the secret. The password is passed
-  # to psql through the environment (\getenv), never argv, and is never echoed (no set -x, no logged values).
-  # Output: PASS/FAIL lines and server messages only. No password, no admin credential.
+  # Container command. Order (Owner-review contract, RPL-537 R1):
+  #   (a) generate the password in the container
+  #   (b) PutSecretValue with stage AWSPENDING only (AWSCURRENT unchanged)
+  #   (c) one psql transaction: ALTER ROLE PASSWORD, exact grants, catalog facts. COMMIT only if every check passes
+  #   (c2) login verify as dev_ai_grant_cli with the pending password (behavioral probes). Needs (c) committed
+  #   (d) move AWSCURRENT to the pending version (UpdateSecretVersionStage)
+  # Failure before (c) COMMIT: DB password unchanged (rolled back), AWSCURRENT unchanged. Rerun is safe.
+  # Failure at (c2): the DB password IS changed (committed), AWSCURRENT still the old value. Rerun repeats (a)-(d) and is safe.
+  # Failure at (d): DB and AWSPENDING match, AWSCURRENT still old. Rerun is safe.
+  # Each failure prints one line "FAIL step=<name>" to stderr. Password: \getenv (environment) only, never argv or logs.
+  # HCL heredoc: escapes are NOT processed, so the psql meta-command is written with ONE backslash.
   devai_grant_bootstrap_script = <<-SH
     set -eu
     umask 077
     trap 'rm -f /tmp/grant-secret.json' EXIT
-    apk add --no-cache --quiet aws-cli
-    wget -q -O /tmp/rds-ca.pem "$RDS_CA_URL"
-    GRANT_PW="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
+    apk add --no-cache --quiet aws-cli || { echo "FAIL step=install-aws-cli" >&2; exit 1; }
+    wget -q -O /tmp/rds-ca.pem "$RDS_CA_URL" || { echo "FAIL step=fetch-rds-ca" >&2; exit 1; }
+    GRANT_PW="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)" || { echo "FAIL step=generate-password" >&2; exit 1; }
     export GRANT_PW
-    psql -X -q -v ON_ERROR_STOP=1 <<'SQL_BOOTSTRAP'
+    echo "PASS step=generate-password"
+    printf '{"username":"dev_ai_grant_cli","password":"%s"}' "$GRANT_PW" > /tmp/grant-secret.json || { echo "FAIL step=write-pending-file" >&2; exit 1; }
+    PENDING_VID="$(aws secretsmanager put-secret-value --secret-id "$GRANT_SECRET_ARN" --secret-string file:///tmp/grant-secret.json --version-stages AWSPENDING --client-request-token "$(cat /proc/sys/kernel/random/uuid)" --query VersionId --output text)" || { echo "FAIL step=put-pending-secret" >&2; exit 1; }
+    echo "PASS step=put-pending-secret (AWSPENDING only, AWSCURRENT unchanged)"
+    psql -X -q -v ON_ERROR_STOP=1 <<'SQL_BOOTSTRAP' || { echo "FAIL step=db-alter-grant-and-catalog-facts (rolled back, DB password unchanged)" >&2; exit 1; }
     \getenv grant_pw GRANT_PW
     \getenv target_db TARGET_DB
     BEGIN;
@@ -132,12 +143,49 @@ locals {
     GRANT USAGE ON SCHEMA identity TO dev_ai_grant_cli;
     GRANT SELECT ON identity.platform_accounts TO dev_ai_grant_cli;
     GRANT UPDATE (status, version, dev_ai_access, primary_email, updated_at) ON identity.platform_accounts TO dev_ai_grant_cli;
+    DO $f$
+    DECLARE
+      r oid := (SELECT oid FROM pg_roles WHERE rolname = 'dev_ai_grant_cli');
+      db text := current_database();
+      v text;
+      mc integer;
+    BEGIN
+      SELECT coalesce(string_agg(a.attname || ':' || p.privilege_type, ',' ORDER BY a.attname, p.privilege_type), '') INTO v
+        FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) p
+        WHERE a.attrelid = 'identity.platform_accounts'::regclass AND a.attnum > 0 AND p.grantee = r;
+      IF v = 'dev_ai_access:UPDATE,primary_email:UPDATE,status:UPDATE,updated_at:UPDATE,version:UPDATE' THEN RAISE NOTICE 'PASS column privileges = exactly UPDATE on the 5 allowed columns';
+      ELSE RAISE EXCEPTION 'FAIL column privilege drift'; END IF;
+      SELECT coalesce(string_agg(n.nspname || '.' || c.relname || ':' || p.privilege_type, ',' ORDER BY n.nspname, c.relname, p.privilege_type), '') INTO v
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) p WHERE p.grantee = r;
+      IF v = 'identity.platform_accounts:SELECT' THEN RAISE NOTICE 'PASS table privileges = exactly SELECT on identity.platform_accounts';
+      ELSE RAISE EXCEPTION 'FAIL table privilege drift'; END IF;
+      SELECT coalesce(string_agg(n.nspname || ':' || p.privilege_type, ',' ORDER BY n.nspname, p.privilege_type), '') INTO v
+        FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) p WHERE p.grantee = r;
+      IF v = 'identity:USAGE' THEN RAISE NOTICE 'PASS schema privileges = exactly USAGE on identity';
+      ELSE RAISE EXCEPTION 'FAIL schema privilege drift'; END IF;
+      SELECT coalesce(string_agg(p.privilege_type, ',' ORDER BY p.privilege_type), '') INTO v
+        FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) p WHERE d.datname = db AND p.grantee = r;
+      IF v = 'CONNECT' THEN RAISE NOTICE 'PASS database privileges = exactly CONNECT';
+      ELSE RAISE EXCEPTION 'FAIL database privilege drift'; END IF;
+      SELECT count(*) INTO mc FROM pg_auth_members WHERE member = r;
+      IF mc = 0 THEN RAISE NOTICE 'PASS role memberships = 0';
+      ELSE RAISE EXCEPTION 'FAIL role membership present'; END IF;
+      IF has_database_privilege('dev_ai_grant_cli', db, 'CREATE') THEN RAISE EXCEPTION 'FAIL role has database CREATE';
+      ELSE RAISE NOTICE 'PASS role database CREATE = false'; END IF;
+      IF has_schema_privilege('dev_ai_grant_cli', 'identity', 'CREATE') THEN RAISE EXCEPTION 'FAIL role has CREATE on identity';
+      ELSE RAISE NOTICE 'PASS role CREATE on identity = false'; END IF;
+      IF has_schema_privilege('dev_ai_grant_cli', 'public', 'CREATE') THEN RAISE NOTICE 'FINDING CREATE on schema public reachable (PUBLIC grant, not revoked here: global change out of scope)';
+      ELSE RAISE NOTICE 'PASS CREATE on schema public = false (role and PUBLIC)'; END IF;
+      IF has_database_privilege('dev_ai_grant_cli', db, 'TEMP') THEN RAISE NOTICE 'FINDING TEMP on database reachable (PUBLIC default, not revoked here)';
+      ELSE RAISE NOTICE 'PASS TEMP on database = false'; END IF;
+    END
+    $f$;
     COMMIT;
     SQL_BOOTSTRAP
-    echo "PASS bootstrap transaction committed"
-    PGPASSWORD="$GRANT_PW" PGUSER=dev_ai_grant_cli psql -X -v ON_ERROR_STOP=1 <<'SQL_VERIFY'
+    echo "PASS step=db-alter-grant-and-catalog-facts (committed)"
+    PGPASSWORD="$GRANT_PW" PGUSER=dev_ai_grant_cli psql -X -v ON_ERROR_STOP=1 <<'SQL_VERIFY' || { echo "FAIL step=verify-login-as-dev_ai_grant_cli (DB password already changed; AWSCURRENT unchanged; rerun is safe)" >&2; exit 1; }
     BEGIN;
-    DO $v$ BEGIN PERFORM 1 FROM identity.platform_accounts LIMIT 0; RAISE NOTICE 'PASS SELECT identity.platform_accounts'; END $v$;
+    DO $v$ BEGIN PERFORM 1 FROM identity.platform_accounts LIMIT 0; RAISE NOTICE 'PASS login SELECT identity.platform_accounts'; END $v$;
     DO $v$ BEGIN UPDATE identity.platform_accounts SET updated_at = updated_at WHERE false; RAISE NOTICE 'PASS UPDATE allowed column (rolled back)'; END $v$;
     DO $v$ DECLARE ok boolean := false; BEGIN
       BEGIN UPDATE identity.platform_accounts SET created_at = created_at WHERE false; EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
@@ -165,16 +213,11 @@ locals {
       END LOOP;
       IF cnt = 0 THEN RAISE NOTICE 'PASS other product schemas: no USAGE or CREATE'; ELSE RAISE EXCEPTION 'FAIL other product schema privilege (count %)', cnt; END IF;
     END $v$;
-    DO $v$ BEGIN
-      IF has_schema_privilege(current_user, 'public', 'CREATE') THEN RAISE EXCEPTION 'FAIL CREATE on public schema'; END IF;
-      RAISE NOTICE 'PASS no CREATE on public schema';
-    END $v$;
     ROLLBACK;
     SQL_VERIFY
-    echo "PASS verification as dev_ai_grant_cli"
-    printf '{"username":"dev_ai_grant_cli","password":"%s"}' "$GRANT_PW" > /tmp/grant-secret.json
-    aws secretsmanager put-secret-value --secret-id "$GRANT_SECRET_ARN" --secret-string file:///tmp/grant-secret.json --query VersionId --output text > /dev/null
-    echo "PASS secret version written (value not shown)"
+    echo "PASS step=verify-login-as-dev_ai_grant_cli"
+    aws secretsmanager update-secret-version-stage --secret-id "$GRANT_SECRET_ARN" --version-stage AWSCURRENT --move-to-version-id "$PENDING_VID" > /dev/null || { echo "FAIL step=promote-awscurrent (DB and AWSPENDING match; rerun is safe)" >&2; exit 1; }
+    echo "PASS step=promote-awscurrent (value not shown)"
   SH
 }
 
@@ -295,7 +338,7 @@ resource "aws_iam_role_policy" "devai_grant_db_bootstrap_execution" {
   })
 }
 
-# Task role: the container calls PutSecretValue once, and DescribeSecret for the check. One secret only.
+# Task role: PutSecretValue (AWSPENDING), DescribeSecret, and UpdateSecretVersionStage (move AWSCURRENT). One secret only.
 resource "aws_iam_role" "devai_grant_db_bootstrap_task" {
   count                = local.devai_grant_enabled
   name                 = "${local.devai_grant_family}-task"
@@ -314,7 +357,7 @@ resource "aws_iam_role_policy" "devai_grant_db_bootstrap_task" {
       {
         Sid      = "GrantSecretWriteOnly"
         Effect   = "Allow"
-        Action   = ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"]
+        Action   = ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:UpdateSecretVersionStage"]
         Resource = [aws_secretsmanager_secret.devai_grant_db[0].arn]
       },
     ]

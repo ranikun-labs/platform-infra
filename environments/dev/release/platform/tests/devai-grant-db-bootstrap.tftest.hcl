@@ -206,8 +206,8 @@ run "task_role_is_one_secret_write" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Action == ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"] && jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"]
-    error_message = "Task role may only PutSecretValue and DescribeSecret on the one grant secret."
+    condition     = jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Action == ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:UpdateSecretVersionStage"] && jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"]
+    error_message = "Task role may only PutSecretValue, DescribeSecret and UpdateSecretVersionStage on the one grant secret."
   }
 
   assert {
@@ -261,4 +261,91 @@ run "reject_admin_arn_without_suffix" {
   }
 
   expect_failures = [var.devai_grant_db_bootstrap]
+}
+
+# RPL-537 R1: script ordering contract. Each marker must occur exactly once; order is checked by splitting on the next marker.
+# Order: (b) PutSecretValue AWSPENDING -> (c) psql bootstrap COMMIT -> (c2) login verify -> (d) move AWSCURRENT.
+run "bootstrap_script_order_contract" {
+  command = apply
+
+  variables {
+    devai_grant_db_bootstrap_enabled = true
+    devai_grant_db_bootstrap = {
+      admin_secret_arn     = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
+      vpc_id               = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4        = "10.0.0.0/16"
+      subnet_ids           = ["subnet-0123456789abcdef0"]
+      db_security_group_id = "sg-0123456789abcdef0"
+      db_host              = "dev-shared.cluster-example.us-east-1.rds.amazonaws.com"
+      db_name              = "app"
+    }
+  }
+
+  override_resource {
+    target = aws_secretsmanager_secret.devai_grant_db[0]
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"
+    }
+  }
+
+  override_resource {
+    target = aws_iam_role.devai_grant_db_bootstrap_execution[0]
+    values = {
+      arn = "arn:aws:iam::123456789012:role/dev-devai-grant-db-bootstrap-execution"
+    }
+  }
+
+  override_resource {
+    target = aws_iam_role.devai_grant_db_bootstrap_task[0]
+    values = {
+      arn = "arn:aws:iam::123456789012:role/dev-devai-grant-db-bootstrap-task"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.devai_grant_db_bootstrap[0]
+    values = {
+      arn  = "arn:aws:logs:us-east-1:123456789012:log-group:/ecs/dev-devai-grant-db-bootstrap"
+      name = "/ecs/dev-devai-grant-db-bootstrap"
+    }
+  }
+
+  assert {
+    condition     = length(split("--version-stages AWSPENDING", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2 && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSCURRENT")
+    error_message = "The first secret write must be PutSecretValue with stage AWSPENDING only (never AWSCURRENT)."
+  }
+
+  assert {
+    condition = alltrue([
+      for m in ["put-secret-value", "<<'SQL_BOOTSTRAP'", "<<'SQL_VERIFY'", "update-secret-version-stage"] :
+      length(split(m, jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2
+    ])
+    error_message = "Each ordering marker (put-secret-value, SQL_BOOTSTRAP, SQL_VERIFY, update-secret-version-stage) must occur exactly once in the script."
+  }
+
+  assert {
+    condition     = strcontains(split("<<'SQL_BOOTSTRAP'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "put-secret-value") && strcontains(split("<<'SQL_VERIFY'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "<<'SQL_BOOTSTRAP'") && strcontains(split("update-secret-version-stage", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "<<'SQL_VERIFY'")
+    error_message = "Order must be PutSecretValue (AWSPENDING) -> psql bootstrap -> login verify -> UpdateSecretVersionStage (AWSCURRENT)."
+  }
+
+  assert {
+    condition     = strcontains(split("<<'SQL_VERIFY'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "COMMIT;") && !strcontains(split("COMMIT;", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "identity.platform_accounts LIMIT 0")
+    error_message = "The DB transaction must COMMIT before the login verify, and the grant transaction must hold only grants and catalog facts (no login probes)."
+  }
+
+  assert {
+    condition = alltrue([
+      for m in ["FAIL step=put-pending-secret", "FAIL step=db-alter-grant-and-catalog-facts", "FAIL step=verify-login-as-dev_ai_grant_cli", "FAIL step=promote-awscurrent"] :
+      strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
+    ])
+    error_message = "Every failure must print a named FAIL step."
+  }
+
+  assert {
+    condition = alltrue([
+      for m in ["PASS column privileges = exactly UPDATE on the 5 allowed columns", "PASS table privileges = exactly SELECT on identity.platform_accounts", "PASS schema privileges = exactly USAGE on identity", "PASS database privileges = exactly CONNECT", "PASS role memberships = 0", "PASS role CREATE on identity = false", "FINDING CREATE on schema public reachable", "FINDING TEMP on database reachable"] :
+      strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
+    ])
+    error_message = "Catalog facts (column, table, schema, database, memberships, CREATE, PUBLIC findings) must be checked in the admin transaction."
+  }
 }
