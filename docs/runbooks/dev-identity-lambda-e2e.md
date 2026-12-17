@@ -1,0 +1,86 @@
+# DEV Identity Lambda: 배포 준비와 E2E 실행 조건 (RPL-446, Draft)
+
+목표: Dev AI Open Beta의 DEV E2E(가입, 이메일 인증, 로그인, OAuth 동의, MCP 도구 호출, 갱신, 로그아웃·회수)를 돌릴 수 있게 Identity Lambda의 DEV 인프라를 준비한다.
+
+현재 상태: Terraform 후보 코드(`environments/dev/identity-lambda`)만 있다. Apply, Secret 값 주입, 배포, DB Cutover는 하지 않았다. 실제 E2E 성공 전까지 출시 판정은 BLOCKED다.
+
+## 1. 이 루트가 하는 일, 하지 않는 일
+
+| 구분 | 내용 |
+|---|---|
+| 재사용 (관리 안 함) | 계정 상태 테이블, handoff 테이블, DEV HTTP API(devai), SES 검증 신원, dev-boundary 정책 |
+| 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 2개, API 통합·경로·호출 권한 |
+| 선택 신규 | `create_identity_table=true`일 때 `dev-platform-identity`(pk/sk, TTL, PITR, 삭제 방지) |
+| 도입 안 함 | NAT, ElastiCache, VPC 연결, 상시 실행 서버 |
+| 기본값 | `identity_lambda_enabled=false`면 아무것도 계획하지 않는다 |
+
+재사용 테이블 이름은 조사 결과(RPL-446 제안서)에서 가져왔고 이 저장소 코드에는 없다. plan 전에 실제 DEV 계정과 대조한다(UNKNOWN).
+
+## 2. 시작 전 필요한 값 (Owner·운영 세션)
+
+| 값 | 상태 |
+|---|---|
+| Lambda zip (`./gradlew -p platform-core :app:lambdaZip`)와 SHA-256(base64) | platform-services PR 107 병합 후 생성. 배포 경로(직접 zip 또는 S3)는 UNKNOWN |
+| `account_status_clock_skew_seconds` | Owner 결정. 앱에 기본값이 없어 미설정이면 시작 실패 |
+| `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
+| `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
+| `ses_identity_arn`, `ses_from_address` | 현재 코드에 SES 호출부가 없다. 이메일 발송 기능 병합 시 설정 |
+| `frontend_origins` | 실제 값 UNKNOWN. CORS는 API 소유자와 앱 설정 단계에서 적용 |
+| Dev AI 서명 키·Upstash 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
+| 이메일 HMAC 키 | 서명 키와 분리해야 한다. Secret 이름·주입 방식은 계약 발효 후 확정 (UNKNOWN) |
+| JWT 등 비밀값을 앱이 읽는 방식 | 런북은 환경값에서 읽는다고 적었으나 SnapStart는 init 시점 값을 고정한다. 실행 시점 조회 방식은 앱 쪽 결정 필요 (UNKNOWN) |
+
+## 3. 순서
+
+1. 계약 발효(#119)와 platform-services #104·#106·#107 병합 확인. 미발효 계약에 의존하는 코드는 활성화하지 않는다.
+2. 운영 세션: dev-boundary 정책 생성, (필요 시) 신규 테이블 허용 범위 확인.
+3. 이 PR 병합 후 Terraform plan 실행(아래 명령). 결과를 Owner가 검토.
+4. Owner Gate: Apply.
+5. Owner Gate: Secret 값 주입(서명 키, Upstash).
+6. Lambda zip 업로드·새 버전 게시(SnapStart는 게시 버전에만 적용). alias가 새 버전을 가리키는지 확인.
+7. SnapStart 복원 시험: 복원 후 `SecureRandom`·UUID·nonce가 요청마다 새로 생성되는지, DynamoDB 연결이 복원 후 정상인지 확인.
+8. API 경로 스모크 시험 → E2E.
+
+## 4. 명령 (실행하지 않았다)
+
+```bash
+cd environments/dev/identity-lambda
+terraform init -backend-config="bucket=<state-bucket>" -backend-config="region=<region>"
+terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
+  -var identity_lambda_enabled=true -var lambda_filename=<zip> -var lambda_source_code_hash=<b64-sha256> \
+  -var account_status_clock_skew_seconds=<n> -var api_id=<id> -out=identity.tfplan
+```
+
+자격 증명이 없어 plan은 NOT_RUN이다. 로컬 검증은 `terraform fmt -check -recursive`, `init -backend=false`, `validate`, `test`(mock provider)까지다.
+
+## 5. E2E 검증 단계 (배포 후)
+
+| 단계 | 확인 | 합격 기준 |
+|---|---|---|
+| 가입 | 가입 API 호출 | 계정 생성, 중복 가입은 거부 |
+| 이메일 인증 | DEV 인증 코드 발송 → 확인 | 이메일 평문이 로그·감사 기록에 남지 않음 |
+| 로그인 | 로그인 API | Access Token(30분 수명), Refresh Token은 HttpOnly·Secure 쿠키 |
+| OAuth 동의 | consent token → confirm | 동의 토큰 1회만 사용 가능 |
+| MCP 도구 호출 | Bearer Access Token으로 호출 | Gateway 통과, 허용 도구만 성공 |
+| 갱신 | Refresh 회전 | 이전 Refresh 재사용 시 Family 거부 |
+| 로그아웃·회수 | 현재 Family 로그아웃, 계정 회수 | 이후 호출 거부 |
+| 격리 | Finance·Carelog·MCP 세션 경로 | 변경 없음 (경로는 `/api/v1/auth/dev-ai/` 아래로 제한) |
+
+경로는 PR 107 기준 값이다. 최종 경로는 발효된 계약을 따른다.
+
+## 6. 롤백
+
+- `identity_lambda_enabled=false` 후 apply(Owner Gate)는 Lambda·역할·Secret 껍데기를 제거한다. Secret은 복구 대기 7일.
+- 신규 identity 테이블은 삭제 방지와 `prevent_destroy`가 걸려 있다. 삭제는 별도 Owner Gate다.
+- API 경로만 끄려면 `api_route_keys=[]`.
+
+## 7. Gateway Redis 확인 (읽기 전용, 실제 접속 안 함)
+
+- 설정상 존재: Gateway는 `PLATFORM_GATEWAY_REDIS_HOST/PORT/KEY_PREFIX/TLS_ENABLED`를 사용한다(platform-services `gateway-app` application.yml). DEV dual-auth 옵트인은 이 키가 있어야 통과한다(`environments/dev/platform/services.tf`).
+- DEV Valkey는 `enable_valkey` 기본 false로 꺼져 있다(`environments/dev/shared`). 관리형 Valkey는 TLS 필수이며 Core Identity 클라이언트의 TLS 지원이 검증되지 않아 켜지 않는 것으로 문서화되어 있다.
+- Upstash는 이 저장소에서 설정·변수·Secret 이름이 발견되지 않았다. 이 PR이 Secret 껍데기(`ranikun/dev/identity/upstash`)를 추가한다.
+- 실제 연결 가능 여부: UNKNOWN (접속 시도하지 않음).
+
+## 8. RPL-536 POC 잔여 리소스
+
+이 저장소 코드에서 RPL-536 또는 POC 리소스는 찾지 못했다. 삭제 후보 없음. 계정 쪽 잔여 리소스는 실제 계정 조회가 필요하다(UNKNOWN). 삭제는 하지 않았다.

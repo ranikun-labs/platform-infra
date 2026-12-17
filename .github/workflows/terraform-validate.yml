@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, finance-bootstrap, ecs-wake, release/platform, release/carelog, release/finance]
+        root: [shared, platform, carelog, finance, finance-bootstrap, ecs-wake, identity-lambda, release/platform, release/carelog, release/finance]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
