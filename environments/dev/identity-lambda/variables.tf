@@ -90,20 +90,17 @@ variable "account_status_clock_skew_seconds" {
 }
 
 variable "extra_environment" {
-  description = "Additional NON-secret environment variables (allow-list: PLATFORM_* only). Values are fixed into the SnapStart snapshot. Secrets stay in Secrets Manager."
+  description = "Additional NON-secret environment variables. EXACT allow-list of keys; the list is currently EMPTY because no extra key is needed (the required keys are set by this root). Spring relaxed binding makes pattern-based allow or deny lists bypassable, so a needed key must be added to the exact list in this validation in a reviewed change. Values are fixed into the SnapStart snapshot. Secrets stay in Secrets Manager."
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.extra_environment) : can(regex("^PLATFORM_[A-Z0-9_]+$", k))])
-    error_message = "extra_environment keys must match ^PLATFORM_[A-Z0-9_]+$ (JAVA_TOOL_OPTIONS, SPRING_APPLICATION_JSON and similar are not allowed)."
+    # Exact key list, no regex. Empty on purpose.
+    condition     = alltrue([for k in keys(var.extra_environment) : contains(tolist([]), k)])
+    error_message = "extra_environment accepts only keys from the exact allow-list, which is empty. Add a needed key to the list in variables.tf through a reviewed change."
   }
   validation {
-    condition     = alltrue([for k in keys(var.extra_environment) : !can(regex("(SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE|CREDENTIAL|SIGNING|KEY|HMAC|OPTS|JSON|ENDPOINT_OVERRIDE)", k))])
-    error_message = "extra_environment keys must not look like secrets or option/JSON carriers (SECRET, PASSWORD, TOKEN, PRIVATE, CREDENTIAL, SIGNING, KEY, HMAC, OPTS, JSON) and must not set ENDPOINT_OVERRIDE."
-  }
-  validation {
-    condition     = alltrue([for v in values(var.extra_environment) : !can(regex("://[^/@\\s]*@", v))])
-    error_message = "extra_environment values must not embed credentials (scheme://user:pw@host)."
+    condition     = alltrue([for v in values(var.extra_environment) : !can(regex("(?i)(://[^/@\\s]*@|[?&](token|key|secret|password|sig|signature|access_token)=)", v))])
+    error_message = "extra_environment values must not embed credentials (scheme://user:pw@host) or query tokens (?token=, ?key=, ?secret=)."
   }
 }
 
