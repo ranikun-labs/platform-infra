@@ -57,7 +57,8 @@ resource "aws_cloudwatch_log_group" "identity" {
 
 # ---- New identity table (optional). PITR and deletion protection on; on-demand billing, no always-on capacity.
 resource "aws_dynamodb_table" "identity" {
-  count                       = var.identity_lambda_enabled && var.create_identity_table ? 1 : 0
+  # Independent of identity_lambda_enabled: switching the Lambda off must never plan a destroy of this table.
+  count                       = var.create_identity_table ? 1 : 0
   name                        = var.identity_table_name
   billing_mode                = "PAY_PER_REQUEST"
   hash_key                    = "pk"

@@ -82,19 +82,28 @@ variable "account_status_clock_skew_seconds" {
   description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled."
   type        = number
   default     = null
+  # The contract states no upper bound. 0..300 is a conservative Draft guard (RPL-446); confirm against the in-force contract.
+  validation {
+    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 0 && var.account_status_clock_skew_seconds <= 300)
+    error_message = "account_status_clock_skew_seconds must be between 0 and 300 seconds."
+  }
 }
 
 variable "extra_environment" {
-  description = "Additional NON-secret environment variables. Keys that look like secrets are rejected; values are fixed into the SnapStart snapshot."
+  description = "Additional NON-secret environment variables (allow-list: PLATFORM_* only). Values are fixed into the SnapStart snapshot. Secrets stay in Secrets Manager."
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.extra_environment) : !can(regex("(?i)(SECRET|PASSWORD|TOKEN|PRIVATE|API_?KEY|SIGNING)", k))])
-    error_message = "extra_environment must not carry secret-looking keys. Secrets stay in Secrets Manager."
+    condition     = alltrue([for k in keys(var.extra_environment) : can(regex("^PLATFORM_[A-Z0-9_]+$", k))])
+    error_message = "extra_environment keys must match ^PLATFORM_[A-Z0-9_]+$ (JAVA_TOOL_OPTIONS, SPRING_APPLICATION_JSON and similar are not allowed)."
   }
   validation {
-    condition     = !contains(keys(var.extra_environment), "PLATFORM_IDENTITY_ACCOUNT_STATUS_ENDPOINT_OVERRIDE")
-    error_message = "ENDPOINT_OVERRIDE is for local and test DynamoDB only and must stay unset in AWS."
+    condition     = alltrue([for k in keys(var.extra_environment) : !can(regex("(SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE|CREDENTIAL|SIGNING|KEY|HMAC|OPTS|JSON|ENDPOINT_OVERRIDE)", k))])
+    error_message = "extra_environment keys must not look like secrets or option/JSON carriers (SECRET, PASSWORD, TOKEN, PRIVATE, CREDENTIAL, SIGNING, KEY, HMAC, OPTS, JSON) and must not set ENDPOINT_OVERRIDE."
+  }
+  validation {
+    condition     = alltrue([for v in values(var.extra_environment) : !can(regex("://[^/@\\s]*@", v))])
+    error_message = "extra_environment values must not embed credentials (scheme://user:pw@host)."
   }
 }
 
