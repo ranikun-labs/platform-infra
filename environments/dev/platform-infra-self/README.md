@@ -37,8 +37,10 @@ terraform init \
   -backend-config="bucket=<DEV state 버킷 이름>" \
   -backend-config="region=<버킷 리전>" \
   -input=false
-terraform plan -var="stage=<단계>" -input=false -no-color
+terraform plan -var="stage=<단계>" -var="dev_source_sha=<main HEAD 40자리 SHA>" -input=false -no-color
 ```
+
+- `dev_source_sha`는 stage 2 이상에서 필수다. stage 1에서는 넣지 않아도 된다.
 
 - `<DEV state 버킷 이름>`, `<버킷 리전>`은 `environments/dev/github-repo-settings`의 CI init 값을 Owner가 확인해 넣는다. 이 문서와 커밋에는 계정 ID를 쓰지 않는다.
 - `stage`는 1~4다. 한 번에 한 단계만 올리고 단계 사이에 실제 GitHub 상태를 읽어 확인한다.
@@ -48,7 +50,7 @@ terraform plan -var="stage=<단계>" -input=false -no-color
 | stage | 변경 | 선행 조건 | 기대 plan | 확인할 것 |
 | --- | --- | --- | --- | --- |
 | 1 | protect-main(28547545) import, include `~DEFAULT_BRANCH` → `refs/heads/main`, 기본 브랜치 import(main) | 이 PR 병합, 실측 JSON 보존(§5 1단계) | **import 2 / change 1 / create 0 / destroy 0** | change는 include 하나만. 나머지 규칙·파라미터는 그대로. |
-| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) | 1단계 apply 후 protect-main 실측이 그대로인지 읽기 확인 | **create 1 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 아직 없다. |
+| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) + dev 브랜치 생성(`source_branch = main`, `source_sha = dev_source_sha`, 기준 `8676047`) | 1단계 apply 후 protect-main 실측 확인, #99 병합 확인, main HEAD SHA 기록 | **create 2 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 protect-dev 뒤에 만들어진다(depends_on). |
 | 3 | 기본 브랜치를 dev로 변경 | 아래 **3단계 선행 조건** 전부 충족 | **change 1 / create 0 / destroy 0** | 변경 대상이 `github_branch_default`뿐인지. 다른 리소스가 나오면 apply 금지. |
 | 4 | protect-develop(28547607) import만 | 3단계 apply 후 기본 브랜치가 dev인지 읽기 확인 | **import 1 / change 0 / destroy 0** | 본문이 실측과 같아 change가 0이어야 한다. |
 | 4b(별도 PR) | protect-develop 삭제 | 4단계 import 후 Owner 별도 승인 | destroy 1 | 이 PR에는 없다. `removed` 블록으로 따로 한다. |
@@ -255,12 +257,14 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 
 ## 7. 3단계 실행 순서 (보호 공백 0)
 
-1. 2단계 apply(protect-dev 생성).
-2. §6 효력 확인.
-3. Owner가 `main`에서 `dev` 브랜치를 생성한다. dev 생성 직후 §6의 `rules/branches/dev`를 읽는다.
-4. §4 선행 조건 3가지를 읽기로 확인한다.
-5. 3단계 plan(change 1)을 보고 apply한다.
-6. 3단계 후 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`가 dev인지 확인한다.
+0. 2단계 전 확인: `#99` 병합 확인 → main HEAD SHA 기록 → apply. 기준 SHA는 `8676047`(#99 병합 커밋 `8676047c33e479b84749fa39d384a1ef13e39540`)이다.
+   - apply 직전에 `gh api repos/ranikun-labs/platform-infra/git/ref/heads/main --jq .object.sha`로 main HEAD를 다시 확인한다. 기록한 SHA와 다르면 멈춘다.
+   - 확인한 SHA를 `-var="dev_source_sha=<40자리 SHA>"`로 넣는다. 값이 없으면 precondition이 plan을 막는다.
+1. 2단계 plan·apply: protect-dev 생성 + dev 브랜치 생성(`github_branch.dev`, `source_branch = main`, `source_sha = dev_source_sha`). 기대 plan은 **create 2 / change 0 / destroy 0**이다. 이 두 리소스 말고 다른 변경이 나오면 apply하지 않는다.
+2. §6 효력 확인: protect-dev 규칙과 `rules/branches/dev`를 읽는다.
+3. §4 선행 조건 3가지를 읽기로 확인한다. dev 브랜치는 Terraform이 만들었으므로 수동 생성 단계는 없다.
+4. 3단계 plan(change 1)을 보고 apply한다. 3단계 plan에 `dev_source_sha`를 계속 넣는다(stage 3 precondition은 없지만 dev 생성 리소스 주소를 유지한다).
+5. 3단계 후 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`가 dev인지 확인한다.
 - main 전용 워크플로(`github.ref == refs/heads/main`)는 영향이 없다. `workflow_dispatch`는 `ref=main`으로 실행한다는 운영 규칙을 지킨다.
 
 ## 8. 4단계 (protect-develop import)

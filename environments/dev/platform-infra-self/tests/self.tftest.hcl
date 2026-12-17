@@ -76,7 +76,8 @@ run "stage2_protect_dev_targets_dev_only" {
   command = plan
 
   variables {
-    stage = 2
+    stage          = 2
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
   override_resource {
@@ -106,13 +107,114 @@ run "stage2_protect_dev_targets_dev_only" {
     condition     = github_branch_default.this.branch == "main"
     error_message = "2단계에서도 기본 브랜치는 main이어야 한다(3단계 전)."
   }
+
+  assert {
+    condition     = github_repository_ruleset.protect_dev[0].rules[0].pull_request[0].required_approving_review_count == 0 && length(github_repository_ruleset.protect_dev[0].bypass_actors) == 0
+    error_message = "protect-dev는 승인 0, bypass 0이어야 한다(required check·bypass는 Owner Gate)."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 0
+    error_message = "2단계에서도 protect-develop은 관리되지 않아야 한다(4단계 전, develop 무변경)."
+  }
+}
+
+run "stage2_dev_branch_from_main_pinned_sha" {
+  command = plan
+
+  variables {
+    stage          = 2
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 1 && github_branch.dev[0].branch == "dev" && github_branch.dev[0].source_branch == "main"
+    error_message = "dev 브랜치는 main에서 만들어져야 한다(source_branch = main)."
+  }
+
+  assert {
+    condition     = github_branch.dev[0].source_sha == "8676047c33e479b84749fa39d384a1ef13e39540"
+    error_message = "dev 시작점 SHA는 입력한 고정 SHA여야 한다."
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "main"
+    error_message = "dev 생성 단계에서 기본 브랜치를 바꾸면 안 된다."
+  }
+}
+
+run "stage2_requires_source_sha" {
+  command = plan
+
+  variables {
+    stage = 2
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    github_branch.dev,
+  ]
+}
+
+run "stage1_has_no_dev_branch" {
+  command = plan
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 0
+    error_message = "1단계에는 dev 브랜치를 만들면 안 된다(2단계 전)."
+  }
+}
+
+run "invalid_source_sha_rejected" {
+  command = plan
+
+  variables {
+    stage          = 2
+    dev_source_sha = "main"
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    var.dev_source_sha,
+  ]
 }
 
 run "stage3_default_branch_is_dev" {
   command = plan
 
   variables {
-    stage = 3
+    stage          = 3
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
   override_resource {
@@ -138,7 +240,8 @@ run "stage4_legacy_develop_is_exact" {
   command = plan
 
   variables {
-    stage = 4
+    stage          = 4
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
   }
 
   override_resource {

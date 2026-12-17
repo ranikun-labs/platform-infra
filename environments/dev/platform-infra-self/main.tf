@@ -77,13 +77,37 @@ resource "github_repository_ruleset" "protect_dev" {
   }
 }
 
+# ---- dev 브랜치 (2단계 생성, main의 고정 SHA에서) -----------------------------------------------------
+# 순서: protect-dev가 먼저 생겨야 dev가 보호 없이 존재하는 창이 없다(depends_on). 시작점은 main의 dev_source_sha 커밋이다.
+# 기본 브랜치는 3단계 전까지 main이므로 이 리소스는 default_branch를 바꾸지 않는다.
+# 되돌리기: 이 리소스는 prevent_destroy다. 삭제는 Owner가 별도 승인 후 수동 또는 별도 PR로 한다.
+resource "github_branch" "dev" {
+  count = var.stage >= 2 ? 1 : 0
+
+  repository    = local.repository
+  branch        = "dev"
+  source_branch = "main"
+  source_sha    = var.dev_source_sha
+
+  depends_on = [github_repository_ruleset.protect_dev]
+
+  lifecycle {
+    prevent_destroy = true
+
+    precondition {
+      condition     = var.dev_source_sha != null
+      error_message = "stage 2는 dev_source_sha(main의 40자리 커밋 SHA)가 필요하다. #99 병합 확인 후 main HEAD를 기록해 넣는다."
+    }
+  }
+}
+
 # ---- 기본 브랜치 (1단계 import, 3단계에서 dev로 변경) ----------------------------------------------
 resource "github_branch_default" "this" {
   repository = local.repository
   branch     = local.default_branch
 
-  # 3단계에서 기본 브랜치를 dev로 바꾸기 전에 protect-dev가 먼저 있어야 한다(같은 plan에서 순서 보장).
-  depends_on = [github_repository_ruleset.protect_dev]
+  # 3단계에서 기본 브랜치를 dev로 바꾸기 전에 protect-dev와 dev 브랜치가 먼저 있어야 한다(같은 plan에서 순서 보장).
+  depends_on = [github_repository_ruleset.protect_dev, github_branch.dev]
 
   lifecycle {
     prevent_destroy = true
