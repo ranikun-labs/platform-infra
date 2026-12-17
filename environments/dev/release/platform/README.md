@@ -155,7 +155,7 @@
 ### 목적과 범위
 - DevAI 자격 부여 CLI(platform-services PR #100)가 DEV Aurora에 접속할 **전용 최소 권한 DB 사용자 1개**(`dev_ai_grant_cli`)와 그 **전용 Secret 1개**(`ranikun/dev/devai-grant/db-cli`)를 만든다.
 - Owner 승인 범위: 이 사용자·권한·Secret의 생성. 기존 관리자 Secret 재사용안은 종료했다.
-- 부여 권한은 아래 5개뿐이다 (PR #100 HEAD 431ac05의 SQL 기준). 그 밖의 DELETE·INSERT·DDL·다른 스키마·다른 제품 데이터·관리자 권한은 없다.
+- 부여 권한은 아래 5개뿐이다 (platform-services 커밋 31c4c82 매핑 기준, 실행된 SQL이 아니라 추론). 그 밖의 DELETE·INSERT·DDL·다른 스키마·다른 제품 데이터·관리자 권한은 없다.
   - `CONNECT` on DEV DB
   - `USAGE` on schema `identity`
   - `SELECT` on `identity.platform_accounts`
@@ -184,7 +184,7 @@
 ### 보안 설계
 - **Terraform은 비밀번호를 모른다.** `aws_secretsmanager_secret_version`이 없다. 비밀번호는 bootstrap 컨테이너 안에서만 생성되고, Secret 값은 컨테이너가 `PutSecretValue`로 쓴다. state·로그·tfvars·Git에 값이 없다.
 - **관리자 Secret은 bootstrap 태스크에만 주입된다.** ECS `secrets`의 `valueFrom`으로 `username`, `password` 키만 `PGUSER`·`PGPASSWORD`에 넣는다. 관리자 Secret ARN은 CLI 운영자 역할(`environments/dev/platform`)·CLI 역할 어디에도 없다.
-- **작업 역할은 그 Secret 한 개만 쓴다** (`PutSecretValue`, `DescribeSecret`). 실행 역할은 관리자 Secret 한 개만 읽는다. grant Secret은 실행 역할이 읽지 않는다.
+- **작업 역할은 그 Secret 한 개만 쓴다** (`GetSecretValue`, `PutSecretValue`(AWSPENDING), `DescribeSecret`, `UpdateSecretVersionStage`). 실행 역할은 관리자 Secret 한 개만 읽는다. grant Secret은 실행 역할이 읽지 않는다. 작업 역할은 관리자 Secret을 읽지 않는다 (ECS 주입은 실행 역할로만).
 - **KMS 권한 없음**: 두 Secret 모두 기본 AWS 관리 키(`aws/secretsmanager`)를 쓴다. 그래서 `kms:Decrypt` 문장은 어느 역할에도 없다. 고객 관리 키로 바꾸면 KMS 문장을 추가해야 한다 (이 PR 범위 밖).
 - **비밀번호는 argv에 없다.** psql은 `\getenv`로 환경변수에서 읽는다. `set -x`가 없고, 비밀번호를 출력하지 않는다. Secret 값은 `file://`로 넘기며 임시 파일은 종료 trap에서 지운다.
 - **쓰기 순서 계약 (R1)**: 아래 "실행 순서 계약" 절을 따른다. 요약: AWSPENDING으로 먼저 쓰고, DB 커밋 뒤 로그인 검증을 통과하면 AWSCURRENT를 옮긴다.
@@ -196,59 +196,77 @@
 4. **RunTask 1회** (Owner 별도 승인). 명령 형태만 적는다 (값은 넣지 않는다):
    ```
    aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-devai-grant-db-bootstrap --launch-type FARGATE \
-     --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<BOOTSTRAP_SG>],assignPublicIp=ENABLED}"
+     --network-configuration "awsvpcConfiguration={subnets=[<PRIVATE_SUBNET_IDS>],securityGroups=[<BOOTSTRAP_SG>],assignPublicIp=DISABLED}"
    ```
    - 결과: `aws logs tail /ecs/dev-devai-grant-db-bootstrap --since 30m` (PASS/FAIL 줄만 나온다). 종료 코드는 `describe-tasks`로 확인한다.
    - 실패하면 같은 방식으로 재시도하지 않는다. 원인을 보고한다 (아래 "실패 시").
 5. **Secret 확인**: `aws secretsmanager describe-secret --secret-id ranikun/dev/devai-grant/db-cli`로 버전 존재 여부만 확인한다. **값을 조회하지 않는다.**
 6. **platform root 활성화** (Owner 승인): `environments/dev/platform`에 `devai_grant_operator_enabled`과 `devai_grant_db_secret_arn`(= 2단계 출력)을 넣어 plan·apply한다. 기존에 켜져 있으면 operator 정책만 in-place 변경된다 (NOT_RUN).
 
-### 실행 순서 계약 (R1, RPL-537 리뷰 후속)
-스크립트 순서는 `devai-grant-db-bootstrap.tf`의 `devai_grant_bootstrap_script`에 있고, `tests/devai-grant-db-bootstrap.tftest.hcl`의 `bootstrap_script_order_contract`와 `tests/devai-grant-bootstrap-sh-check.py`가 순서를 확인한다.
+### 실행 순서 계약 (R2)
+스크립트는 `devai-grant-db-bootstrap.tf`의 `devai_grant_bootstrap_script`에 있다. 순서 계약은 `tests/devai-grant-db-bootstrap.tftest.hcl`의 `bootstrap_script_contract`와 `tests/devai-grant-bootstrap-sh-check.py`(fake aws·psql, 실행 84개 점검)가 확인한다.
 
-1. (a) 컨테이너 안에서 비밀번호 생성. 출력 없음.
-2. (b) `put-secret-value --version-stages AWSPENDING`: 새 버전을 **대기 라벨**로만 쓴다. AWSCURRENT는 그대로다.
-3. (c) psql 트랜잭션 1개: `ALTER ROLE ... PASSWORD`, 정확한 GRANT, 카탈로그 사실 검사. **모든 검사가 통과할 때만 COMMIT**.
-4. (c2) 새 비밀번호로 `dev_ai_grant_cli`에 로그인해 행동 검증(SELECT 허용, UPDATE 허용 컬럼, 나머지 거부). 실패하면 중단.
-5. (d) `update-secret-version-stage --version-stage AWSCURRENT --move-to-version-id <AWSPENDING 버전>`: 이때 AWSCURRENT가 새 버전으로 바뀐다.
+**공통**: 두 단계(AWSCURRENT, AWSPENDING)를 읽는다. `ResourceNotFoundException`은 "그 단계 없음"이다. 그 밖의 읽기 오류는 `FAIL step=read-<단계>-secret`으로 멈춘다. 값을 모르는 상태에서는 회전하지 않는다.
 
-**실패 지점별 상태** (각 실패는 `FAIL step=<이름>` 한 줄을 stderr에 남기고 종료한다):
+**흐름 (Terraform 밖, 컨테이너 안):**
+1. **no-op**: AWSCURRENT 비밀번호로 `dev_ai_grant_cli` 로그인 + 정확한 권한 검사 통과 → `PASS no-op`, 비밀번호 변경 없음, 종료 0.
+   - 로그인은 되지만 권한 검사가 다르다 → `FAIL step=no-op-privilege-drift (OWNER_GATE)`, 회전하지 않는다.
+   - 로그인 실패 → 2번으로.
+2. **recovery**: AWSPENDING 비밀번호로 로그인 + 권한 검사 통과 → 승격만 한다. 비밀번호 변경 없음.
+   - 로그인은 되지만 권한이 다르다 → `FAIL step=pending-privilege-drift (OWNER_GATE)`, 승격하지 않는다.
+   - 로그인 실패 → 3번으로.
+3. **회전** (첫 실행, 또는 두 단계 모두 로그인 실패):
+   - (a) 비밀번호 생성 (컨테이너 안, 출력 없음)
+   - (b) `put-secret-value --version-stages AWSPENDING`: 새 버전을 대기 라벨로만 쓴다. AWSCURRENT는 그대로다.
+   - (c) 관리자 트랜잭션 1개: `pg_advisory_xact_lock`(동시 실행 차단, `lock_timeout` 10초), `log_statement` 억제 시도, `ALTER ROLE ... PASSWORD`, 정확한 GRANT, 카탈로그 사실 검사(M03: PUBLIC 포함 사용자 객체 권한, 소유권 0, PUBLIC CREATE·TEMP). **모든 검사가 통과할 때만 COMMIT.**
+   - (d) 새 비밀번호로 로그인해 행동 검증(SELECT 허용, UPDATE 허용 컬럼, 나머지 거부 · INSERT 거부 포함). 실패하면 중단.
+   - (e) `describe-secret`으로 현재 AWSCURRENT 버전 id를 읽고, `update-secret-version-stage --move-to-version-id <AWSPENDING> --remove-from-version-id <현재 AWSCURRENT>`로 한 번에 옮긴다 (M02). 첫 실행처럼 AWSCURRENT가 없으면 `--remove-from-version-id`를 빼고 옮긴다.
+
+**계약과 다른 점 (명시)**: 로그인 검증은 COMMIT 뒤에 한다. PostgreSQL은 커밋되지 않은 비밀번호로 다른 세션이 로그인하게 할 수 없다. 그래서 트랜잭션 안에서는 카탈로그 사실만 검사한다.
+
+**실패 지점별 상태** (각 실패는 `FAIL step=<이름>` 한 줄을 stderr에 남기고 종료 1):
 
 | 실패 step | DB 비밀번호 | AWSCURRENT | 재실행 |
 |---|---|---|---|
+| `read-<단계>-secret` | 그대로 | 그대로 | 안전 (읽기만 했다) |
+| `no-op-privilege-drift` / `pending-privilege-drift` | 그대로 | 그대로 | 자동 복구하지 않는다. Owner 결정 (OWNER_GATE) |
 | `put-pending-secret` | 그대로 | 그대로 | 안전 |
-| `db-alter-grant-and-catalog-facts` | 롤백되어 그대로 (COMMIT 전) | 그대로 | 안전 |
-| `verify-login-as-dev_ai_grant_cli` | **이미 바뀜** (COMMIT 후) | 그대로 (옛 값) | 안전. 재실행이 (a)~(d)를 처음부터 다시 한다 |
-| `promote-awscurrent` | 바뀜 | 옛 값 | 안전. DB와 AWSPENDING이 같다 |
+| `db-alter-grant-and-catalog-facts` (잠금 대기 시간 초과, CREATE ROLE·ALTER 실패, 검사 실패, PUBLIC FAIL 포함) | 롤백되어 그대로 | 그대로 | 안전 |
+| `verify-login-as-dev_ai_grant_cli` | **이미 바뀜** (COMMIT 후) | 옛 값 | 안전. 재실행은 recovery 또는 회전으로 맞춘다 |
+| `describe-secret` | **이미 바뀜** | 옛 값 | 안전. 다음 실행은 AWSCURRENT 로그인 실패 → AWSPENDING 복구로 간다 |
+| `promote-awscurrent` | 바뀜 | 옛 값 | 안전. DB와 AWSPENDING이 같다 (recovery) |
 
-- **계약과 다른 점 (명시)**: 권장 순서는 "트랜잭션 안에서 로그인 검증 후 커밋"이다. PostgreSQL은 커밋되지 않은 비밀번호로 다른 세션이 로그인하게 할 수 없어서 이 순서를 만들 수 없다. 그래서 트랜잭션 안에서는 **카탈로그 사실**(권한 집합)을 검사하고, 로그인 검증은 COMMIT 뒤에 한다. 로그인 검증이 실패하면 DB 비밀번호는 이미 바뀐 상태다 (표의 세 번째 행).
-- 롤백 경로(DB 역할 삭제)는 Secret이 AWSCURRENT를 가리키는 동안 실행하지 않는다.
+**동시 실행 (pg_advisory_xact_lock)**: 같은 키의 bootstrap을 동시에 돌리면 두 번째는 `lock_timeout` 10초 뒤 `db-alter` 단계에서 롤백된다. 잠금은 트랜잭션 단위라 COMMIT·ROLLBACK 때 풀린다. Secrets Manager와 DB는 원자적이지 않으므로, 잠금은 "두 실행이 같은 비밀번호를 번갈아 쓰는 것"만 막는다. 나머지 정합성은 검증 뒤 승격과 AWSPENDING 복구가 맡는다.
 
-### 검증 기대값 (bootstrap 로그의 PASS/FINDING 줄, 값 없음)
-- `PASS step=generate-password`
-- `PASS step=put-pending-secret (AWSPENDING only, AWSCURRENT unchanged)`
-- 트랜잭션 안 (카탈로그 사실, 하나라도 FAIL이면 롤백):
-  - `PASS column privileges = exactly UPDATE on the 5 allowed columns`: `information_schema`가 아닌 `pg_attribute.attacl`을 `aclexplode`한 값이 정확히 5개 컬럼 UPDATE다. 다른 컬럼 권한이 하나라도 있으면 FAIL.
-  - `PASS table privileges = exactly SELECT on identity.platform_accounts`: `pg_class.relacl` 전체에서 이 역할의 항목이 1개다. 다른 스키마·테이블 권한이 있으면 FAIL.
-  - `PASS schema privileges = exactly USAGE on identity`
-  - `PASS database privileges = exactly CONNECT`
-  - `PASS role memberships = 0` (`pg_auth_members`에서 이 역할이 member인 행 0개)
+**로그 억제 (log_statement) 시도 결과**: 트랜잭션 안에서 `SET LOCAL log_statement = 'none'`을 시도하고, 실패하면 `INFO log_statement not suppressed (...)`를 남긴 뒤 계속한다 (EXCEPTION 블록, 중단하지 않는다). PostgreSQL에서 `log_statement`는 superuser 권한이 필요하므로 RDS 관리자 계정에서는 거부될 가능성이 높다 (UNKNOWN, RunTask 로그로 확인). 거부되면 `ALTER ROLE ... PASSWORD` 문장이 서버 로그에 남을 수 있다. 다음 설정을 Owner가 확인해야 한다: `log_statement`, `log_min_error_statement`, `log_min_duration_statement`, pgaudit. 이 확인이 끝날 때까지 "비밀번호가 DB 로그에 없다"는 주장은 하지 않는다 (UNKNOWN).
+
+### 검증 기대값 (bootstrap 로그의 PASS/FAIL/INFO 줄, 값 없음)
+- no-op 또는 recovery: `PASS no-op: ...` 또는 `PASS recovery: ...` 한 줄로 끝난다. 비밀번호 변경 없음.
+- 회전 경로 (트랜잭션 안, 하나라도 FAIL이면 롤백):
+  - `PASS log_statement suppressed for this transaction` 또는 `INFO log_statement not suppressed (...)`
+  - `PASS column privileges = exactly UPDATE on the 5 allowed columns` (`pg_attribute.attacl`)
+  - `PASS table privileges = exactly SELECT on identity.platform_accounts` (`pg_class.relacl`, 직접 부여만)
+  - `PASS schema privileges = exactly USAGE on identity`, `PASS database privileges = exactly CONNECT`
+  - `PASS role memberships = 0`, `PASS owned objects = 0` (관계, 스키마, 함수, 타입, 데이터베이스 소유)
   - `PASS role database CREATE = false`, `PASS role CREATE on identity = false`
-  - `PASS CREATE on schema public = false (role and PUBLIC)` 또는 **`FINDING CREATE on schema public reachable`** (아래 PUBLIC 절)
-  - `PASS TEMP on database = false` 또는 `FINDING TEMP on database reachable`
+  - `PASS identity functions executable by the role = 0` 또는 `FINDING ... identity function(s) executable` (`has_function_privilege`, PUBLIC 포함, 회수하지 않음)
+  - `PASS SECURITY DEFINER functions outside pg_catalog ... = 0` 또는 `FINDING ... SECURITY DEFINER` (회수하지 않음)
+  - `PASS CREATE on schema public = false (role and PUBLIC)`, `PASS TEMP on database = false (role and PUBLIC)` (둘 중 하나라도 참이면 **FAIL OWNER_GATE**, 아래 PUBLIC 절)
+  - `PASS user-object privileges (incl. PUBLIC) = allowed set only` (M03: `has_table_privilege`·`has_column_privilege`, `pg_catalog`·`information_schema` 제외. 허용 집합 밖이면 FAIL)
 - `PASS step=db-alter-grant-and-catalog-facts (committed)`
-- 로그인 검증 (COMMIT 뒤, 역할로 접속):
-  - `PASS login SELECT identity.platform_accounts`, `PASS UPDATE allowed column (rolled back)` (`WHERE false`, 행 변경 없음)
-  - `PASS UPDATE disallowed column denied` (`created_at`), `PASS DELETE denied`, `PASS INSERT denied`, `PASS CREATE TABLE denied`
-  - `PASS SELECT other identity table denied` (`identity.flyway_schema_history`)
-  - `PASS other product schemas: no USAGE or CREATE`, `PASS no CREATE on public schema`
+- 로그인 검증 (COMMIT 뒤): `PASS grant pattern SELECT ... FOR UPDATE`, `PASS grant pattern UPDATE of the 5 allowed columns (rolled back)`, `PASS SELECT identity.platform_accounts`, `PASS UPDATE disallowed column denied`, `PASS DELETE denied`, `PASS INSERT denied`, `PASS CREATE TABLE denied`, `PASS admin CREATE ROLE denied`, `PASS SELECT other identity table denied`, `PASS other product schemas: no USAGE or CREATE`
 - `PASS step=verify-login-as-dev_ai_grant_cli`
 - `PASS step=promote-awscurrent (value not shown)`
 
-**PUBLIC 권한 (결과 보고 사항)**
-- `has_schema_privilege(role, 'public', 'CREATE')`는 PUBLIC에 준 권한도 포함해 계산한다. PostgreSQL 15 이상의 기본값은 PUBLIC의 public 스키마 CREATE를 주지 않는다. 그러나 DB를 옛 버전에서 만들었거나 누가 줬다면 남아 있을 수 있다.
-- **이 정적 검토로는 알 수 없다 (UNKNOWN). RunTask 로그에서 확인한다.** 남아 있으면 `FINDING`으로만 기록하고 **PUBLIC에서 회수하지 않는다**. 전역 권한 변경이라 이 PR 범위 밖이다. 역할 단위 REVOKE는 PUBLIC 권한을 이기지 못하므로 효과가 없다.
-- TEMP는 PostgreSQL 기본값으로 PUBLIC에 주어진다. 그래서 `FINDING`일 가능성이 높다. 같은 이유로 회수하지 않는다.
+**PUBLIC 권한 (정책: 실패로 멈춘다, Owner 결정 필요)**
+- `has_schema_privilege(role, 'public', 'CREATE')`와 `has_database_privilege(role, db, 'TEMP')`는 PUBLIC에 준 권한을 포함한다.
+- 권한이 실제로 있으면 `FAIL OWNER_GATE ...`로 **종료 1**하고, 트랜잭션은 롤백되며 AWSCURRENT는 승격되지 않는다.
+- **TEMP는 PostgreSQL 기본값으로 PUBLIC에 주어진다.** 기본 설정 DB라면 거의 항상 이 실패가 난다. 그러면 bootstrap은 DB 변경 없이 멈춘다. 이 PR은 이 상황을 바꾸지 않는다.
+- Owner 결정 (질문): DEV DB에서 PUBLIC의 TEMP 회수를 허용할지.
+  - (a) 허용: DEV DB에서 `REVOKE TEMP ON DATABASE <db> FROM PUBLIC`를 별도 변경으로 한다. 범위: 전역 권한 변경이라 DEV 한정. 영향: 다른 역할의 임시 테이블 사용이 막힌다.
+  - (b) 허용하지 않음: bootstrap을 멈춘 채 둔다. 그러면 CLI 역할을 만들 수 없다.
+  - **추천 (a)**: TEMP는 세션 임시 테이블만 만들며 영구 데이터를 쓰지 못하므로 회수 위험이 낮다. 그래도 전역 변경이라 Owner 승인이 필요하다.
+- public 스키마 CREATE는 PostgreSQL 15 이상 기본값에서 PUBLIC에 없다. 옛 DB라면 같은 실패가 난다.
 
 ### 실패 시 (중단 조건)
 - `PGUSER`/`PGPASSWORD` 주입 실패(관리자 Secret 접근 거부): 실행 역할과 관리자 Secret ARN을 확인하고 중단한다.
@@ -279,13 +297,16 @@
 - **aws-cli는 이미지에 없어 `apk add`로 설치한다.** 버전을 고정하지 않는다 (UNKNOWN). 이미지 digest는 고정돼 있다.
 - **RDS CA 번들은 실행 때마다 받는다** (고정 해시 없음). 기존 Core 점검과 같은 방식이다.
 - **권한 드리프트**: `REVOKE ALL ON ALL TABLES IN SCHEMA identity`로 재실행 때 정리하지만, 컬럼 단위 예전 권한이 남았는지는 검증의 `created_at` UPDATE 거부 확인으로 잡는다.
-- **재실행은 비밀번호를 바꾼다**: 재실행하면 DB 비밀번호와 Secret이 함께 새로 맞춰진다. 이전 비밀번호를 쓰던 프로세스는 다시 연결해야 한다.
+- **재실행은 비밀번호를 바꾸지 않는다 (R2, M01)**: AWSCURRENT 로그인과 권한이 맞으면 no-op이다. 회전은 첫 실행이나 두 단계 모두 로그인이 안 될 때만 한다. 회전 규칙은 "기존 정상 자격증명을 덮어쓰지 않는다"이다. 회전 자체(주기적 교체)는 이 PR 범위 밖이다.
 - **Secret 삭제는 즉시**(`recovery_window_in_days = 0`): DEV 롤백 선택이다. 실수로 끄면 복구할 수 없다.
 - **443 아웃바운드는 `0.0.0.0/0`**: 보안그룹은 호스트 이름으로 제한할 수 없다 (기존 점검과 동일).
 - 이 PR은 mock 테스트만 실행했다. 실제 DB 실행, plan, apply, RunTask는 NOT_RUN이다.
 
 - **계약과 다른 점 (R1)**: 로그인 검증이 COMMIT 뒤에 있다. 실패하면 DB 비밀번호가 이미 바뀐 상태다 (실패 지점 표 참조). 재실행으로 복구한다.
-- **PUBLIC 권한 미확인**: 정적으로 알 수 없다 (UNKNOWN). RunTask 로그의 `FINDING` 줄로 확인한다. 회수는 하지 않는다 (전역 변경, 범위 밖).
+- **PUBLIC 권한 미확인**: 정적으로 알 수 없다 (UNKNOWN). RunTask 로그의 `FAIL OWNER_GATE` 줄로 확인한다. TEMP가 기본값으로 PUBLIC에 있으면 bootstrap은 멈춘다 (위 PUBLIC 절, Owner 결정 필요).
+- **네트워크 (정적 확인)**: 이 저장소에는 VPC 엔드포인트(`aws_vpc_endpoint`)가 없다. `environments/dev/shared`의 NAT(`enable_nat_gateway`, 기본 true)가 나가는 길이다. ECR·Secrets Manager·CloudWatch Logs·RDS CA URL 접속은 이 NAT를 거친다. 그래서 RunTask는 **private 서브넷 + `assignPublicIp=DISABLED`**로 실행한다. NAT가 꺼져 있거나 private 서브넷이 없으면 실패한다 (UNKNOWN: DEV 실제 상태 확인 필요). bastion, NAT 추가, ECS Exec은 만들지 않는다.
+- **log_statement 억제 결과 미확인**: 위 "로그 억제" 절 참조 (UNKNOWN).
+- **advisory lock**: 같은 키의 동시 실행만 막는다. 다른 세션이 같은 역할을 쓰는 것은 막지 않는다 (UNKNOWN 범위).
 
 ### 증거 (PR 본문과 같은 내용)
 
@@ -312,7 +333,8 @@
 
 **3. IAM 상한과 실효 권한 (운영자 역할)**
 - 실효 권한 = 운영자 역할 정책 ∩ boundary. 둘 다 허용해야 실행된다.
-- 운영자 정책 허용: `GetSecretValue`가 grant Secret ARN 1개. Deny는 `PutSecretValue`가 아니라 SSM 쓰기, IAM, `sts:AssumeRole`, `*prod*` 리소스다.
+- 운영자 정책 허용: `GetSecretValue`가 grant Secret ARN 1개. Deny는 SSM 쓰기(`DenyTargetParamWrite`), IAM(`DenyIam`), `sts:AssumeRole`(`DenyRoleChaining`), `*prod*` 리소스(`DenyProdNamedResources`), 그리고 bootstrap 태스크 실행 경로(`DenyBootstrapTaskLaunch`: `ecs:RunTask`, `ecs:StartTask`, `ecs:ExecuteCommand`, `iam:PassRole`)다. 운영자 정책에는 ECS·PassRole 허용이 없고, 테스트가 이를 고정한다.
+- `DenyProdNamedResources`에 `secretsmanager:*`와 `arn:aws:secretsmanager:*:*:secret:*prod*`를 추가한 근거: 운영자 역할이 이름에 `prod`가 든 Secret(예: 운영 DB 자격증명)을 읽지 못하게 하려는 것이다. 이전에는 DynamoDB·SSM·rds-db만 막았다.
 - boundary 허용: `GetSecretValue`가 `ranikun/dev/devai-grant/db-cli-??????` 패턴 1개. `?`는 문자 1개라서 이름의 6자 suffix만 맞고 다른 Secret은 맞지 않는다. 관리자 Secret은 어느 쪽에도 없다.
 - 결과: 운영자 역할은 grant Secret 1개를 읽을 수 있다. 쓰기와 관리자 Secret 읽기는 불가하다. KMS 문장은 없다 (기본 AWS 관리 키).
 - bootstrap 역할(실행·작업)은 boundary를 쓰지 않는다 (입력 기본값 null). 이 역할의 실효 권한은 위 두 정책뿐이다.
@@ -328,6 +350,8 @@
 ### 검증 (이 PR)
 - `terraform fmt -check -recursive`: 통과 (fmt 적용 후 확인).
 - `terraform validate`: `release/platform`, `platform`, `release-boundaries` 통과.
-- `terraform test` (mock provider, AWS 호출 없음): `release/platform` 24 passed, `platform` 134 passed, `release-boundaries` 10 passed.
+- `terraform fmt -check`: 통과. `terraform validate`: `release/platform`, `platform`, `release-boundaries` 통과.
+- `terraform test` (mock provider, AWS 호출 없음, 라운드 R2 최종 실행): `release/platform` 25 passed, `platform` 134 passed, `release-boundaries` 10 passed. 실패 0.
+- sh 점검 (`tests/devai-grant-bootstrap-sh-check.py`, fake aws·psql, 실제 AWS·DB 없음): 84 PASS, RESULT PASS. 추가 케이스: describe 실패, 잠금 대기 초과(DB 변경 전), recovery의 `--remove-from-version-id`, 첫 실행의 `--remove-from-version-id` 없음.
 - 생성된 bootstrap 스크립트: `sh -n` 구문 검사 통과. HCL 히어독에서 `\getenv`가 이중 백슬래시로 남지 않는지 확인했다.
-- NOT_RUN: 실제 PostgreSQL에서 SQL 실행(로컬 PostgreSQL 16은 있으나 작업 디렉터리 권한 문제로 실행하지 않았다), 실제 plan·apply, RunTask, Secret 쓰기, 정상 접근·거부 검증, DEV 드라이런.
+- NOT_RUN: 실제 PostgreSQL에서 SQL 실행(로컬 PostgreSQL 16은 있으나 작업 디렉터리 권한 문제로 실행하지 않았다), 실제 plan·apply, RunTask, Secret 쓰기, 정상 접근·거부 검증, DEV 드라이런, 실제 `has_*_privilege` 결과, log_statement 거부 여부, 실제 NAT 상태.
