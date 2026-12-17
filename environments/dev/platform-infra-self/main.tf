@@ -1,8 +1,8 @@
 # platform-infra 자신의 보호 규칙과 기본 브랜치만 관리한다. CI(워크플로)는 이 root를 plan·apply하지 않는다.
-# 기본 브랜치는 stage 3부터 dev다. 그 전에는 main이다.
+# 기본 브랜치는 main으로 고정한다. 기본 브랜치 전환(구 stage 3)은 별도 Owner 승인 전에는 이 코드로 실행할 수 없다.
 locals {
   repository     = "platform-infra"
-  default_branch = var.stage >= 3 ? "dev" : "main"
+  default_branch = "main"
 }
 
 # ---- protect-main (실측 ID 28547545): include만 ~DEFAULT_BRANCH에서 refs/heads/main으로 바꾼다. 나머지는 실측과 같다. ----
@@ -77,13 +77,51 @@ resource "github_repository_ruleset" "protect_dev" {
   }
 }
 
-# ---- 기본 브랜치 (1단계 import, 3단계에서 dev로 변경) ----------------------------------------------
+# ---- main HEAD 실측 (2단계에서만 읽는다) ----------------------------------------------------------
+# dev 시작점은 코드에 하드코딩하지 않는다. Owner 입력(dev_source_sha)과 실제 main HEAD가 같은지 plan에서 확인한다.
+data "github_branch" "main" {
+  count = var.stage >= 2 ? 1 : 0
+
+  repository = local.repository
+  branch     = "main"
+}
+
+# ---- dev 브랜치 (2단계 생성, main의 고정 SHA에서) -----------------------------------------------------
+# 순서: protect-dev가 먼저 생겨야 dev가 보호 없이 존재하는 창이 없다(depends_on). 시작점은 main의 dev_source_sha 커밋이다.
+# 기본 브랜치는 3단계 전까지 main이므로 이 리소스는 default_branch를 바꾸지 않는다.
+# 되돌리기: 이 리소스는 prevent_destroy다. 삭제는 Owner가 별도 승인 후 수동 또는 별도 PR로 한다.
+resource "github_branch" "dev" {
+  count = var.stage >= 2 ? 1 : 0
+
+  repository    = local.repository
+  branch        = "dev"
+  source_branch = "main"
+  source_sha    = var.dev_source_sha
+
+  depends_on = [github_repository_ruleset.protect_dev]
+
+  lifecycle {
+    prevent_destroy = true
+
+    precondition {
+      condition     = var.dev_source_sha != null
+      error_message = "stage 2는 dev_source_sha(main의 40자리 커밋 SHA)가 필요하다. Owner가 확정한 승인 SHA를 넣는다."
+    }
+
+    # 형식 검사만으로는 임의 커밋을 막지 못한다. plan 시점에 실제 main HEAD를 읽어 입력값과 같아야 한다.
+    precondition {
+      condition     = var.dev_source_sha == data.github_branch.main[0].sha
+      error_message = "dev_source_sha가 현재 main HEAD와 다르다. #101 병합 후 Owner가 확인한 main HEAD SHA를 넣는다."
+    }
+  }
+}
+
+# ---- 기본 브랜치 (1단계 import, main 고정. dev 전환은 별도 Owner 승인 후 별도 PR) ----------------------------------------------
 resource "github_branch_default" "this" {
   repository = local.repository
   branch     = local.default_branch
 
-  # 3단계에서 기본 브랜치를 dev로 바꾸기 전에 protect-dev가 먼저 있어야 한다(같은 plan에서 순서 보장).
-  depends_on = [github_repository_ruleset.protect_dev]
+  depends_on = [github_repository_ruleset.protect_dev, github_branch.dev]
 
   lifecycle {
     prevent_destroy = true
@@ -91,7 +129,7 @@ resource "github_branch_default" "this" {
 }
 
 # ---- protect-develop (4단계 import 전용, 실측 ID 28547607) ------------------------------------------
-# 4단계에서만 state에 편입한다(stage 4 이전에는 주소가 없다). 본문은 실측과 같다(include refs/heads/develop, rebase).
+# 4단계에서만 state에 편입한다(stage 4 이전에는 주소가 없다). 현재 stage 4는 validation이 막는다(별도 Owner 승인 전 실행 불가). 주소 유지를 위해 정의는 남긴다. 본문은 실측과 같다(include refs/heads/develop, rebase).
 # 삭제는 이 PR에 넣지 않는다. 별도 PR에서 removed 블록(destroy)으로 한다.
 resource "github_repository_ruleset" "legacy_develop" {
   for_each = var.stage >= 4 ? toset(["develop"]) : toset([])

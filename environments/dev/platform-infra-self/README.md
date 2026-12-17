@@ -37,8 +37,10 @@ terraform init \
   -backend-config="bucket=<DEV state 버킷 이름>" \
   -backend-config="region=<버킷 리전>" \
   -input=false
-terraform plan -var="stage=<단계>" -input=false -no-color
+terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner가 확인한 main HEAD SHA>" -input=false -no-color
 ```
+
+- `dev_source_sha`는 stage 2 이상에서 필수다. stage 1에서는 넣지 않아도 된다.
 
 - `<DEV state 버킷 이름>`, `<버킷 리전>`은 `environments/dev/github-repo-settings`의 CI init 값을 Owner가 확인해 넣는다. 이 문서와 커밋에는 계정 ID를 쓰지 않는다.
 - `stage`는 1~4다. 한 번에 한 단계만 올리고 단계 사이에 실제 GitHub 상태를 읽어 확인한다.
@@ -48,14 +50,14 @@ terraform plan -var="stage=<단계>" -input=false -no-color
 | stage | 변경 | 선행 조건 | 기대 plan | 확인할 것 |
 | --- | --- | --- | --- | --- |
 | 1 | protect-main(28547545) import, include `~DEFAULT_BRANCH` → `refs/heads/main`, 기본 브랜치 import(main) | 이 PR 병합, 실측 JSON 보존(§5 1단계) | **import 2 / change 1 / create 0 / destroy 0** | change는 include 하나만. 나머지 규칙·파라미터는 그대로. |
-| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) | 1단계 apply 후 protect-main 실측이 그대로인지 읽기 확인 | **create 1 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 아직 없다. |
-| 3 | 기본 브랜치를 dev로 변경 | 아래 **3단계 선행 조건** 전부 충족 | **change 1 / create 0 / destroy 0** | 변경 대상이 `github_branch_default`뿐인지. 다른 리소스가 나오면 apply 금지. |
-| 4 | protect-develop(28547607) import만 | 3단계 apply 후 기본 브랜치가 dev인지 읽기 확인 | **import 1 / change 0 / destroy 0** | 본문이 실측과 같아 change가 0이어야 한다. |
+| 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) + dev 브랜치 생성(`source_branch = main`, `source_sha = dev_source_sha` = 실제 main HEAD) | 1단계 apply 후 protect-main 실측 확인, #101 병합, main HEAD 확인(§7) | **create 2 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 protect-dev 뒤에 만들어진다(depends_on). |
+| 3 (현재 실행 불가) | 기본 브랜치를 dev로 변경 | 별도 Owner 승인 + 별도 PR. 이 코드에서는 `stage` validation이 3을 거부하고 `default_branch`는 `"main"` 고정이다 | - | 이 PR에는 기본 브랜치 변경 경로가 없다. |
+| 4 (현재 실행 불가) | protect-develop(28547607) import만 | 별도 Owner 승인 + 별도 PR. `stage` validation이 4를 거부한다 | - | 리소스 정의(주소)는 유지한다. |
 | 4b(별도 PR) | protect-develop 삭제 | 4단계 import 후 Owner 별도 승인 | destroy 1 | 이 PR에는 없다. `removed` 블록으로 따로 한다. |
 
 - 원래 계획의 "4차 import 1 + destroy 1"은 한 plan에서 나올 수 없다(같은 주소를 import하면서 destroy할 수 없다). 그래서 삭제를 4b로 분리했다.
 
-### 3단계 선행 조건 (모두 충족해야 한다)
+### 3단계 선행 조건 (참고용. 3단계는 별도 Owner 승인 후 별도 PR에서만 연다)
 
 1. protect-main(28547545)이 active이고 include가 `refs/heads/main`인지 읽기 확인.
 2. protect-dev가 active이고 include가 `refs/heads/dev`인지 읽기 확인.
@@ -253,15 +255,28 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 - **push로 차단을 시험하지 않는다.** 규칙이 실제로 없으면 dev가 바뀌거나 삭제될 수 있다. 차단 확인은 위 읽기 확인으로 한다.
 - 위 읽기 확인이 불가능하면: dev 생성 ~ 보호 확인 사이에는 Writer·CI 작업을 하지 않는다(Owner 단독 창).
 
-## 7. 3단계 실행 순서 (보호 공백 0)
+## 7. 2단계 실행 순서 (dev 생성, 보호 공백 0)
 
-1. 2단계 apply(protect-dev 생성).
-2. §6 효력 확인.
-3. Owner가 `main`에서 `dev` 브랜치를 생성한다. dev 생성 직후 §6의 `rules/branches/dev`를 읽는다.
-4. §4 선행 조건 3가지를 읽기로 확인한다.
-5. 3단계 plan(change 1)을 보고 apply한다.
-6. 3단계 후 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`가 dev인지 확인한다.
-- main 전용 워크플로(`github.ref == refs/heads/main`)는 영향이 없다. `workflow_dispatch`는 `ref=main`으로 실행한다는 운영 규칙을 지킨다.
+이 PR로 실행 가능한 단계는 1과 2뿐이다. 기본 브랜치 전환(3)과 protect-develop import(4)는 별도 Owner 승인 후 별도 PR로 연다.
+
+### dev 시작점 (Owner 확정: #101 병합 후 검증된 최신 main HEAD)
+
+- 시작 SHA는 코드에 하드코딩하지 않는다. Owner가 Apply 직전에 확인한 SHA를 `dev_source_sha`로 넣는다.
+- plan은 `data.github_branch.main`으로 실제 main HEAD를 읽고, 입력값과 다르면 precondition으로 실패한다.
+
+### 순서
+
+1. #101을 병합한다(Owner 승인 한시 부트스트랩 예외, base main).
+2. Merge SHA와 main HEAD를 확인한다: `gh api repos/ranikun-labs/platform-infra/git/ref/heads/main --jq .object.sha`. 두 값이 같거나, Merge SHA가 main HEAD의 조상인지 확인한다.
+3. 확인한 main HEAD를 `-var="stage=2" -var="dev_source_sha=<40자리 SHA>"`로 넣는다.
+4. 실제 plan은 Owner가 로컬에서 실행한다. **2 add / 0 change / 0 destroy**(protect-dev, dev)가 아니면 중단한다. protect-main 변경, stage 1 리소스 생성이 나와도 중단한다.
+5. Owner가 로컬에서 apply한다.
+6. GitHub에서 다시 조회해 확인한다: `gh api repos/ranikun-labs/platform-infra/branches/dev --jq .commit.sha`(입력 SHA와 같아야 한다), `gh api repos/ranikun-labs/platform-infra/rules/branches/dev`(protect-dev 규칙), `gh api repos/ranikun-labs/platform-infra --jq .default_branch`(main 그대로).
+
+### 복구
+
+- protect-dev 삭제는 일반 복구 절차가 아니다. 별도 Owner 승인이 필요하며, dev 브랜치가 있는 동안에는 dev 보호가 유지되어야 한다(dev를 보호 없이 두지 않는다).
+- dev 브랜치 삭제는 되돌리기 어려우므로 별도 Owner 승인을 받은 뒤에만 한다. 두 리소스 모두 `prevent_destroy`다.
 
 ## 8. 4단계 (protect-develop import)
 
@@ -301,9 +316,8 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 | 실패 | 조치 |
 | --- | --- |
 | 1단계 게이트 A 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교 통과 확인 |
-| 2단계 효력 확인 실패 | 3단계 진행 금지. protect-dev 삭제 전에 Owner 확인 |
-| 3단계 선행 조건 중 하나라도 없음 | apply 금지 |
-| 3단계 후 default_branch가 dev가 아님 | 이전 값 main으로 되돌리는 PR, Owner 로컬 apply |
+| 2단계 효력 확인 실패 | 즉시 중단하고 Owner에게 보고. protect-dev 삭제는 별도 Owner 승인 대상이며 dev 보호는 유지한다 |
+| 2단계 plan이 create 2(protect-dev, dev)가 아님 | apply 금지 |
 | 4단계 change가 0이 아님 | apply 금지, 값 차이를 Jira에 기록 |
 
 ## 14. 승인 경계
