@@ -16,7 +16,7 @@ variable "identity_lambda_enabled" {
 
 # ---- Existing tables (reused, not created here). Names come from the RPL-446 investigation; confirm against the live DEV account before plan.
 variable "account_status_table_name" {
-  description = "Existing DynamoDB account status table (reused). Lambda gets GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
+  description = "Existing DynamoDB account status table (reused). Lambda gets GetItem, PutItem, UpdateItem and ConditionCheckItem (transactions are authorized per item)."
   type        = string
   default     = "dev-platform-account-status"
 }
@@ -29,7 +29,7 @@ variable "handoff_table_name" {
 
 # ---- Identity table (credential, login ID and refresh token store). Used whether this root creates it or it is reused.
 variable "identity_table_name" {
-  description = "Name of the Dev AI identity table. No default: the real name is an Owner-confirmed value. Required when identity_lambda_enabled and dev_ai_auth.enabled. When reused, the Lambda gets GetItem, PutItem, UpdateItem, ConditionCheckItem and TransactWriteItems on it even if create_identity_table is false."
+  description = "Name of the Dev AI identity table. No default: the real name is an Owner-confirmed value. Required when identity_lambda_enabled and dev_ai_auth.enabled. When reused, the Lambda gets GetItem, PutItem, UpdateItem and ConditionCheckItem on it when dev_ai_auth.enabled, even if create_identity_table is false."
   type        = string
   default     = null
   validation {
@@ -113,7 +113,6 @@ variable "dev_ai_auth" {
     allowed_origins          = optional(list(string), [])
     same_site                = optional(string)
     sender                   = optional(string)
-    ses_from_address         = optional(string)
     pending_window_seconds   = optional(number)
     code_ttl_seconds         = optional(number)
     max_attempts             = optional(number)
@@ -249,7 +248,7 @@ variable "ses_identity_arn" {
 }
 
 variable "ses_from_address" {
-  description = "Only this From address may be used (ses:FromAddress condition). Required when ses_identity_arn is set."
+  description = "The single SES From address. Used by both the ses:FromAddress IAM condition and the app setting PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS. Required when ses_identity_arn is set or dev_ai_auth.sender is ses."
   type        = string
   default     = null
 }

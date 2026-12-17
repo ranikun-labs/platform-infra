@@ -9,7 +9,7 @@
 | 구분 | 내용 |
 |---|---|
 | 재사용 (관리 안 함) | 계정 상태 테이블, handoff 테이블, DEV HTTP API(devai), SES 검증 신원, dev-boundary 정책 |
-| 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 2개, API 통합·경로·호출 권한 |
+| 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 3개(서명 키, 이메일 HMAC 키, Upstash), API 통합·경로·호출 권한 |
 | identity 테이블 | `identity_table_name`(기본값 없음, Owner 확정). 재사용이면 Lambda에 항목 권한만 붙고, `create_identity_table=true`면 pk/sk·TTL·PITR·삭제 방지 테이블을 함께 만든다 |
 | 도입 안 함 | NAT, ElastiCache, VPC 연결, 상시 실행 서버 |
 | 기본값 | `identity_lambda_enabled=false`면 아무것도 계획하지 않는다 |
@@ -37,7 +37,7 @@
 2. 운영 세션: dev-boundary 정책 생성, (필요 시) 신규 테이블 허용 범위 확인.
 3. 이 PR 병합 후 Terraform plan 실행(아래 명령). 결과를 Owner가 검토.
 4. Owner Gate: Apply.
-5. Owner Gate: Secret 값 주입(서명 키, Upstash).
+5. Owner Gate: Secret 값 주입(서명 키, 이메일 HMAC 키, Upstash).
 6. Lambda zip 업로드·새 버전 게시(SnapStart는 게시 버전에만 적용). alias가 새 버전을 가리키는지 확인.
 7. SnapStart 복원 시험: 복원 후 `SecureRandom`·UUID·nonce가 요청마다 새로 생성되는지, DynamoDB 연결이 복원 후 정상인지 확인.
 8. API 경로 스모크 시험 → E2E.
@@ -75,6 +75,7 @@ terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
 ## 6. 롤백
 
 - `identity_lambda_enabled=false` 후 apply(Owner Gate)는 Lambda·역할·정책·Secret 껍데기·API 통합을 제거한다.
+- identity 테이블 항목 권한은 `dev_ai_auth.enabled`일 때만 붙는다. 이유: API 경로는 `/api/v1/auth/dev-ai/`로 제한되어 있어(변수 검증), Dev AI 기능이 꺼지면 이 테이블을 쓰는 경로로 요청이 도달하지 않는다. 최소 권한을 위해 꺼진 상태에서는 권한을 주지 않는다. 재사용 테이블이든 신규 테이블이든 기능을 켜면 같은 권한이 붙는다.
 - 신규 identity 테이블은 Lambda 스위치와 분리되어 있다(`create_identity_table`). Lambda를 꺼도 테이블은 계획에서 삭제되지 않는다. 삭제 방지와 `prevent_destroy`가 걸려 있어 삭제는 별도 Owner Gate다.
 - 테이블이 이미 있을 때의 롤백 순서:
   1. 먼저 `identity_lambda_enabled=false`만 바꾼다. `create_identity_table=true`는 유지한다(false로 바꾸면 테이블 삭제가 계획되어 `prevent_destroy`로 실패한다).
