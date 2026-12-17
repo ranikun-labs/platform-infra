@@ -1,0 +1,196 @@
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111122223333", arn = "arn:aws:sts::111122223333:assumed-role/test/test", id = "111122223333", user_id = "test" }
+  }
+}
+
+variables {
+  beta_permissions_boundary_arn      = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-beta-lambda"
+  core_task_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-core-task"
+  aws_region                         = "ap-northeast-2"
+  aws_account_id                     = "111122223333"
+  name_prefix                        = "test-dev"
+  vpc_id                             = "vpc-0123456789abcdef0"
+  private_subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+  public_subnet_ids                  = ["subnet-0123456789abcdef2", "subnet-0123456789abcdef3"]
+  cluster_arn                        = "arn:aws:ecs:ap-northeast-2:111122223333:cluster/test-dev"
+  namespace_id                       = "ns-0123456789abcdef0"
+  namespace_name                     = "dev.internal"
+  certificate_arn                    = "arn:aws:acm:ap-northeast-2:111122223333:certificate/11111111-1111-1111-1111-111111111111"
+  alb_ingress_cidrs                  = ["192.0.2.0/24"]
+  gateway_readiness_path             = "/actuator/health/readiness"
+  gateway_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/gateway"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+  core_runtime = {
+    image                  = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ecr_repository_arn     = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core"
+    cpu                    = 256
+    memory                 = 512
+    environment            = {}
+    secrets                = {}
+    execution_secret_arns  = []
+    execution_kms_key_arns = []
+    health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+    log_retention_days     = 7
+  }
+}
+
+# RPL-537: DEVAI grant operator role. Plan only with the mock provider: no AWS calls, no apply.
+run "off_by_default_creates_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_role.devai_grant_operator) == 0 && length(aws_iam_role_policy.devai_grant_operator) == 0 && length(aws_ssm_parameter.devai_grant) == 0 && length(data.aws_caller_identity.devai_grant) == 0
+    error_message = "devai_grant_operator_enabled defaults to false: no role, policy, parameter or data source may be planned."
+  }
+
+  assert {
+    condition     = output.devai_grant_operator_role_arn == null
+    error_message = "The role ARN output must be null while off."
+  }
+}
+
+run "on_creates_role_policy_and_seven_parameters" {
+  command = plan
+
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+  }
+
+  assert {
+    condition     = aws_iam_role.devai_grant_operator[0].name == "dev-platform-devai-grant-operator" && aws_iam_role.devai_grant_operator[0].path == "/" && aws_iam_role.devai_grant_operator[0].max_session_duration == 3600
+    error_message = "Role must be dev-platform-devai-grant-operator, path /, 3600s sessions."
+  }
+
+  assert {
+    condition     = aws_iam_role.devai_grant_operator[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    error_message = "The role must carry the grant operator boundary."
+  }
+
+  assert {
+    condition     = jsonencode(jsondecode(aws_iam_role.devai_grant_operator[0].assume_role_policy).Statement) == jsonencode([{ Action = "sts:AssumeRole", Effect = "Allow", Principal = { AWS = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"] }, Sid = "OwnerSsoRoleAssume" }])
+    error_message = "Trust must be sts:AssumeRole from exactly the one approved SSO role ARN."
+  }
+
+  assert {
+    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
+    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem (no rds-db, no secretsmanager, no PutItem)."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect != "Allow" || (
+      s.Sid == "GrantTargetParamRead" ? sort(s.Resource) == sort([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] : "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/${k}"]) :
+      s.Sid == "AccountStatusGetUpdate" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+    )])
+    error_message = "Allow resources: the exact 7 SSM parameter ARNs, and the account-status table only (no handoff table)."
+  }
+
+  assert {
+    condition     = alltrue([for sid in ["DenyTargetParamWrite", "DenyIam", "DenyRoleChaining", "DenyProdNamedResources"] : anytrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid == sid && s.Effect == "Deny"])])
+    error_message = "The four explicit Deny statements must be present."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyTargetParamWrite" || (
+      sort(s.Action) == sort(["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]) &&
+      s.Resource == ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/*"]
+    )])
+    error_message = "SSM write Deny must cover the seven write actions on the devai-grant path."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyIam" || (s.Action == ["iam:*"] && s.Resource == ["*"])]) && alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyRoleChaining" || (s.Action == ["sts:AssumeRole"] && s.Resource == ["*"])])
+    error_message = "iam:* and sts:AssumeRole must be denied on all resources."
+  }
+
+  assert {
+    condition     = toset(keys(aws_ssm_parameter.devai_grant)) == toset(["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"])
+    error_message = "Exactly the seven fixed parameter keys must be planned."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_ssm_parameter.devai_grant : p.name == "/dev/platform/devai-grant/${k}" && p.type == "String"])
+    error_message = "Every parameter must be a String under /dev/platform/devai-grant/."
+  }
+
+  assert {
+    condition     = aws_ssm_parameter.devai_grant["operator-role-arn"].value == "arn:aws:iam::111122223333:role/dev-platform-devai-grant-operator" && aws_ssm_parameter.devai_grant["region"].value == "ap-northeast-2" && aws_ssm_parameter.devai_grant["account-status-table"].value == "dev-platform-account-status" && aws_ssm_parameter.devai_grant["handoff-table"].value == "dev-platform-identity-handoff" && aws_ssm_parameter.devai_grant["aws-account-id"].value == "111122223333" && aws_ssm_parameter.devai_grant["aurora-database"].value == "app"
+    error_message = "Parameter values must follow the role ARN form, region, and table names from Terraform."
+  }
+}
+
+run "on_without_boundary_fails_the_plan" {
+  command = plan
+
+  variables {
+    devai_grant_operator_enabled                = true
+    devai_grant_operator_trusted_principal_arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_aurora_host                     = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                 = "app"
+  }
+
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "trusted_principal_rejects_wildcard" {
+  command = plan
+  variables {
+    devai_grant_operator_trusted_principal_arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+  }
+  expect_failures = [var.devai_grant_operator_trusted_principal_arns]
+}
+
+run "trusted_principal_rejects_account_root" {
+  command = plan
+  variables {
+    devai_grant_operator_trusted_principal_arns = ["arn:aws:iam::111122223333:root"]
+  }
+  expect_failures = [var.devai_grant_operator_trusted_principal_arns]
+}
+
+run "trusted_principal_rejects_non_sso_role" {
+  command = plan
+  variables {
+    devai_grant_operator_trusted_principal_arns = ["arn:aws:iam::111122223333:role/some-admin"]
+  }
+  expect_failures = [var.devai_grant_operator_trusted_principal_arns]
+}
+
+run "boundary_arn_must_be_the_grant_boundary" {
+  command = plan
+  variables {
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+  expect_failures = [var.devai_grant_operator_permissions_boundary_arn]
+}
+
+run "trusted_principal_rejects_cross_account_sso_role" {
+  command = plan
+
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::999988887777:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+  }
+
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}

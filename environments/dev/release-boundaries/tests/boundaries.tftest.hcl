@@ -675,3 +675,80 @@ run "lambda_boundary_ceiling" {
     error_message = "Beta boundary must not include BatchWriteItem, TransactGetItems, ExecuteStatement or wildcards."
   }
 }
+
+# RPL-537: grant operator boundary. Item-level ceiling only, no Aurora action, no wildcard action.
+run "devai_grant_operator_boundary_ceiling" {
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+
+
+  assert {
+    condition     = aws_iam_policy.devai_grant_operator.name == "dev-platform-devai-grant-operator" && aws_iam_policy.devai_grant_operator.path == "/dev-boundary/"
+    error_message = "The grant operator boundary must live at /dev-boundary/dev-platform-devai-grant-operator."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
+    error_message = "The grant operator boundary must allow exactly ssm:GetParameter, dynamodb:GetItem and dynamodb:UpdateItem (no rds-db, no secretsmanager)."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Effect == "Allow" && (
+      s.Sid == "GrantTargetParamRead" ? s.Resource == ["arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/*"] : s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-account-status"]
+    )])
+    error_message = "The grant operator boundary resources must be the devai-grant SSM path and the account-status table only."
+  }
+}
