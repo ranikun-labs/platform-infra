@@ -72,13 +72,14 @@ class GithubSettingsRepoListTest(unittest.TestCase):
                 self.assertEqual(len(allowlist), 14)
                 self.assertNotIn("platform-infra", allowlist)
 
-    def test_oh_my_ai_fe_creates_dev_branch_only_without_rulesets(self):
-        # RPL-499: oh-my-ai-fe는 dev 브랜치를 main에서 만들고 기본 브랜치를 dev로 바꾼다. ruleset·보호 리소스는 0개다.
+    def test_oh_my_ai_fe_imports_existing_dev_branch_without_rulesets(self):
+        # RPL-499 A안(#86): oh-my-ai-fe의 dev 브랜치는 미리 만들어져 있어 Terraform은 import만 하고 기본 브랜치를 dev로 바꾼다.
+        # 브랜치를 새로 만들지 않는다. ruleset·보호 리소스는 0개다.
         block = oh_my_ai_fe_block(self.variables)
         self.assertIn('default_branch    = "dev"', block)
-        self.assertIn("dev_branch_exists = false", block)
-        self.assertIn("create_dev_branch = true", block)
-        self.assertIn('dev_source_branch = "main"', block)
+        self.assertIn("dev_branch_exists = true", block)
+        self.assertIn("create_dev_branch = false", block)
+        self.assertNotIn("dev_source_branch", block)
         self.assertIn("rulesets_enabled  = false", block)
         self.assertNotIn("dev_ruleset_enabled", block)
         self.assertNotIn("dev_ruleset_create", block)
