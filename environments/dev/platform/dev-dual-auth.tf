@@ -5,7 +5,11 @@
 locals {
   dual_auth_on = var.dev_dual_auth.enabled
 
-  core_dual_env = local.dual_auth_on ? {
+  # DEV_AI_FE_ORIGIN and the gateway CORS key exist only when devai_fe_origin is set (merge adds them to the opt-in map).
+  devai_core_env    = var.devai_fe_origin == "" ? {} : { DEV_AI_FE_ORIGIN = var.devai_fe_origin }
+  devai_gateway_env = var.devai_fe_origin == "" ? {} : { PLATFORM_GATEWAY_DEV_AI_CORS_ALLOWED_ORIGIN = var.devai_fe_origin }
+
+  core_dual_env = local.dual_auth_on ? merge({
     SPRING_PROFILES_ACTIVE                                           = "finance-reference,dev"
     PLATFORM_ENVIRONMENT                                             = "dev"
     PLATFORM_IDENTITY_AUTH_ENABLED                                   = "true"
@@ -28,7 +32,9 @@ locals {
     # RPL-437: Flyway-only connection path (PLATFORM_IDENTITY_FLYWAY_DATASOURCE_*) bypasses Hikari. Flyway backs off 1,2,4,8,16s
     # (cap connect-retries-interval, default 120s): 5 retries wait up to 31s. The legacy-schema guard retries its first connection with the same value (platform-services RPL-437).
     SPRING_FLYWAY_CONNECT_RETRIES = "5"
-  } : {}
+    # RPL-537: DevAI FE consent-confirm flow stays off in DEV. Spring relaxed binding of this key is from code reading, NOT verified at runtime.
+    PLATFORM_IDENTITY_DEVAI_CONSENTCONFIRM_ENABLED = "false"
+  }, local.devai_core_env) : {}
 
   core_dual_secrets = local.dual_auth_on ? {
     PLATFORM_IDENTITY_FINANCE_REFERENCE_JWT_SIGNING_KEY = var.dev_dual_auth.jwt_signing_key_secret_arn
@@ -36,7 +42,7 @@ locals {
     PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET     = var.dev_dual_auth.product_claims_secret_arn
   } : {}
 
-  gateway_dual_env = local.dual_auth_on ? {
+  gateway_dual_env = local.dual_auth_on ? merge({
     SPRING_PROFILES_ACTIVE                                        = "finance-trusted-context-reference"
     PLATFORM_ENVIRONMENT                                          = "dev"
     PLATFORM_GATEWAY_CARELOG_REGISTRATION_ENABLED                 = "true"
@@ -51,7 +57,7 @@ locals {
     PLATFORM_GATEWAY_FINANCE_REFERENCE_MAX_TOKEN_LIFETIME_SECONDS = "300"
     PLATFORM_GATEWAY_REDIS_TLS_ENABLED                            = tostring(var.dev_dual_auth.redis_tls_enabled)
     PLATFORM_GATEWAY_UPSTREAM_UNAVAILABLE_MARKER_ENABLED          = "true"
-  } : {}
+  }, local.devai_gateway_env) : {}
 
   gateway_dual_secrets = local.dual_auth_on ? {
     PLATFORM_GATEWAY_FINANCE_REFERENCE_JWT_VERIFICATION_KEY = var.dev_dual_auth.jwt_signing_key_secret_arn

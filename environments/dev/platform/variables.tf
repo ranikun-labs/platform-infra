@@ -138,6 +138,26 @@ variable "carelog_registration_allowed_origins" {
   }
 }
 
+# RPL-537: exact https origin of the DevAI frontend (CORS and consent). Empty (default) sets nothing.
+# Used by Core (DEV_AI_FE_ORIGIN) and Gateway (PLATFORM_GATEWAY_DEV_AI_CORS_ALLOWED_ORIGIN) through dev_dual_auth only.
+# The beta Lambda BETA_ALLOWED_ORIGINS is NOT set here; it must equal this value and is set by the deploy script (see README).
+variable "devai_fe_origin" {
+  type        = string
+  default     = ""
+  description = "Exact https origin of the DevAI frontend (for example https://devai.example.com). Empty sets no DEV_AI_FE_ORIGIN. Requires dev_dual_auth.enabled."
+  validation {
+    condition = var.devai_fe_origin == "" || (
+      can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$", var.devai_fe_origin)) &&
+      try(tonumber(regexall(":([0-9]+)$", var.devai_fe_origin)[0][0]) >= 1 && tonumber(regexall(":([0-9]+)$", var.devai_fe_origin)[0][0]) <= 65535, true)
+    )
+    error_message = "devai_fe_origin must be empty or an exact https origin: scheme and host, optional port in 1-65535, no path, query, fragment, userinfo, wildcard or trailing slash."
+  }
+  validation {
+    condition     = var.devai_fe_origin == "" || var.dev_dual_auth.enabled
+    error_message = "devai_fe_origin only applies through dev_dual_auth; enable dev_dual_auth or leave it empty."
+  }
+}
+
 # Core trust for the Carelog enrollment CA. The init image is built FROM the exact Core image digest with the PUBLIC CA
 # bundle baked in. It writes a derived truststore (Core default cacerts plus the CA) to the task volume, which Core reads
 # read-only through JAVA_TOOL_OPTIONS. Public material only; never a secret.

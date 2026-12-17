@@ -32,6 +32,19 @@ Operational notes for idle scale-to-zero:
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.
 - Config values only. Never put passwords, tokens, or keys in this file.
 
+## DevAI FE origin: `devai_fe_origin` (RPL-537)
+
+- Value: the exact https origin of the DevAI frontend (scheme and host, optional port; no path, wildcard, query or trailing slash). Empty (default) sets nothing.
+- It applies only through `dev_dual_auth`. The validation rejects a non-empty value when dual-auth is off.
+- Core env: `DEV_AI_FE_ORIGIN` (only when set). Same `dev_dual_auth` map as `PLATFORM_IDENTITY_AUTH_ENABLED`.
+- Gateway env: `PLATFORM_GATEWAY_DEV_AI_CORS_ALLOWED_ORIGIN` (only when set).
+- Core env always (inside dual-auth): `PLATFORM_IDENTITY_DEVAI_CONSENTCONFIRM_ENABLED = "false"`.
+  - The key name follows Spring relaxed binding from code reading. It is NOT verified at runtime. Check the Core startup log or config after the first DEV apply.
+- Beta Lambda `BETA_ALLOWED_ORIGINS`: NOT set in Terraform. This repo defines no beta function environment (`beta-devai-iam.tf` is definitions only). The handler deploy script (oh-my-ai #485) sets it.
+  - Its value must equal `devai_fe_origin`. Mismatch breaks beta CORS. An empty value fails closed (no CORS headers).
+- Committed value: `dev-pinned.tfvars` sets `devai_fe_origin = "https://devai.ranikunlabs.com"` (Owner decision relayed 2026-12-17, V0.1 launch domain). This is not a secret.
+  - The pinned file is passed last by the DEV plan. If DEV dual-auth is off, the DEV plan fails on this value by design.
+
 ## OAuth Lambda SSM read (RPL-448)
 
 - The OAuth Lambda role `dev-platform-oauth-exec` may read exactly two SSM SecureString parameters (AWS managed key `alias/aws/ssm`): `/dev/platform/oauth/provider-jwk` and `/dev/platform/oauth/cookie-keys`. Statements: `OauthSsmParamRead` (`ssm:GetParameter` on those two ARNs) and `OauthSsmKmsDecrypt` (`kms:Decrypt` on `key/*` only via `ssm.<region>.amazonaws.com`, bound to the two parameter ARNs by `kms:EncryptionContext:PARAMETER_ARN`).
