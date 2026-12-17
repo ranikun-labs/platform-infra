@@ -102,133 +102,188 @@ locals {
   devai_grant_ca_url = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
 
   # Heredoc note: HCL does not unescape heredoc text, so \getenv below is written with ONE backslash (psql meta-command).
-  # Facts shared by the admin transaction (before COMMIT) and the login check (as the role). Read-only catalog checks.
-  # Each FAIL raises (psql exits 3). FINDING lines are informational and never fail the run (PUBLIC grants are not revoked here).
+  # Privilege functions that need a specific relkind are guarded by CASE: PostgreSQL may evaluate WHERE quals in any order
+  # (real PG16 run: has_sequence_privilege was reached for a TOAST table without the guard).
+  # I5 effective-privilege facts, shared by the admin transaction (before COMMIT) and the login check (as the role).
+  # Read-only catalog checks. Every finding RAISEs (psql exits 3). There is NO notice-only finding path (R3 B100-R2-M03).
+  # Allowed set: CONNECT on the target database, USAGE on schema identity, SELECT on identity.platform_accounts,
+  # UPDATE on its 5 columns. Scope: direct and PUBLIC-derived grants (has_*_privilege), column SELECT/INSERT/UPDATE/REFERENCES,
+  # functions the role can really run (EXECUTE and USAGE on the schema; trigger functions cannot be called directly and are
+  # skipped, e.g. Identity Flyway V3 bump_credential_revision_on_password_change), SECURITY DEFINER (strict, triggers included),
+  # owned objects, TEMP, CREATE.
+  # System schemas (pg_catalog, information_schema, pg_*) are excluded. Schema public USAGE is the PG15+ default and grants
+  # nothing by itself; every object reachable through it is checked. PUBLIC grants are never changed here.
   devai_grant_facts_sql = <<-SQL
     DO $f$
     DECLARE
       r oid := (SELECT oid FROM pg_roles WHERE rolname = 'dev_ai_grant_cli');
       db text := current_database();
       v text;
-      mc integer;
-      n integer;
     BEGIN
-      SELECT coalesce(string_agg(a.attname || ':' || p.privilege_type, ',' ORDER BY a.attname, p.privilege_type), '') INTO v
-        FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) p
-        WHERE a.attrelid = 'identity.platform_accounts'::regclass AND a.attnum > 0 AND p.grantee = r;
-      IF v = 'dev_ai_access:UPDATE,primary_email:UPDATE,status:UPDATE,updated_at:UPDATE,version:UPDATE' THEN RAISE NOTICE 'PASS column privileges = exactly UPDATE on the 5 allowed columns';
-      ELSE RAISE EXCEPTION 'FAIL column privilege drift'; END IF;
-      SELECT coalesce(string_agg(ns.nspname || '.' || c.relname || ':' || p.privilege_type, ',' ORDER BY ns.nspname, c.relname, p.privilege_type), '') INTO v
-        FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) p WHERE p.grantee = r;
-      IF v = 'identity.platform_accounts:SELECT' THEN RAISE NOTICE 'PASS table privileges = exactly SELECT on identity.platform_accounts';
-      ELSE RAISE EXCEPTION 'FAIL table privilege drift'; END IF;
-      SELECT coalesce(string_agg(ns.nspname || ':' || p.privilege_type, ',' ORDER BY ns.nspname, p.privilege_type), '') INTO v
-        FROM pg_namespace ns CROSS JOIN LATERAL aclexplode(ns.nspacl) p WHERE p.grantee = r;
-      IF v = 'identity:USAGE' THEN RAISE NOTICE 'PASS schema privileges = exactly USAGE on identity';
-      ELSE RAISE EXCEPTION 'FAIL schema privilege drift'; END IF;
-      SELECT coalesce(string_agg(p.privilege_type, ',' ORDER BY p.privilege_type), '') INTO v
-        FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) p WHERE d.datname = db AND p.grantee = r;
-      IF v = 'CONNECT' THEN RAISE NOTICE 'PASS database privileges = exactly CONNECT';
-      ELSE RAISE EXCEPTION 'FAIL database privilege drift'; END IF;
-      SELECT count(*) INTO mc FROM pg_auth_members WHERE member = r;
-      IF mc = 0 THEN RAISE NOTICE 'PASS role memberships = 0';
-      ELSE RAISE EXCEPTION 'FAIL role membership present'; END IF;
-      SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE c.relowner = r AND ns.nspname NOT IN ('pg_catalog', 'information_schema'))
-           + (SELECT count(*) FROM pg_namespace WHERE nspowner = r AND nspname NOT IN ('pg_catalog', 'information_schema'))
-           + (SELECT count(*) FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE p.proowner = r AND ns.nspname NOT IN ('pg_catalog', 'information_schema'))
-           + (SELECT count(*) FROM pg_type t JOIN pg_namespace ns ON ns.oid = t.typnamespace WHERE t.typowner = r AND t.typrelid = 0 AND ns.nspname NOT IN ('pg_catalog', 'information_schema'))
-           + (SELECT count(*) FROM pg_database WHERE datdba = r)
-        INTO n;
-      IF n = 0 THEN RAISE NOTICE 'PASS owned objects = 0 (relations, schemas, functions, types, database)';
-      ELSE RAISE EXCEPTION 'FAIL role owns % object(s)', n; END IF;
-      IF has_database_privilege('dev_ai_grant_cli', db, 'CREATE') THEN RAISE EXCEPTION 'FAIL role has database CREATE';
-      ELSE RAISE NOTICE 'PASS role database CREATE = false'; END IF;
-      IF has_schema_privilege('dev_ai_grant_cli', 'identity', 'CREATE') THEN RAISE EXCEPTION 'FAIL role has CREATE on identity';
-      ELSE RAISE NOTICE 'PASS role CREATE on identity = false'; END IF;
-      SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
-        WHERE ns.nspname = 'identity' AND has_function_privilege(r, p.oid, 'EXECUTE');
-      IF n > 0 THEN RAISE NOTICE 'FINDING % identity function(s) executable by the role (direct or via PUBLIC; not revoked here)', n;
-      ELSE RAISE NOTICE 'PASS identity functions executable by the role = 0'; END IF;
-      SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
-        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prosecdef AND has_function_privilege(r, p.oid, 'EXECUTE');
-      IF n > 0 THEN RAISE NOTICE 'FINDING % SECURITY DEFINER function(s) outside pg_catalog executable by the role', n;
-      ELSE RAISE NOTICE 'PASS SECURITY DEFINER functions outside pg_catalog executable by the role = 0'; END IF;
-      IF has_schema_privilege('dev_ai_grant_cli', 'public', 'CREATE') THEN RAISE EXCEPTION 'FAIL OWNER_GATE CREATE on schema public reachable via PUBLIC (not revoked by this task)';
-      ELSE RAISE NOTICE 'PASS CREATE on schema public = false (role and PUBLIC)'; END IF;
-      IF has_database_privilege('dev_ai_grant_cli', db, 'TEMP') THEN RAISE EXCEPTION 'FAIL OWNER_GATE TEMP on database reachable via PUBLIC default (not revoked by this task)';
-      ELSE RAISE NOTICE 'PASS TEMP on database = false (role and PUBLIC)'; END IF;
-      -- M03: user-object privileges including PUBLIC-derived grants (has_*_privilege), outside pg_catalog and information_schema.
-      SELECT count(*) INTO n FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
-        CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS pr(priv)
-        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND ns.nspname NOT IN ('pg_catalog', 'information_schema') AND left(ns.nspname, 3) <> 'pg_'
-          AND has_table_privilege(r, c.oid, pr.priv)
-          AND NOT (ns.nspname = 'identity' AND c.relname = 'platform_accounts' AND pr.priv = 'SELECT');
-      SELECT n + (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
-        CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'REFERENCES']) AS pr(priv)
-        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ns.nspname NOT IN ('pg_catalog', 'information_schema') AND left(ns.nspname, 3) <> 'pg_'
-          AND a.attnum > 0 AND NOT a.attisdropped
-          AND has_column_privilege(r, c.oid, a.attnum, pr.priv)
-          AND NOT (ns.nspname = 'identity' AND c.relname = 'platform_accounts' AND pr.priv = 'UPDATE'
-                   AND a.attname IN ('status', 'version', 'dev_ai_access', 'primary_email', 'updated_at')))
-        INTO n;
-      IF n = 0 THEN RAISE NOTICE 'PASS user-object privileges (incl. PUBLIC) = allowed set only';
-      ELSE RAISE EXCEPTION 'FAIL user-object privilege outside the allowed set (count %)', n; END IF;
+      IF r IS NULL THEN RAISE EXCEPTION 'FAIL role dev_ai_grant_cli missing'; END IF;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE oid = r AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit OR NOT rolcanlogin)) THEN
+        RAISE EXCEPTION 'FAIL role attributes differ (want LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS NOINHERIT)'; END IF;
+      IF EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r) THEN RAISE EXCEPTION 'FAIL role membership present'; END IF;
+      SELECT string_agg(x, ',') INTO v FROM (
+        SELECT 'relation ' || c.oid::regclass::text AS x FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE c.relowner = r
+        UNION ALL SELECT 'schema ' || nspname FROM pg_namespace WHERE nspowner = r
+        UNION ALL SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p WHERE p.proowner = r
+        UNION ALL SELECT 'type ' || t.oid::regtype::text FROM pg_type t WHERE t.typowner = r AND t.typrelid = 0
+        UNION ALL SELECT 'database ' || datname FROM pg_database WHERE datdba = r) o;
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL role owns objects: %', v; END IF;
+      IF NOT has_database_privilege(r, db, 'CONNECT') THEN RAISE EXCEPTION 'FAIL CONNECT on database missing'; END IF;
+      IF has_database_privilege(r, db, 'CREATE') THEN RAISE EXCEPTION 'FAIL CREATE on database (direct or PUBLIC)'; END IF;
+      IF has_database_privilege(r, db, 'TEMP') THEN RAISE EXCEPTION 'FAIL OWNER_GATE TEMP on database (direct or PUBLIC default; not revoked by this task)'; END IF;
+      SELECT string_agg(nspname || ':' || pr, ',') INTO v FROM pg_namespace ns CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) pr
+        WHERE nspname NOT IN ('information_schema') AND left(nspname, 3) <> 'pg_' AND has_schema_privilege(r, ns.oid, pr)
+          AND NOT (nspname = 'identity' AND pr = 'USAGE') AND NOT (nspname = 'public' AND pr = 'USAGE');
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL schema privilege outside the allowed set: %', v; END IF;
+      IF NOT has_schema_privilege(r, 'identity', 'USAGE') THEN RAISE EXCEPTION 'FAIL USAGE on schema identity missing'; END IF;
+      SELECT string_agg(c.oid::regclass::text || ':' || pr, ',') INTO v FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+        CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) pr
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_'
+          AND has_table_privilege(r, c.oid, pr)
+          AND NOT (ns.nspname = 'identity' AND c.relname = 'platform_accounts' AND pr = 'SELECT');
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL table privilege outside the allowed set (direct or PUBLIC): %', v; END IF;
+      SELECT string_agg(c.oid::regclass::text || ':USAGE', ',') INTO v FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+        WHERE c.relkind = 'S' AND ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_'
+          AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r, c.oid, 'USAGE') ELSE false END;
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL sequence USAGE outside the allowed set: %', v; END IF;
+      SELECT string_agg(c.oid::regclass::text || '.' || a.attname || ':' || pr, ',') INTO v FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+        CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) pr
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_'
+          AND a.attnum > 0 AND NOT a.attisdropped AND has_column_privilege(r, c.oid, a.attnum, pr)
+          AND NOT (ns.nspname = 'identity' AND c.relname = 'platform_accounts' AND pr = 'SELECT')
+          AND NOT (ns.nspname = 'identity' AND c.relname = 'platform_accounts' AND pr = 'UPDATE'
+                   AND a.attname IN ('status', 'version', 'dev_ai_access', 'primary_email', 'updated_at'));
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL column privilege outside the allowed set (direct or PUBLIC): %', v; END IF;
+      SELECT string_agg(a.attname, ',' ORDER BY a.attname) INTO v FROM pg_attribute a
+        WHERE a.attrelid = 'identity.platform_accounts'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND has_column_privilege(r, a.attrelid, a.attnum, 'UPDATE');
+      IF v IS DISTINCT FROM 'dev_ai_access,primary_email,status,updated_at,version' THEN RAISE EXCEPTION 'FAIL UPDATE columns differ: %', coalesce(v, '(none)'); END IF;
+      IF NOT has_table_privilege(r, 'identity.platform_accounts', 'SELECT') THEN RAISE EXCEPTION 'FAIL SELECT on identity.platform_accounts missing'; END IF;
+      SELECT string_agg(p.oid::regprocedure::text, ',') INTO v FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+        WHERE ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_' AND p.prosecdef
+          AND has_function_privilege(r, p.oid, 'EXECUTE') AND has_schema_privilege(r, ns.oid, 'USAGE');
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL SECURITY DEFINER function executable by the role: %', v; END IF;
+      SELECT string_agg(p.oid::regprocedure::text, ',') INTO v FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+        WHERE ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_'
+          AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
+          AND has_function_privilege(r, p.oid, 'EXECUTE') AND has_schema_privilege(r, ns.oid, 'USAGE');
+      IF v IS NOT NULL THEN RAISE EXCEPTION 'FAIL function executable by the role (EXECUTE and schema USAGE, direct or PUBLIC): %', v; END IF;
+      RAISE NOTICE 'PASS effective privileges = allowed set only (incl. PUBLIC, columns, functions, owned objects, TEMP, CREATE)';
     END
     $f$;
   SQL
 
-  # Container command. Order (RPL-537 R2, Owner-approved boundaries):
-  #   Main flow (section "# ---- main"):
-  #   1. AWSCURRENT exists and login as the role works with exact privileges -> PASS no-op, password NOT changed, exit 0.
-  #      Login works but privileges differ -> FAIL step=no-op-privilege-drift, not rotated (OWNER_GATE), exit 1.
-  #   2. AWSPENDING exists and login as the role works with exact privileges -> promote it to AWSCURRENT (recovery), exit 0.
-  #      Login works but privileges differ -> FAIL step=pending-privilege-drift, exit 1.
-  #   3. Otherwise (first run, or both stages fail login): rotate.
-  #      (a) generate password (b) PutSecretValue AWSPENDING (c) one admin transaction: ALTER ROLE PASSWORD, exact grants,
-  #      catalog facts, COMMIT only if all pass (d) login check as the role (behaviour probes, rolled back) (e) promote AWSPENDING.
-  # Failure rules: DB and Secrets Manager are NOT atomic. Every failure prints one "FAIL step=<name>" line and exits 1.
-  # Rerun is safe at every point: see README "실행 순서 계약" table. No account or secret is deleted.
-  # Password: \getenv (environment) or the login environment variable only. Never argv, never logs, never echoed.
-  # HCL heredoc: escapes are NOT processed, so the psql meta-command is written with ONE backslash.
+  # Container command (RPL-537 R4, invariants I1-I7 in README "불변조건"). Mode comes ONLY from the MODE environment variable
+  # (RunTask containerOverrides): create | verify | recover-pending. No inference, no rotation mode. Missing or other -> exit 1.
+  #   create          : lock -> role absent AND no labelled secret version -> log-suppression preflight -> PutSecretValue AWSPENDING
+  #                     (ClientRequestToken = run id) -> one admin transaction (lock re-check, SET LOCAL log_statement='none',
+  #                     CREATE ROLE, grants, I5 facts, COMMIT) -> login check -> promote to AWSCURRENT.
+  #   verify          : no write. Exactly one AWSCURRENT, login as the role, I5 facts and behaviour probes (rolled back).
+  #   recover-pending : lock -> exactly one AWSPENDING whose password logs in with I5 facts -> promote it.
+  # I1 fail-closed: every unknown state prints "FAIL step=<name>" and exits non-zero. There is no warn-and-continue path.
+  # I3: only SQLSTATE 28P01 (libpq prints its server message "password authentication failed for user") is an auth failure.
+  # I4: one psql coprocess holds pg_try_advisory_lock for the whole run. Each write step first proves that session is alive and
+  #     its own backend holds the lock in pg_locks. The DB transaction also re-checks the lock holder pid inside the transaction.
+  # Password: \getenv (environment) or PGPASSWORD of the login psql only. Never argv, never logs, never echoed.
   devai_grant_bootstrap_script = <<-SH
     set -eu
     umask 077
-    trap 'rm -f /tmp/grant-secret.json /tmp/grant-aws-err' EXIT
+    trap '' PIPE
+    W=/tmp/grant-work
+    LOCK_PID=""
+    LOCK_KEY=537537
     step_fail() { echo "FAIL step=$1 $2" >&2; exit 1; }
-    apk add --no-cache --quiet aws-cli || step_fail install-aws-cli ""
-    wget -q -O /tmp/rds-ca.pem "$RDS_CA_URL" || step_fail fetch-rds-ca ""
+    cleanup() {
+      exec 7>&- 8<&-
+      if [ -n "$LOCK_PID" ]; then kill "$LOCK_PID" 2>/dev/null || true; wait "$LOCK_PID" 2>/dev/null || true; fi
+      rm -rf "$W" /tmp/rds-ca.pem
+    }
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM HUP
+    MODE="$(printenv MODE || true)"
+    case "$MODE" in
+      create|verify|recover-pending) ;;
+      *) step_fail mode "(MODE must be create, verify or recover-pending; nothing changed)" ;;
+    esac
+    rm -rf "$W" && mkdir -m 700 "$W" || step_fail workdir "(nothing changed)"
+    RUN_ID="$(cat /proc/sys/kernel/random/uuid)" || step_fail run-id "(nothing changed)"
+    [ -n "$RUN_ID" ] || step_fail run-id "(nothing changed)"
+    echo "INFO mode=$MODE run_id=$RUN_ID"
+    apk add --no-cache --quiet aws-cli jq || step_fail install-tools "(nothing changed)"
+    wget -q -O /tmp/rds-ca.pem "$RDS_CA_URL" || step_fail fetch-rds-ca "(nothing changed)"
 
-    # Reads one Secrets Manager stage. Sets STAGE_VID and STAGE_PW. Returns 1 when the stage does not exist.
-    # Any other read error stops the run (no rotation on an unknown state).
-    read_stage() {
-      if OUT="$(aws secretsmanager get-secret-value --secret-id "$GRANT_SECRET_ARN" --version-stage "$1" --query '[VersionId,SecretString]' --output text 2>/tmp/grant-aws-err)"; then
-        STAGE_VID="$(printf '%s' "$OUT" | cut -f1)"
-        STAGE_PW="$(printf '%s' "$OUT" | cut -f2- | sed -n 's/.*"password":"\([A-Za-z0-9]*\)".*/\1/p')"
-        [ -n "$STAGE_PW" ] || step_fail "parse-$1-secret" ""
-        return 0
-      fi
-      if grep -q ResourceNotFoundException /tmp/grant-aws-err; then
-        return 1
-      fi
-      step_fail "read-$1-secret" "(read error, not rotated)"
+    # ---- I7: DescribeSecret JSON parsed with jq. VersionIdsToStages must be an object whose values are arrays.
+    JQ_STAGE='(.VersionIdsToStages // {}) | if type != "object" then error("VersionIdsToStages is not an object") else . end
+      | to_entries | map(if (.value | type) != "array" then error("stage list is not an array") else . end)
+      | map(select(any(.value[]; . == $s)) | .key) | (length | tostring) + " " + join(",")'
+    describe_secret() {
+      aws secretsmanager describe-secret --secret-id "$GRANT_SECRET_ARN" --output json > "$W/describe.json" 2> "$W/aws.err" \
+        || step_fail "describe-secret-$1" "(nothing changed at this step)"
+      LABELLED="$(jq -r '(.VersionIdsToStages // {}) | if type != "object" then error("not an object") else length end' "$W/describe.json")" \
+        || step_fail "parse-describe-$1" "(nothing changed at this step)"
+    }
+    # Sets SC_N (count) and SC_IDS (comma list) of versions carrying stage $1 in the last describe_secret output.
+    stage_ids() {
+      OUT="$(jq -r --arg s "$1" "$JQ_STAGE" "$W/describe.json")" || step_fail "parse-stage-$1" "(nothing changed at this step)"
+      SC_N="$(printf '%s' "$OUT" | cut -d' ' -f1)"
+      SC_IDS="$(printf '%s' "$OUT" | cut -s -d' ' -f2)"
+      case "$SC_N" in ''|*[!0-9]*) step_fail "parse-stage-$1" "(nothing changed at this step)" ;; esac
+    }
+    # Reads the password of version $1 (stage $2). Exactly one alphanumeric password or FAIL.
+    read_version_pw() {
+      aws secretsmanager get-secret-value --secret-id "$GRANT_SECRET_ARN" --version-id "$1" --version-stage "$2" --output json > "$W/gsv.json" 2> "$W/aws.err" \
+        || step_fail "read-$2-secret" "(nothing changed at this step)"
+      STAGE_PW="$(jq -r '.SecretString | fromjson | .password | if type == "string" and test("^[A-Za-z0-9]{32,128}$") then . else error("bad password field") end' "$W/gsv.json")" \
+        || step_fail "parse-$2-secret" "(nothing changed at this step)"
+      rm -f "$W/gsv.json"
+      [ -n "$STAGE_PW" ] || step_fail "parse-$2-secret" "(nothing changed at this step)"
     }
 
-    # Login as the role with the given password, then the exact-privilege facts and behaviour probes (rolled back).
-    # Returns psql's code: 0 pass, 2 connection or password failure, 3 a check failed.
+    # ---- I4: single run. psql coprocess on two FIFOs holds a session-level advisory lock for the whole run.
+    lock_q() {
+      printf '%s\n' "$1" >&7 2>/dev/null || return 1
+      IFS= read -r LOCK_ANS <&8 || return 1
+      return 0
+    }
+    lock_open() {
+      mkfifo "$W/lock.in" "$W/lock.out" || step_fail lock-open "(nothing changed)"
+      psql -X -q -A -t -v ON_ERROR_STOP=1 -v session=lock < "$W/lock.in" > "$W/lock.out" 2> "$W/lock.err" &
+      LOCK_PID=$!
+      exec 7> "$W/lock.in" 8< "$W/lock.out"
+      lock_q "SELECT pg_try_advisory_lock($LOCK_KEY)::text || ':' || pg_backend_pid();" || step_fail lock-connect "(lock session failed; nothing changed)"
+      case "$LOCK_ANS" in
+        true:*) LOCK_BACKEND="$(printf '%s' "$LOCK_ANS" | cut -d: -f2)" ;;
+        false:*) step_fail lock-busy "(another bootstrap run holds the lock; nothing changed)" ;;
+        *) step_fail lock-connect "(unexpected lock answer; nothing changed)" ;;
+      esac
+      case "$LOCK_BACKEND" in ''|*[!0-9]*) step_fail lock-connect "(bad backend pid; nothing changed)" ;; esac
+      export LOCK_BACKEND
+      echo "PASS step=lock-acquired"
+    }
+    lock_assert() {
+      kill -0 "$LOCK_PID" 2>/dev/null || step_fail "lock-check-before-$1" "(lock session gone; this step not run)"
+      lock_q "SELECT pg_backend_pid() || ':' || count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND classid = 0 AND objid = $LOCK_KEY AND objsubid = 1 AND granted;" \
+        || step_fail "lock-check-before-$1" "(lock session lost; this step not run)"
+      [ "$LOCK_ANS" = "$LOCK_BACKEND:1" ] || step_fail "lock-check-before-$1" "(lock not held by this run; this step not run)"
+    }
+
+    # ---- I3: login as the role. Sets LOGIN_RESULT to pass, auth-failed (SQLSTATE 28P01 only) or error.
     login_check() {
-      PGPASSWORD="$1" PGUSER=dev_ai_grant_cli psql -X -v ON_ERROR_STOP=1 <<'SQL_VERIFY'
+      rc=0
+      PGPASSWORD="$1" PGUSER=dev_ai_grant_cli psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose 2> "$W/login.err" <<'SQL_VERIFY' || rc=$?
     BEGIN;
     SET LOCAL lock_timeout = '3s';
     ${local.devai_grant_facts_sql}
     DO $v$ DECLARE rid uuid; BEGIN
       SELECT id INTO rid FROM identity.platform_accounts LIMIT 1 FOR UPDATE;
-      RAISE NOTICE 'PASS grant pattern SELECT ... FOR UPDATE (rows locked: %)', CASE WHEN rid IS NULL THEN 0 ELSE 1 END;
       IF rid IS NOT NULL THEN
         UPDATE identity.platform_accounts SET status = status, version = version, dev_ai_access = dev_ai_access, primary_email = primary_email, updated_at = updated_at WHERE id = rid;
       END IF;
-      RAISE NOTICE 'PASS grant pattern UPDATE of the 5 allowed columns (rolled back)';
+      RAISE NOTICE 'PASS SELECT ... FOR UPDATE and UPDATE of the 5 allowed columns (rows: %, rolled back)', CASE WHEN rid IS NULL THEN 0 ELSE 1 END;
     END $v$;
-    DO $v$ BEGIN PERFORM 1 FROM identity.platform_accounts LIMIT 0; RAISE NOTICE 'PASS SELECT identity.platform_accounts'; END $v$;
     DO $v$ DECLARE ok boolean := false; BEGIN
       BEGIN UPDATE identity.platform_accounts SET created_at = created_at WHERE false; EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
       IF ok THEN RAISE NOTICE 'PASS UPDATE disallowed column denied'; ELSE RAISE EXCEPTION 'FAIL UPDATE disallowed column was allowed'; END IF;
@@ -246,62 +301,118 @@ locals {
       IF ok THEN RAISE NOTICE 'PASS CREATE TABLE denied'; ELSE RAISE EXCEPTION 'FAIL CREATE TABLE was allowed'; END IF;
     END $v$;
     DO $v$ DECLARE ok boolean := false; BEGIN
-      BEGIN CREATE ROLE dev_ai_grant_probe_role; EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
-      IF ok THEN RAISE NOTICE 'PASS admin CREATE ROLE denied'; ELSE RAISE EXCEPTION 'FAIL CREATE ROLE was allowed'; END IF;
+      BEGIN CREATE TEMP TABLE dev_ai_grant_probe_tmp (id integer); EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
+      IF ok THEN RAISE NOTICE 'PASS CREATE TEMP TABLE denied'; ELSE RAISE EXCEPTION 'FAIL CREATE TEMP TABLE was allowed'; END IF;
     END $v$;
     DO $v$ DECLARE ok boolean := false; BEGIN
-      BEGIN PERFORM 1 FROM identity.flyway_schema_history LIMIT 0; EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
-      IF ok THEN RAISE NOTICE 'PASS SELECT other identity table denied'; ELSE RAISE EXCEPTION 'FAIL other identity table was readable'; END IF;
+      BEGIN CREATE ROLE dev_ai_grant_probe_role; EXCEPTION WHEN insufficient_privilege THEN ok := true; END;
+      IF ok THEN RAISE NOTICE 'PASS CREATE ROLE denied'; ELSE RAISE EXCEPTION 'FAIL CREATE ROLE was allowed'; END IF;
     END $v$;
-    DO $v$ DECLARE n text; cnt integer := 0; BEGIN
-      FOR n IN SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('identity', 'public', 'information_schema') AND left(nspname, 3) <> 'pg_' LOOP
-        IF has_schema_privilege(current_user, n, 'USAGE') OR has_schema_privilege(current_user, n, 'CREATE') THEN cnt := cnt + 1; END IF;
-      END LOOP;
-      IF cnt = 0 THEN RAISE NOTICE 'PASS other product schemas: no USAGE or CREATE'; ELSE RAISE EXCEPTION 'FAIL other product schema privilege (count %)', cnt; END IF;
+    DO $v$ DECLARE ok boolean := false; BEGIN
+      BEGIN PERFORM 1 FROM identity.flyway_schema_history LIMIT 0; EXCEPTION WHEN insufficient_privilege OR undefined_table THEN ok := true; END;
+      IF ok THEN RAISE NOTICE 'PASS SELECT other identity table denied'; ELSE RAISE EXCEPTION 'FAIL other identity table was readable'; END IF;
     END $v$;
     ROLLBACK;
     SQL_VERIFY
+      cat "$W/login.err" >&2
+      if [ "$rc" -eq 0 ]; then LOGIN_RESULT=pass
+      elif [ "$rc" -eq 2 ] && grep -q 'FATAL:  password authentication failed for user "dev_ai_grant_cli"' "$W/login.err"; then LOGIN_RESULT=auth-failed
+      else LOGIN_RESULT=error; fi
+      echo "INFO login_result=$LOGIN_RESULT psql_rc=$rc"
+    }
+    require_login_pass() {
+      case "$LOGIN_RESULT" in
+        pass) echo "PASS step=$1" ;;
+        auth-failed) step_fail "$1" "sqlstate=28P01 (password not accepted; $2)" ;;
+        *) step_fail "$1" "(connection or check error, not an auth result; $2)" ;;
+      esac
     }
 
-    # Promotes the given version to AWSCURRENT. The previous current version becomes AWSPREVIOUS.
-    # M02: read the current AWSCURRENT version id first and pass --remove-from-version-id, so the stage moves exactly once.
+    # ---- I7 promotion. AWSCURRENT must be on 0 or 1 versions; the old one is named in --remove-from-version-id.
     promote_to() {
-      CUR_VID="$(aws secretsmanager describe-secret --secret-id "$GRANT_SECRET_ARN" --query "keys(VersionIdsToStages[?contains(@, 'AWSCURRENT')])[0]" --output text)" || step_fail describe-secret "(not promoted; rerun is safe)"
+      describe_secret promote
+      stage_ids AWSCURRENT
       REMOVE_FLAG=""
-      if [ -n "$CUR_VID" ] && [ "$CUR_VID" != "None" ] && [ "$CUR_VID" != "$1" ]; then REMOVE_FLAG="--remove-from-version-id $CUR_VID"; fi
-      aws secretsmanager update-secret-version-stage --secret-id "$GRANT_SECRET_ARN" --version-stage AWSCURRENT --move-to-version-id "$1" $REMOVE_FLAG > /dev/null || step_fail promote-awscurrent "(DB and AWSPENDING match; rerun is safe)"
+      case "$SC_N" in
+        0) ;;
+        1) [ "$SC_IDS" != "$1" ] || step_fail promote-awscurrent "(version is already AWSCURRENT; nothing changed)"
+           REMOVE_FLAG="--remove-from-version-id $SC_IDS" ;;
+        *) step_fail promote-awscurrent "(AWSCURRENT on $SC_N versions; not promoted)" ;;
+      esac
+      lock_assert promote-awscurrent
+      aws secretsmanager update-secret-version-stage --secret-id "$GRANT_SECRET_ARN" --version-stage AWSCURRENT --move-to-version-id "$1" $REMOVE_FLAG > /dev/null 2> "$W/aws.err" \
+        || step_fail promote-awscurrent "(DB and AWSPENDING match; rerun MODE=recover-pending)"
+      describe_secret after-promote
+      stage_ids AWSCURRENT
+      [ "$SC_N" = 1 ] && [ "$SC_IDS" = "$1" ] || step_fail after-promote "(AWSCURRENT is not exactly the promoted version)"
       echo "PASS step=promote-awscurrent (value not shown)"
     }
 
-    # Rotation (first run, or both stages failed the login check). Sets PENDING_VID.
-    db_rotate() {
-      GRANT_PW="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)" || step_fail generate-password ""
+    # ---- main
+    case "$MODE" in
+    verify)
+      describe_secret verify
+      stage_ids AWSCURRENT
+      [ "$SC_N" = 1 ] || step_fail verify-awscurrent "(AWSCURRENT on $SC_N versions)"
+      read_version_pw "$SC_IDS" AWSCURRENT
+      login_check "$STAGE_PW"
+      require_login_pass verify-login "no write in verify"
+      echo "PASS verify: AWSCURRENT login and allowed privileges only; nothing written"
+      ;;
+    recover-pending)
+      lock_open
+      describe_secret recover
+      stage_ids AWSPENDING
+      [ "$SC_N" = 1 ] || step_fail recover-pending "(AWSPENDING on $SC_N versions; nothing changed)"
+      PEND_VID="$SC_IDS"
+      read_version_pw "$PEND_VID" AWSPENDING
+      login_check "$STAGE_PW"
+      require_login_pass recover-login "not promoted"
+      promote_to "$PEND_VID"
+      echo "PASS recovery: AWSPENDING promoted; password not changed"
+      ;;
+    create)
+      lock_open
+      lock_q "SELECT count(*) FROM pg_roles WHERE rolname = 'dev_ai_grant_cli';" || step_fail create-precheck-role "(lock session lost; nothing changed)"
+      [ "$LOCK_ANS" = 0 ] || step_fail create-precheck-role "(role dev_ai_grant_cli exists; create refuses; nothing changed)"
+      describe_secret create
+      [ "$LABELLED" = 0 ] || step_fail create-precheck-secret "(secret already has $LABELLED labelled version(s); nothing changed)"
+      # I6 preflight before any write: the admin login must be able to suppress statement logging.
+      lock_q "BEGIN; SET LOCAL log_statement = 'none'; SET LOCAL log_min_error_statement = 'panic'; SELECT current_setting('log_statement') || ':' || current_setting('log_min_error_statement'); ROLLBACK;" \
+        || step_fail log-suppress-preflight "(SET LOCAL log_statement refused; nothing changed)"
+      [ "$LOCK_ANS" = "none:panic" ] || step_fail log-suppress-preflight "(log settings not applied; nothing changed)"
+      GRANT_PW="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)" || step_fail generate-password "(nothing changed)"
+      [ "$(printf '%s' "$GRANT_PW" | wc -c)" -eq 40 ] || step_fail generate-password "(nothing changed)"
       export GRANT_PW
-      printf '{"username":"dev_ai_grant_cli","password":"%s"}' "$GRANT_PW" > /tmp/grant-secret.json || step_fail write-pending-file ""
-      PENDING_VID="$(aws secretsmanager put-secret-value --secret-id "$GRANT_SECRET_ARN" --secret-string file:///tmp/grant-secret.json --version-stages AWSPENDING --client-request-token "$(cat /proc/sys/kernel/random/uuid)" --query VersionId --output text)" || step_fail put-pending-secret "(AWSCURRENT unchanged)"
+      printf '{"username":"dev_ai_grant_cli","password":"%s"}' "$GRANT_PW" > "$W/grant-secret.json" || step_fail write-pending-file "(nothing changed)"
+      lock_assert put-pending-secret
+      PUT_VID="$(aws secretsmanager put-secret-value --secret-id "$GRANT_SECRET_ARN" --secret-string file://$W/grant-secret.json --version-stages AWSPENDING --client-request-token "$RUN_ID" --query VersionId --output text 2> "$W/aws.err")" \
+        || step_fail put-pending-secret "(AWSCURRENT unchanged; DB unchanged)"
+      rm -f "$W/grant-secret.json"
+      [ "$PUT_VID" = "$RUN_ID" ] || step_fail put-pending-secret "(VersionId is not the run id; DB unchanged)"
       echo "PASS step=put-pending-secret (AWSPENDING only)"
-      psql -X -q -v ON_ERROR_STOP=1 <<'SQL_BOOTSTRAP' || step_fail db-alter-grant-and-catalog-facts "(rolled back, DB password unchanged)"
+      lock_assert db-create-role
+      psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never <<'SQL_BOOTSTRAP' || step_fail db-create-role "(rolled back; DB unchanged; AWSPENDING left unpromoted, see README)"
     \getenv grant_pw GRANT_PW
     \getenv target_db TARGET_DB
+    \getenv lock_backend LOCK_BACKEND
     BEGIN;
     SET LOCAL lock_timeout = '10s';
-    SELECT pg_advisory_xact_lock(hashtext('devai_grant_db_bootstrap'));
+    SELECT set_config('devai.lock_backend', :'lock_backend', true) AS lock_backend_set \gset
     DO $l$ BEGIN
-      SET LOCAL log_statement = 'none';
-      RAISE NOTICE 'PASS log_statement suppressed for this transaction';
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'INFO log_statement not suppressed (%): the server may log the ALTER ROLE text; see README', SQLERRM;
-    END $l$;
-    DO $b$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dev_ai_grant_cli') THEN
-        CREATE ROLE dev_ai_grant_cli;
+      IF NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = current_setting('devai.lock_backend')::int
+                     AND classid = 0 AND objid = 537537 AND objsubid = 1 AND granted) THEN
+        RAISE EXCEPTION 'FAIL bootstrap lock not held by this run';
       END IF;
-    END
-    $b$;
-    ALTER ROLE dev_ai_grant_cli WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD :'grant_pw';
-    REVOKE ALL ON ALL TABLES IN SCHEMA identity FROM dev_ai_grant_cli;
-    REVOKE ALL ON SCHEMA identity FROM dev_ai_grant_cli;
+    END $l$;
+    SET LOCAL log_statement = 'none';
+    SET LOCAL log_min_error_statement = 'panic';
+    DO $l$ BEGIN
+      IF current_setting('log_statement') <> 'none' OR current_setting('log_min_error_statement') <> 'panic' THEN
+        RAISE EXCEPTION 'FAIL statement logging not suppressed';
+      END IF;
+    END $l$;
+    CREATE ROLE dev_ai_grant_cli WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD :'grant_pw';
     GRANT CONNECT ON DATABASE :"target_db" TO dev_ai_grant_cli;
     GRANT USAGE ON SCHEMA identity TO dev_ai_grant_cli;
     GRANT SELECT ON identity.platform_accounts TO dev_ai_grant_cli;
@@ -309,38 +420,13 @@ locals {
     ${local.devai_grant_facts_sql}
     COMMIT;
     SQL_BOOTSTRAP
-      echo "PASS step=db-alter-grant-and-catalog-facts (committed)"
-      rc=0; login_check "$GRANT_PW" || rc=$?
-      [ "$rc" -eq 0 ] || step_fail verify-login-as-dev_ai_grant_cli "(DB password changed; AWSCURRENT unchanged; rerun is safe)"
-      echo "PASS step=verify-login-as-dev_ai_grant_cli"
-    }
-
-    # ---- main
-    if read_stage AWSCURRENT; then
-      rc=0; login_check "$STAGE_PW" || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        echo "PASS no-op: AWSCURRENT login and exact privileges; password not changed"
-        exit 0
-      fi
-      [ "$rc" -eq 2 ] || step_fail no-op-privilege-drift "(AWSCURRENT login works but privileges differ; not rotated; OWNER_GATE)"
-      echo "INFO AWSCURRENT login failed; checking AWSPENDING"
-    else
-      echo "INFO no AWSCURRENT (first run)"
-    fi
-    if read_stage AWSPENDING; then
-      pend_vid="$STAGE_VID"
-      rc=0; login_check "$STAGE_PW" || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        promote_to "$pend_vid"
-        echo "PASS recovery: AWSPENDING login and exact privileges; AWSCURRENT moved; password not changed"
-        exit 0
-      fi
-      [ "$rc" -eq 2 ] || step_fail pending-privilege-drift "(AWSPENDING login works but privileges differ; not promoted; OWNER_GATE)"
-      echo "INFO AWSPENDING login failed; rotating"
-    fi
-    db_rotate
-    promote_to "$PENDING_VID"
-    echo "PASS complete: rotation finished (first run or repair)"
+      echo "PASS step=db-create-role (committed)"
+      login_check "$GRANT_PW"
+      require_login_pass verify-login-as-dev_ai_grant_cli "DB role created; AWSCURRENT unchanged; Owner gate"
+      promote_to "$RUN_ID"
+      echo "PASS complete: create finished"
+      ;;
+    esac
   SH
 }
 

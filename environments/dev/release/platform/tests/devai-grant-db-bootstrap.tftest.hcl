@@ -278,7 +278,7 @@ run "reject_admin_arn_without_suffix" {
   expect_failures = [var.devai_grant_db_bootstrap]
 }
 
-# RPL-537 R2: script contract. Markers occur once in the script (functions are defined once and called from the main flow).
+# RPL-537 R4: script contract (invariants I1-I7, README "불변조건"). Markers occur once in the script (functions are defined once and called from the main flow).
 # The main flow is the text after "# ---- main". Order checks split the text on the next call site.
 run "bootstrap_script_contract" {
   command = apply
@@ -326,51 +326,61 @@ run "bootstrap_script_contract" {
   }
 
   assert {
-    condition     = alltrue([for m in ["put-secret-value", "<<'SQL_BOOTSTRAP'", "<<'SQL_VERIFY'", "update-secret-version-stage", "# ---- main", "db_rotate()", "promote_to()"] : length(split(m, jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2])
+    condition     = alltrue([for m in ["put-secret-value", "<<'SQL_BOOTSTRAP'", "<<'SQL_VERIFY'", "update-secret-version-stage", "# ---- main", "promote_to()", "lock_open()", "lock_assert()", "\ncreate)\n", "\nverify)\n", "\nrecover-pending)\n"] : length(split(m, jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2])
     error_message = "Each structural marker must occur exactly once in the script."
   }
 
   assert {
-    condition     = !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSCURRENT") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSPENDING")
-    error_message = "The only put is AWSPENDING. Nothing writes AWSCURRENT directly."
+    condition     = strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "MODE=\"$(printenv MODE || true)\"") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "create|verify|recover-pending) ;;") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "step_fail mode") && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "rotate")
+    error_message = "I2: MODE comes only from the environment (create, verify, recover-pending); anything else fails. No rotation mode."
   }
 
   assert {
-    condition     = strcontains(split("<<'SQL_BOOTSTRAP'", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "put-secret-value") && strcontains(split("login_check \"$GRANT_PW\"", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "COMMIT;") && strcontains(split("login_check \"$GRANT_PW\"", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "<<'SQL_BOOTSTRAP'")
-    error_message = "Rotation order: PutSecretValue (AWSPENDING) -> psql bootstrap with COMMIT -> login check."
+    condition     = !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSCURRENT") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSPENDING --client-request-token \"$RUN_ID\"")
+    error_message = "I4: the only put is AWSPENDING with ClientRequestToken = run id. Nothing writes AWSCURRENT directly."
   }
 
   assert {
-    condition     = strcontains(split("promote_to \"$PENDING_VID\"", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "db_rotate")
-    error_message = "Main flow: rotation runs before promotion of the pending version."
+    condition     = strcontains(split("put-secret-value", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "lock_assert put-pending-secret") && strcontains(split("<<'SQL_BOOTSTRAP'", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "lock_assert db-create-role") && strcontains(split("update-secret-version-stage", split("promote_to()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "lock_assert promote-awscurrent")
+    error_message = "I4: every write (put, DB transaction, promote) is preceded by lock_assert."
   }
 
   assert {
-    condition     = strcontains(split("db_rotate", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "PASS no-op") && strcontains(split("db_rotate", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "promote_to \"$pend_vid\"")
-    error_message = "No-op and recovery must exit before any rotation step."
+    condition     = strcontains(split("lock_assert put-pending-secret", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "lock_open") && strcontains(split("lock_assert put-pending-secret", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "log-suppress-preflight") && strcontains(split("lock_assert put-pending-secret", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "create-precheck-role") && strcontains(split("lock_assert put-pending-secret", split("\ncreate)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "create-precheck-secret")
+    error_message = "create: lock, role-absent check, no-version check and log preflight all run before the first write."
+  }
+
+  assert {
+    condition     = !strcontains(split("\nrecover-pending)\n", split("\nverify)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "lock_assert") && !strcontains(split("\nrecover-pending)\n", split("\nverify)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "promote_to") && !strcontains(split("\nrecover-pending)\n", split("\nverify)\n", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[1])[0], "put-secret-value")
+    error_message = "verify writes nothing."
+  }
+
+  assert {
+    condition     = strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "SET LOCAL log_statement = 'none';\nSET LOCAL log_min_error_statement = 'panic';") && length(split("SET LOCAL log_statement = 'none';\n", split("CREATE ROLE dev_ai_grant_cli WITH LOGIN", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0])) == 2 && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "not suppressed (")
+    error_message = "I6: SET LOCAL log_statement='none' runs as a top-level statement (ON_ERROR_STOP aborts on refusal) before CREATE ROLE. No warn-and-continue."
+  }
+
+  assert {
+    condition     = strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "password authentication failed for user \"dev_ai_grant_cli\"") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "sqlstate=28P01") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "LOGIN_RESULT=error")
+    error_message = "I3: only the 28P01 server message counts as auth failure; everything else is an error."
+  }
+
+  assert {
+    condition     = strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--output json > \"$W/describe.json\"") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "if type != \"object\" then error(") && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "keys(VersionIdsToStages")
+    error_message = "I7: DescribeSecret VersionIdsToStages is parsed as an object with jq (no JMESPath array filter)."
+  }
+
+  assert {
+    condition     = !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "FINDING") && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "RAISE NOTICE 'INFO") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "FAIL SECURITY DEFINER function executable by the role") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "FAIL function executable by the role") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "FAIL OWNER_GATE TEMP")
+    error_message = "I5: every privilege finding raises; column check includes SELECT; functions and SECURITY DEFINER fail."
   }
 
   assert {
     condition = alltrue([
-      for m in ["step_fail put-pending-secret", "step_fail db-alter-grant-and-catalog-facts", "step_fail verify-login-as-dev_ai_grant_cli", "step_fail promote-awscurrent", "step_fail no-op-privilege-drift", "step_fail pending-privilege-drift", "step_fail \"read-$1-secret\"", "step_fail \"parse-$1-secret\""] :
+      for m in ["PASS CREATE TEMP TABLE denied", "PASS CREATE ROLE denied", "PASS INSERT denied", "PASS DELETE denied", "PASS UPDATE disallowed column denied", "PASS SELECT other identity table denied", "PASS SELECT ... FOR UPDATE and UPDATE of the 5 allowed columns", "PASS verify", "PASS recovery", "PASS complete"] :
       strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
     ])
-    error_message = "Every failure path must call step_fail with a named step (no-op drift, pending drift, read error, rotation steps, promote)."
-  }
-
-  assert {
-    condition = alltrue([
-      for m in ["PASS no-op", "PASS recovery", "PASS complete", "exit 0"] : strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
-    ])
-    error_message = "Success paths must print their named PASS line."
-  }
-
-  assert {
-    condition = alltrue([
-      for m in ["PASS column privileges = exactly UPDATE on the 5 allowed columns", "PASS table privileges = exactly SELECT on identity.platform_accounts", "PASS schema privileges = exactly USAGE on identity", "PASS database privileges = exactly CONNECT", "PASS role memberships = 0", "PASS owned objects = 0", "PASS role CREATE on identity = false", "FINDING % identity function", "FINDING % SECURITY DEFINER", "FAIL OWNER_GATE CREATE on schema public reachable", "FAIL OWNER_GATE TEMP on database reachable", "user-object privileges (incl. PUBLIC)", "PASS grant pattern SELECT ... FOR UPDATE", "PASS grant pattern UPDATE of the 5 allowed columns (rolled back)", "PASS admin CREATE ROLE denied"] :
-      strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
-    ])
-    error_message = "Catalog facts, ownership, function findings, grant-pattern probes and denials must be in the script."
+    error_message = "Behaviour probes and the named PASS lines must be in the script."
   }
 
   assert {
