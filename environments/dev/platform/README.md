@@ -44,6 +44,11 @@ Operational notes for idle scale-to-zero:
   - Its value must equal `devai_fe_origin`. Mismatch breaks beta CORS. An empty value fails closed (no CORS headers).
 - Committed value: `dev-pinned.tfvars` sets `devai_fe_origin = "https://devai.ranikunlabs.com"` (Owner decision relayed 2026-12-17, V0.1 launch domain). This is not a secret.
   - The pinned file is passed last by the DEV plan. If DEV dual-auth is off, the DEV plan fails on this value by design.
+- Dependency and deploy order (A99-R2-m01):
+  - Core consumes `DEV_AI_FE_ORIGIN` and the consent-confirm flag only in platform-services #101 (RPL-447, branch `claude/rpl-447-devai-consent-handoff`). #101 is not merged yet.
+  - Required order: merge platform-services #101, build and deploy the Core image to DEV, then apply this change (#99).
+  - Applying #99 earlier is harmless: the deployed Core ignores these keys.
+  - The Gateway already consumes `PLATFORM_GATEWAY_DEV_AI_CORS_ALLOWED_ORIGIN` in the deployed image.
 
 ## OAuth Lambda SSM read (RPL-448)
 
