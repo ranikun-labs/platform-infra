@@ -195,8 +195,37 @@ run "iam_least_privilege" {
     error_message = "Log permissions must be limited to the function's own log group."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"])] && [for st in data.aws_iam_policy_document.handoff.statement : toset(st.actions)] == [toset(["dynamodb:PutItem"])]
-    error_message = "Account status gets Get/Put/Update and handoff gets PutItem only."
+    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"])]
+    error_message = "Account status must be exactly GetItem, PutItem, UpdateItem."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.handoff.statement : toset(st.actions)] == [toset(["dynamodb:PutItem"])]
+    error_message = "Handoff must be exactly PutItem."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.identity_table.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"])]
+    error_message = "Identity table must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.secrets.statement : toset(st.actions)] == [toset(["secretsmanager:GetSecretValue"])]
+    error_message = "Secrets must be exactly GetSecretValue."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.ses.statement : toset(st.actions)] == [toset(["ses:SendEmail", "ses:SendRawEmail"])]
+    error_message = "SES must be exactly SendEmail and SendRawEmail."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.logs.statement : toset(st.actions)] == [toset(["logs:CreateLogStream", "logs:PutLogEvents"])]
+    error_message = "Logs must be exactly CreateLogStream and PutLogEvents."
+  }
+  assert {
+    condition = alltrue([
+      for d in [
+        data.aws_iam_policy_document.logs, data.aws_iam_policy_document.account_status, data.aws_iam_policy_document.handoff,
+        data.aws_iam_policy_document.identity_table, data.aws_iam_policy_document.secrets, data.aws_iam_policy_document.ses,
+      ] : alltrue([for st in d.statement : alltrue([for a in st.actions : !strcontains(a, "*")])])
+    ])
+    error_message = "No action string may contain a wildcard (for example dynamodb:*Item)."
   }
   assert {
     condition     = alltrue([for st in data.aws_iam_policy_document.ses.statement : length(st.condition) == 1])
@@ -249,11 +278,47 @@ run "rejects_credential_in_value" {
   expect_failures = [var.extra_environment]
 }
 
-run "accepts_plain_platform_env" {
+run "rejects_relaxed_binding_endpoint_override" {
   command = plan
 
   variables {
-    extra_environment = { PLATFORM_IDENTITY_FEATURE_FLAG = "on" }
+    extra_environment = { PLATFORM_IDENTITY_ACCOUNTSTATUS_ENDPOINTOVERRIDE = "http://localhost:8000" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_relaxed_binding_enabled" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_ACCOUNTSTATUS_ENABLED = "false" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_relaxed_binding_store" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_STORE = "memory" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_query_token_in_value" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_UPSTREAM_URL = "https://host/path?token=abc" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "empty_extra_environment_is_accepted" {
+  command = plan
+
+  variables {
+    extra_environment = {}
   }
 }
 
