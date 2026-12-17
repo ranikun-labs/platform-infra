@@ -12,7 +12,7 @@ output "execution_role_arn" {
 
 output "secret_names" {
   description = "Secret shells to fill out-of-band by the Owner."
-  value       = concat(aws_secretsmanager_secret.devai_signing[*].name, aws_secretsmanager_secret.upstash[*].name)
+  value       = concat(aws_secretsmanager_secret.devai_signing[*].name, aws_secretsmanager_secret.devai_email_hmac[*].name, aws_secretsmanager_secret.upstash[*].name)
 }
 
 output "frontend_origins" {

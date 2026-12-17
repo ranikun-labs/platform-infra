@@ -47,7 +47,7 @@ locals {
     PLATFORM_IDENTITY_DEVAIAUTH_EMAILKEYID            = var.dev_ai_auth.email_key_id
     PLATFORM_IDENTITY_DEVAIAUTH_SAMESITE              = var.dev_ai_auth.same_site
     PLATFORM_IDENTITY_DEVAIAUTH_SENDER                = var.dev_ai_auth.sender
-    PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS        = var.dev_ai_auth.ses_from_address
+    PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS        = var.ses_from_address
     PLATFORM_IDENTITY_DEVAIAUTH_PENDINGWINDOWSECONDS  = tostring(var.dev_ai_auth.pending_window_seconds)
     PLATFORM_IDENTITY_DEVAIAUTH_CODETTLSECONDS        = tostring(var.dev_ai_auth.code_ttl_seconds)
     PLATFORM_IDENTITY_DEVAIAUTH_MAXATTEMPTS           = tostring(var.dev_ai_auth.max_attempts)
@@ -170,11 +170,12 @@ data "aws_iam_policy_document" "logs" {
 }
 
 # Transactions (refresh rotation, registration, status writes) call ConditionCheckItem on this table, so it is not optional.
-# TransactWriteItems is the API action that wraps the item actions (Writer-verified against the ps code; DEV E2E confirms it).
+# No dynamodb:TransactWriteItems IAM action exists. TransactWriteItems is authorized per item by ConditionCheckItem, PutItem, UpdateItem and DeleteItem
+# (AWS Service Authorization Reference, DynamoDB API-to-action table, checked 2026-12-17). Only the item actions are granted here.
 data "aws_iam_policy_document" "account_status" {
   statement {
     sid       = "AccountStatusTableItemAccess"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"]
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"]
     resources = [local.table_arn.account_status]
   }
 }
@@ -191,7 +192,7 @@ data "aws_iam_policy_document" "handoff" {
 data "aws_iam_policy_document" "identity_table" {
   statement {
     sid       = "IdentityTableItemAccess"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"]
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"]
     resources = [coalesce(local.table_arn.identity, "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/unset")]
   }
 }
@@ -239,7 +240,7 @@ resource "aws_iam_role_policy" "handoff" {
 }
 
 resource "aws_iam_role_policy" "identity_table" {
-  count  = var.identity_lambda_enabled && var.identity_table_name != null ? 1 : 0
+  count  = local.devai_on && var.identity_table_name != null ? 1 : 0
   name   = "dynamodb-identity"
   role   = one(aws_iam_role.identity[*].id)
   policy = data.aws_iam_policy_document.identity_table.json
@@ -326,8 +327,8 @@ resource "aws_lambda_function" "identity" {
       error_message = "dev_ai_auth.enabled needs the Owner values: environment, issuer, audience, email_key_id, sender, the four time/count values, allowed_origins and identity_table_name."
     }
     precondition {
-      condition     = !var.dev_ai_auth.enabled || var.dev_ai_auth.sender != "ses" || (var.ses_identity_arn != null && var.dev_ai_auth.ses_from_address != null)
-      error_message = "dev_ai_auth.sender = ses needs ses_identity_arn and dev_ai_auth.ses_from_address (a verified SES identity)."
+      condition     = !var.dev_ai_auth.enabled || var.dev_ai_auth.sender != "ses" || (var.ses_identity_arn != null && var.ses_from_address != null)
+      error_message = "dev_ai_auth.sender = ses needs ses_identity_arn and ses_from_address (one value, used by both the SES IAM condition and the app)."
     }
     precondition {
       condition     = !var.dev_ai_auth.consent_confirm_enabled || (var.dev_ai_auth.fe_origin != null && length(var.dev_ai_auth.consent_clients) > 0)

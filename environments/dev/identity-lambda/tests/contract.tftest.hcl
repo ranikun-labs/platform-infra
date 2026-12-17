@@ -25,7 +25,7 @@ run "disabled_creates_nothing" {
   command = plan
 
   assert {
-    condition     = length(aws_lambda_function.identity) == 0 && length(aws_iam_role.identity) == 0 && length(aws_secretsmanager_secret.devai_signing) == 0 && length(aws_dynamodb_table.identity) == 0 && length(aws_apigatewayv2_integration.identity) == 0 && length(aws_apigatewayv2_route.identity) == 0 && length(aws_cloudwatch_log_group.identity) == 0 && length(aws_secretsmanager_secret.upstash) == 0 && length(aws_iam_role_policy.logs) == 0 && length(aws_iam_role_policy.account_status) == 0 && length(aws_iam_role_policy.handoff) == 0 && length(aws_iam_role_policy.identity_table) == 0 && length(aws_iam_role_policy.secrets) == 0 && length(aws_iam_role_policy.ses) == 0 && length(aws_lambda_alias.live) == 0 && length(aws_lambda_permission.api) == 0
+    condition     = length(aws_lambda_function.identity) == 0 && length(aws_iam_role.identity) == 0 && length(aws_secretsmanager_secret.devai_signing) == 0 && length(aws_secretsmanager_secret.devai_email_hmac) == 0 && length(aws_dynamodb_table.identity) == 0 && length(aws_apigatewayv2_integration.identity) == 0 && length(aws_apigatewayv2_route.identity) == 0 && length(aws_cloudwatch_log_group.identity) == 0 && length(aws_secretsmanager_secret.upstash) == 0 && length(aws_iam_role_policy.logs) == 0 && length(aws_iam_role_policy.account_status) == 0 && length(aws_iam_role_policy.handoff) == 0 && length(aws_iam_role_policy.identity_table) == 0 && length(aws_iam_role_policy.secrets) == 0 && length(aws_iam_role_policy.ses) == 0 && length(aws_lambda_alias.live) == 0 && length(aws_lambda_permission.api) == 0
     error_message = "With identity_lambda_enabled = false (default) this root must create nothing."
   }
 }
@@ -89,9 +89,22 @@ run "identity_table_and_ses" {
   command = plan
 
   variables {
-    identity_lambda_enabled           = true
-    create_identity_table             = true
-    identity_table_name               = "identity-test-table"
+    identity_lambda_enabled = true
+    create_identity_table   = true
+    identity_table_name     = "identity-test-table"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
     lambda_s3_bucket                  = "artifact-bucket"
     lambda_s3_key                     = "identity/app.zip"
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
@@ -198,16 +211,16 @@ run "iam_least_privilege" {
     error_message = "Log permissions must be limited to the function's own log group."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"])]
-    error_message = "Account status must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
+    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"])]
+    error_message = "Account status must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem."
   }
   assert {
     condition     = [for st in data.aws_iam_policy_document.handoff.statement : toset(st.actions)] == [toset(["dynamodb:PutItem"])]
     error_message = "Handoff must be exactly PutItem."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.identity_table.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"])]
-    error_message = "Identity table must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
+    condition     = [for st in data.aws_iam_policy_document.identity_table.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"])]
+    error_message = "Identity table must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem."
   }
   assert {
     condition     = [for st in data.aws_iam_policy_document.secrets.statement : toset(st.actions)] == [toset(["secretsmanager:GetSecretValue"])]
@@ -345,6 +358,19 @@ run "identity_table_reused_gets_grant" {
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
   }
 
   assert {
@@ -487,4 +513,51 @@ run "devai_enabled_full_wiring" {
     condition     = length(aws_secretsmanager_secret.devai_email_hmac) == 1
     error_message = "The email HMAC key needs its own secret shell."
   }
+}
+
+run "identity_table_grant_off_without_devai" {
+  # Dev AI off: the identity table is not granted even when its name is known (no Dev AI route reaches it).
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.identity_table) == 0
+    error_message = "The identity table grant must follow dev_ai_auth.enabled."
+  }
+}
+
+run "devai_ses_requires_from_address" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "ses"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+  expect_failures = [aws_lambda_function.identity]
 }
