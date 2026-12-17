@@ -623,3 +623,130 @@ run "disabled_creates_no_options_routes" {
     error_message = "Master switch off: nothing."
   }
 }
+
+# MCP host (RPL-523): off by default, own API/certificate, permission scoped to the MCP API, existing api/oauth unchanged.
+
+run "mcp_off_by_default_creates_nothing" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_mcp) == 0 && length(aws_apigatewayv2_api.devai_mcp) == 0 && length(aws_apigatewayv2_stage.devai_mcp_default) == 0 && length(aws_apigatewayv2_integration.devai_mcp) == 0 && length(aws_apigatewayv2_route.devai_mcp) == 0 && length(aws_lambda_permission.devai_mcp) == 0 && length(aws_apigatewayv2_domain_name.devai_mcp) == 0 && length(aws_apigatewayv2_api_mapping.devai_mcp) == 0
+    error_message = "devai_mcp_function_arn empty: no MCP resource may be planned."
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_api) == 1 && aws_acm_certificate.devai_api[0].domain_name == "api.devai.ranikunlabs.com" && toset(aws_acm_certificate.devai_api[0].subject_alternative_names) == toset(["oauth.devai.ranikunlabs.com"])
+    error_message = "The existing api/oauth certificate must keep its names (no mcp SAN)."
+  }
+}
+
+run "mcp_master_switch_off_creates_nothing" {
+  command = plan
+
+  variables {
+    devai_mcp_function_arn       = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+    devai_mcp_certificate_issued = true
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_mcp) == 0 && length(aws_apigatewayv2_api.devai_mcp) == 0 && length(aws_lambda_permission.devai_mcp) == 0 && length(aws_apigatewayv2_domain_name.devai_mcp) == 0
+    error_message = "devai_api_domains_enabled = false: no MCP resource may be planned."
+  }
+}
+
+run "mcp_on_creates_own_api_certificate_and_scoped_permission" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled    = true
+    devai_certificate_issued     = true
+    devai_oauth_function_arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
+    devai_mcp_function_arn       = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+    devai_mcp_certificate_issued = true
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.devai_mcp) == 1 && aws_acm_certificate.devai_mcp[0].domain_name == "mcp.devai.ranikunlabs.com" && length(aws_acm_certificate.devai_api) == 1 && toset(aws_acm_certificate.devai_api[0].subject_alternative_names) == toset(["oauth.devai.ranikunlabs.com"])
+    error_message = "MCP must use its own certificate; the api/oauth certificate keeps its names."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_api.devai_mcp[0].name == "test-dev-devai-mcp-domains" && aws_apigatewayv2_api.devai_mcp[0].disable_execute_api_endpoint && aws_apigatewayv2_route.devai_mcp[0].route_key == "$default" && aws_apigatewayv2_integration.devai_mcp[0].integration_type == "AWS_PROXY"
+    error_message = "MCP API: own HTTP API, execute-api endpoint disabled, $default AWS_PROXY route."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_mcp[0].statement_id == "AllowDevaiMcpApi" && aws_lambda_permission.devai_mcp[0].principal == "apigateway.amazonaws.com" && aws_lambda_permission.devai_mcp[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+    error_message = "MCP permission must target only the MCP function via API Gateway."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_domain_name.devai_mcp[0].domain_name == "mcp.devai.ranikunlabs.com" && length(aws_apigatewayv2_api_mapping.devai_mcp) == 1
+    error_message = "MCP domain name and mapping after the MCP certificate is issued."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_domain_name.devai_api[0].domain_name == "api.devai.ranikunlabs.com" && aws_apigatewayv2_domain_name.devai_oauth[0].domain_name == "oauth.devai.ranikunlabs.com" && length(aws_apigatewayv2_route.devai_oauth) == 1 && aws_lambda_permission.devai_oauth[0].statement_id == "AllowDevaiOauthApi"
+    error_message = "Existing api/oauth domains, route and permission must be unchanged."
+  }
+}
+
+run "mcp_domain_waits_for_its_certificate" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_mcp_function_arn    = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_api.devai_mcp) == 1 && length(aws_apigatewayv2_domain_name.devai_mcp) == 0 && length(aws_apigatewayv2_api_mapping.devai_mcp) == 0
+    error_message = "MCP domain name and mapping only after devai_mcp_certificate_issued = true."
+  }
+}
+
+run "mcp_rejects_other_function_name" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_mcp_function_arn    = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_mcp]
+}
+
+run "mcp_rejects_operator_function" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_mcp_function_arn    = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-devai-beta-operator"
+  }
+
+  expect_failures = [aws_apigatewayv2_integration.devai_mcp]
+}
+
+run "mcp_rejects_malformed_arn" {
+  command = plan
+
+  variables {
+    devai_mcp_function_arn = "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource:live"
+  }
+
+  expect_failures = [var.devai_mcp_function_arn]
+}
+
+run "mcp_rejects_bad_hostname" {
+  command = plan
+
+  variables {
+    devai_mcp_domain_name = "https://MCP.devai.ranikunlabs.com/"
+  }
+
+  expect_failures = [var.devai_mcp_domain_name]
+}
