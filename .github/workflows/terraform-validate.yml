@@ -95,3 +95,15 @@ jobs:
         if: matrix.root == 'platform'
         working-directory: .
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+  # Runs once, not per matrix leg. Covers every test in .github/scripts (including the AWS main-gate guard).
+  script-tests:
+    name: Python script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run all .github/scripts unit tests
+        run: python3 -B -m unittest discover -s .github/scripts
