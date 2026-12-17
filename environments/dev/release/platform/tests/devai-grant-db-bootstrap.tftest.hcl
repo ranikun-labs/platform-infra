@@ -206,8 +206,8 @@ run "task_role_is_one_secret_write" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Action == ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:UpdateSecretVersionStage"] && jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"]
-    error_message = "Task role may only PutSecretValue, DescribeSecret and UpdateSecretVersionStage on the one grant secret."
+    condition     = sort(jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Action) == sort(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:UpdateSecretVersionStage"]) && jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"]
+    error_message = "Task role may only Get/Put/Describe and UpdateSecretVersionStage on the one grant secret."
   }
 
   assert {
@@ -218,6 +218,21 @@ run "task_role_is_one_secret_write" {
   assert {
     condition     = !can(regex("db-cli", aws_iam_role_policy.devai_grant_db_bootstrap_execution[0].policy))
     error_message = "The execution role must not read the grant CLI secret."
+  }
+  # RPL-537 separation: the task role (grant secret only) and the execution role (admin secret only) share no grant.
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy).Statement) == 1 && !can(regex("shared-db-admin", aws_iam_role_policy.devai_grant_db_bootstrap_task[0].policy))
+    error_message = "Task role policy must be one statement on the grant secret and must not name the admin secret (admin secret is ECS-injected via the execution role only)."
+  }
+
+  assert {
+    condition     = aws_iam_role.devai_grant_db_bootstrap_task[0].arn != aws_iam_role.devai_grant_db_bootstrap_execution[0].arn && !can(regex("db-cli", aws_iam_role.devai_grant_db_bootstrap_execution[0].arn))
+    error_message = "Task role and execution role must be different roles."
+  }
+
+  assert {
+    condition     = aws_ecs_task_definition.devai_grant_db_bootstrap[0].task_role_arn == aws_iam_role.devai_grant_db_bootstrap_task[0].arn && aws_ecs_task_definition.devai_grant_db_bootstrap[0].execution_role_arn == aws_iam_role.devai_grant_db_bootstrap_execution[0].arn
+    error_message = "Task definition must wire the task role and the execution role to their own roles (not swapped)."
   }
 }
 
@@ -263,9 +278,9 @@ run "reject_admin_arn_without_suffix" {
   expect_failures = [var.devai_grant_db_bootstrap]
 }
 
-# RPL-537 R1: script ordering contract. Each marker must occur exactly once; order is checked by splitting on the next marker.
-# Order: (b) PutSecretValue AWSPENDING -> (c) psql bootstrap COMMIT -> (c2) login verify -> (d) move AWSCURRENT.
-run "bootstrap_script_order_contract" {
+# RPL-537 R2: script contract. Markers occur once in the script (functions are defined once and called from the main flow).
+# The main flow is the text after "# ---- main". Order checks split the text on the next call site.
+run "bootstrap_script_contract" {
   command = apply
 
   variables {
@@ -311,41 +326,55 @@ run "bootstrap_script_order_contract" {
   }
 
   assert {
-    condition     = length(split("--version-stages AWSPENDING", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2 && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSCURRENT")
-    error_message = "The first secret write must be PutSecretValue with stage AWSPENDING only (never AWSCURRENT)."
+    condition     = alltrue([for m in ["put-secret-value", "<<'SQL_BOOTSTRAP'", "<<'SQL_VERIFY'", "update-secret-version-stage", "# ---- main", "db_rotate()", "promote_to()"] : length(split(m, jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2])
+    error_message = "Each structural marker must occur exactly once in the script."
+  }
+
+  assert {
+    condition     = !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSCURRENT") && strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "--version-stages AWSPENDING")
+    error_message = "The only put is AWSPENDING. Nothing writes AWSCURRENT directly."
+  }
+
+  assert {
+    condition     = strcontains(split("<<'SQL_BOOTSTRAP'", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "put-secret-value") && strcontains(split("login_check \"$GRANT_PW\"", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "COMMIT;") && strcontains(split("login_check \"$GRANT_PW\"", split("db_rotate()", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "<<'SQL_BOOTSTRAP'")
+    error_message = "Rotation order: PutSecretValue (AWSPENDING) -> psql bootstrap with COMMIT -> login check."
+  }
+
+  assert {
+    condition     = strcontains(split("promote_to \"$PENDING_VID\"", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "db_rotate")
+    error_message = "Main flow: rotation runs before promotion of the pending version."
+  }
+
+  assert {
+    condition     = strcontains(split("db_rotate", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "PASS no-op") && strcontains(split("db_rotate", split("# ---- main", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[1])[0], "promote_to \"$pend_vid\"")
+    error_message = "No-op and recovery must exit before any rotation step."
   }
 
   assert {
     condition = alltrue([
-      for m in ["put-secret-value", "<<'SQL_BOOTSTRAP'", "<<'SQL_VERIFY'", "update-secret-version-stage"] :
-      length(split(m, jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])) == 2
-    ])
-    error_message = "Each ordering marker (put-secret-value, SQL_BOOTSTRAP, SQL_VERIFY, update-secret-version-stage) must occur exactly once in the script."
-  }
-
-  assert {
-    condition     = strcontains(split("<<'SQL_BOOTSTRAP'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "put-secret-value") && strcontains(split("<<'SQL_VERIFY'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "<<'SQL_BOOTSTRAP'") && strcontains(split("update-secret-version-stage", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "<<'SQL_VERIFY'")
-    error_message = "Order must be PutSecretValue (AWSPENDING) -> psql bootstrap -> login verify -> UpdateSecretVersionStage (AWSCURRENT)."
-  }
-
-  assert {
-    condition     = strcontains(split("<<'SQL_VERIFY'", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "COMMIT;") && !strcontains(split("COMMIT;", jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2])[0], "identity.platform_accounts LIMIT 0")
-    error_message = "The DB transaction must COMMIT before the login verify, and the grant transaction must hold only grants and catalog facts (no login probes)."
-  }
-
-  assert {
-    condition = alltrue([
-      for m in ["FAIL step=put-pending-secret", "FAIL step=db-alter-grant-and-catalog-facts", "FAIL step=verify-login-as-dev_ai_grant_cli", "FAIL step=promote-awscurrent"] :
+      for m in ["step_fail put-pending-secret", "step_fail db-alter-grant-and-catalog-facts", "step_fail verify-login-as-dev_ai_grant_cli", "step_fail promote-awscurrent", "step_fail no-op-privilege-drift", "step_fail pending-privilege-drift", "step_fail \"read-$1-secret\"", "step_fail \"parse-$1-secret\""] :
       strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
     ])
-    error_message = "Every failure must print a named FAIL step."
+    error_message = "Every failure path must call step_fail with a named step (no-op drift, pending drift, read error, rotation steps, promote)."
   }
 
   assert {
     condition = alltrue([
-      for m in ["PASS column privileges = exactly UPDATE on the 5 allowed columns", "PASS table privileges = exactly SELECT on identity.platform_accounts", "PASS schema privileges = exactly USAGE on identity", "PASS database privileges = exactly CONNECT", "PASS role memberships = 0", "PASS role CREATE on identity = false", "FINDING CREATE on schema public reachable", "FINDING TEMP on database reachable"] :
+      for m in ["PASS no-op", "PASS recovery", "PASS complete", "exit 0"] : strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
+    ])
+    error_message = "Success paths must print their named PASS line."
+  }
+
+  assert {
+    condition = alltrue([
+      for m in ["PASS column privileges = exactly UPDATE on the 5 allowed columns", "PASS table privileges = exactly SELECT on identity.platform_accounts", "PASS schema privileges = exactly USAGE on identity", "PASS database privileges = exactly CONNECT", "PASS role memberships = 0", "PASS owned objects = 0", "PASS role CREATE on identity = false", "FINDING % identity function", "FINDING % SECURITY DEFINER", "FAIL OWNER_GATE CREATE on schema public reachable", "FAIL OWNER_GATE TEMP on database reachable", "user-object privileges (incl. PUBLIC)", "PASS grant pattern SELECT ... FOR UPDATE", "PASS grant pattern UPDATE of the 5 allowed columns (rolled back)", "PASS admin CREATE ROLE denied"] :
       strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], m)
     ])
-    error_message = "Catalog facts (column, table, schema, database, memberships, CREATE, PUBLIC findings) must be checked in the admin transaction."
+    error_message = "Catalog facts, ownership, function findings, grant-pattern probes and denials must be in the script."
+  }
+
+  assert {
+    condition     = !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "shared-db-admin") && !strcontains(jsondecode(aws_ecs_task_definition.devai_grant_db_bootstrap[0].container_definitions)[0].command[2], "AdminSecret")
+    error_message = "The admin secret must never appear in the bootstrap command."
   }
 }
