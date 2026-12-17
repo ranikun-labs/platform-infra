@@ -25,7 +25,7 @@ run "disabled_creates_nothing" {
   command = plan
 
   assert {
-    condition     = length(aws_lambda_function.identity) == 0 && length(aws_iam_role.identity) == 0 && length(aws_secretsmanager_secret.devai_signing) == 0 && length(aws_dynamodb_table.identity) == 0 && length(aws_apigatewayv2_integration.identity) == 0 && length(aws_apigatewayv2_route.identity) == 0
+    condition     = length(aws_lambda_function.identity) == 0 && length(aws_iam_role.identity) == 0 && length(aws_secretsmanager_secret.devai_signing) == 0 && length(aws_dynamodb_table.identity) == 0 && length(aws_apigatewayv2_integration.identity) == 0 && length(aws_apigatewayv2_route.identity) == 0 && length(aws_cloudwatch_log_group.identity) == 0 && length(aws_secretsmanager_secret.upstash) == 0 && length(aws_iam_role_policy.logs) == 0 && length(aws_iam_role_policy.account_status) == 0 && length(aws_iam_role_policy.handoff) == 0 && length(aws_iam_role_policy.identity_table) == 0 && length(aws_iam_role_policy.secrets) == 0 && length(aws_iam_role_policy.ses) == 0 && length(aws_lambda_alias.live) == 0 && length(aws_lambda_permission.api) == 0
     error_message = "With identity_lambda_enabled = false (default) this root must create nothing."
   }
 }
@@ -65,6 +65,10 @@ run "enabled_contract" {
   assert {
     condition     = aws_lambda_alias.live[0].name == "live" && aws_lambda_permission.api[0].qualifier == "live"
     error_message = "API traffic must target the alias, which SnapStart requires."
+  }
+  assert {
+    condition     = strcontains(aws_lambda_permission.api[0].source_arn, "/api/v1/auth/dev-ai/") && !endswith(aws_lambda_permission.api[0].source_arn, "/*/*/*")
+    error_message = "Invoke permission must be limited to the dev-ai path."
   }
   assert {
     condition     = aws_apigatewayv2_integration.identity[0].payload_format_version == "1.0" && length(aws_apigatewayv2_route.identity) == 1
@@ -143,4 +147,121 @@ run "enabled_without_clock_skew_fails" {
     api_id                  = "abc123"
   }
   expect_failures = [aws_lambda_function.identity]
+}
+
+run "table_survives_lambda_switch_off" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled = false
+    create_identity_table   = true
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.identity) == 1 && length(aws_lambda_function.identity) == 0 && length(aws_iam_role_policy.identity_table) == 0
+    error_message = "The identity table must not depend on the Lambda switch, so rollback never plans its destruction."
+  }
+}
+
+run "iam_least_privilege" {
+  command = plan
+
+  variables {
+    create_identity_table = true
+    ses_identity_arn      = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_from_address      = "no-reply@notify.example.test"
+  }
+
+  assert {
+    condition = alltrue([
+      for d in [
+        data.aws_iam_policy_document.logs, data.aws_iam_policy_document.account_status, data.aws_iam_policy_document.handoff,
+        data.aws_iam_policy_document.identity_table, data.aws_iam_policy_document.secrets, data.aws_iam_policy_document.ses,
+      ] : alltrue([for st in d.statement : alltrue([for a in st.actions : !contains(["dynamodb:Query", "dynamodb:Scan", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem", "kms:Sign"], a) && !endswith(a, ":*") && a != "*"])])
+    ])
+    error_message = "No Query, Scan, Delete, kms:Sign or wildcard action anywhere."
+  }
+  assert {
+    condition = alltrue([
+      for d in [
+        data.aws_iam_policy_document.account_status, data.aws_iam_policy_document.handoff,
+        data.aws_iam_policy_document.identity_table, data.aws_iam_policy_document.secrets, data.aws_iam_policy_document.ses,
+      ] : alltrue([for st in d.statement : alltrue([for r in st.resources : !strcontains(r, "*")])])
+    ])
+    error_message = "Only the log stream resource may contain a wildcard; every other resource is exact."
+  }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.logs.statement : alltrue([for r in st.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-identity:*")])])
+    error_message = "Log permissions must be limited to the function's own log group."
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"])] && [for st in data.aws_iam_policy_document.handoff.statement : toset(st.actions)] == [toset(["dynamodb:PutItem"])]
+    error_message = "Account status gets Get/Put/Update and handoff gets PutItem only."
+  }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.ses.statement : length(st.condition) == 1])
+    error_message = "SES must carry the ses:FromAddress condition."
+  }
+}
+
+run "rejects_env_bypass_attempts" {
+  command = plan
+
+  variables {
+    extra_environment = { JAVA_TOOL_OPTIONS = "-Dx=1" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_spring_json_env" {
+  command = plan
+
+  variables {
+    extra_environment = { SPRING_APPLICATION_JSON = "{}" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_platform_opts_env" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_JVM_OPTS = "-Dx=1" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_secret_suffix_bypass" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_DB_PASSWORD = "x" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_credential_in_value" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_UPSTREAM_URL = "rediss://user:pw@host:6379" }
+  }
+  expect_failures = [var.extra_environment]
+}
+
+run "accepts_plain_platform_env" {
+  command = plan
+
+  variables {
+    extra_environment = { PLATFORM_IDENTITY_FEATURE_FLAG = "on" }
+  }
+}
+
+run "rejects_clock_skew_out_of_range" {
+  command = plan
+
+  variables {
+    account_status_clock_skew_seconds = 301
+  }
+  expect_failures = [var.account_status_clock_skew_seconds]
 }

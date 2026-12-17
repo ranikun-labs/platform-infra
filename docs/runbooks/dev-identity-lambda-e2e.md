@@ -48,8 +48,11 @@ cd environments/dev/identity-lambda
 terraform init -backend-config="bucket=<state-bucket>" -backend-config="region=<region>"
 terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
   -var identity_lambda_enabled=true -var lambda_filename=<zip> -var lambda_source_code_hash=<b64-sha256> \
-  -var account_status_clock_skew_seconds=<n> -var api_id=<id> -out=identity.tfplan
+  -var account_status_clock_skew_seconds=<n> -var api_id=<id> \
+  -var permissions_boundary_arn=<arn:aws:iam::<acct>:policy/dev-boundary/<name>> -out=identity.tfplan
 ```
+
+`permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 이 값을 비우고 plan하지 말고, 먼저 운영 세션에 요청한다.
 
 자격 증명이 없어 plan은 NOT_RUN이다. 로컬 검증은 `terraform fmt -check -recursive`, `init -backend=false`, `validate`, `test`(mock provider)까지다.
 
@@ -70,8 +73,13 @@ terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
 
 ## 6. 롤백
 
-- `identity_lambda_enabled=false` 후 apply(Owner Gate)는 Lambda·역할·Secret 껍데기를 제거한다. Secret은 복구 대기 7일.
-- 신규 identity 테이블은 삭제 방지와 `prevent_destroy`가 걸려 있다. 삭제는 별도 Owner Gate다.
+- `identity_lambda_enabled=false` 후 apply(Owner Gate)는 Lambda·역할·정책·Secret 껍데기·API 통합을 제거한다.
+- 신규 identity 테이블은 Lambda 스위치와 분리되어 있다(`create_identity_table`). Lambda를 꺼도 테이블은 계획에서 삭제되지 않는다. 삭제 방지와 `prevent_destroy`가 걸려 있어 삭제는 별도 Owner Gate다.
+- 테이블이 이미 있을 때의 롤백 순서:
+  1. 먼저 `identity_lambda_enabled=false`만 바꾼다. `create_identity_table=true`는 유지한다(false로 바꾸면 테이블 삭제가 계획되어 `prevent_destroy`로 실패한다).
+  2. plan에서 테이블 삭제가 없는지 확인한 뒤 apply한다.
+  3. 테이블 제거가 필요하면 별도 Owner Gate에서 삭제 방지 해제와 `prevent_destroy` 제거를 한 뒤 진행한다.
+- Secret은 삭제 후 복구 대기(recovery window) 7일 동안 같은 이름을 다시 만들 수 없다. 이 기간에 다시 켜면 생성이 충돌한다. 다시 켜기 전에 대기 기간이 끝났는지 확인하거나, 운영 세션이 복구(restore)하거나 이름을 바꾼다.
 - API 경로만 끄려면 `api_route_keys=[]`.
 
 ## 7. Gateway Redis 확인 (읽기 전용, 실제 접속 안 함)
