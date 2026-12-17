@@ -72,6 +72,7 @@ run "on_creates_role_policy_and_seven_parameters" {
     devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
     devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
     devai_grant_aurora_database                   = "app"
+    devai_grant_db_secret_arn                     = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"
   }
 
   assert {
@@ -90,13 +91,14 @@ run "on_creates_role_policy_and_seven_parameters" {
   }
 
   assert {
-    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
-    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem (no rds-db, no secretsmanager, no PutItem)."
+    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
+    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem, secretsmanager:GetSecretValue (no rds-db, no PutItem)."
   }
 
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect != "Allow" || (
       s.Sid == "GrantTargetParamRead" ? sort(s.Resource) == sort([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] : "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/${k}"]) :
+      s.Sid == "GrantDbSecretRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/devai-grant/db-cli-AbCdEf"] :
       s.Sid == "AccountStatusGetUpdate" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
     )])
     error_message = "Allow resources: the exact 7 SSM parameter ARNs, and the account-status table only (no handoff table)."
@@ -118,6 +120,11 @@ run "on_creates_role_policy_and_seven_parameters" {
   assert {
     condition     = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyIam" || (s.Action == ["iam:*"] && s.Resource == ["*"])]) && alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Sid != "DenyRoleChaining" || (s.Action == ["sts:AssumeRole"] && s.Resource == ["*"])])
     error_message = "iam:* and sts:AssumeRole must be denied on all resources."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect != "Allow" || !anytrue([for r in try(s.Resource, []) : can(regex("secret:ranikun/dev/shared-db-admin|rds!", r))])])
+    error_message = "The operator policy must not reference the DEV admin secret (shared-db-admin or the RDS managed rds! secret)."
   }
 
   assert {

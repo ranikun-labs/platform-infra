@@ -741,14 +741,16 @@ run "devai_grant_operator_boundary_ceiling" {
   }
 
   assert {
-    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
-    error_message = "The grant operator boundary must allow exactly ssm:GetParameter, dynamodb:GetItem and dynamodb:UpdateItem (no rds-db, no secretsmanager)."
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
+    error_message = "The grant operator boundary must allow exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem and secretsmanager:GetSecretValue (RPL-537 grant DB secret only; no rds-db)."
   }
 
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Effect == "Allow" && (
-      s.Sid == "GrantTargetParamRead" ? s.Resource == ["arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/*"] : s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-account-status"]
+      s.Sid == "GrantTargetParamRead" ? s.Resource == ["arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/*"] :
+      s.Sid == "GrantDbSecretRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:ranikun/dev/devai-grant/db-cli-??????"] :
+      s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-account-status"]
     )])
-    error_message = "The grant operator boundary resources must be the devai-grant SSM path and the account-status table only."
+    error_message = "The grant operator boundary resources must be the devai-grant SSM path, the account-status table and the one grant DB secret (6-char suffix). No admin secret."
   }
 }

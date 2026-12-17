@@ -7,9 +7,11 @@
 #   * DynamoDB: the grant path calls GetItem (mirror.read) and UpdateItem (replaceDevAiIfUnchanged) on account-status.
 #     PutItem exists in the adapters (signup row create, handoff issue) but the grant path never calls it. The handoff
 #     table is only wired as a bean; the grant path makes no call to it, so this role gets no handoff table action.
-#   * Aurora: the CLI reads PLATFORM_IDENTITY_DATASOURCE_USERNAME/PASSWORD from its environment (no IAM DB auth, no
-#     Secrets Manager call in the CLI). Aurora has IAM database authentication OFF (live check). Per the Owner-side scope
-#     decision, NO Aurora permission (rds-db:connect, secretsmanager) is added here. A follow-up commit adds it after approval.
+#   * Aurora: IAM database authentication is OFF (live check), so NO rds-db:connect is added.
+#   * RPL-537 (Owner approved 2026-12-17): one Secrets Manager read, GetSecretValue on the grant CLI DB secret only
+#     (devai_grant_db_secret_arn, created by environments/dev/release/platform devai-grant-db-bootstrap.tf). The DEV admin
+#     secret is never referenced here. The CLI (platform-services PR #100) must read this secret before the grant path can
+#     use it: that CLI change is a dependency, not part of this file.
 #   * STS GetCallerIdentity needs no IAM permission.
 # Not in this file: security groups / network reachability to Aurora, the apply, the grant itself.
 
@@ -39,6 +41,16 @@ variable "devai_grant_operator_permissions_boundary_arn" {
   validation {
     condition     = var.devai_grant_operator_permissions_boundary_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/dev-platform-devai-grant-operator$", var.devai_grant_operator_permissions_boundary_arn))
     error_message = "devai_grant_operator_permissions_boundary_arn must be the dev-platform-devai-grant-operator boundary ARN under /dev-boundary/."
+  }
+}
+
+variable "devai_grant_db_secret_arn" {
+  description = "RPL-537: exact ARN of the grant CLI DB secret ranikun/dev/devai-grant/db-cli (output devai_grant_db_secret_arn of release/platform). Required when devai_grant_operator_enabled is true. Never the DEV admin secret."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.devai_grant_db_secret_arn == "" || can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:ranikun/dev/devai-grant/db-cli-[A-Za-z0-9]{6}$", var.devai_grant_db_secret_arn))
+    error_message = "devai_grant_db_secret_arn must be the full ARN of ranikun/dev/devai-grant/db-cli (with its 6-character suffix). Not the admin secret, not a wildcard."
   }
 }
 
@@ -110,6 +122,13 @@ locals {
         Resource = local.devai_grant_param_arns
       },
       {
+        # RPL-537: the grant CLI DB credential only (one ARN). The DEV admin secret is not in this policy.
+        Sid      = "GrantDbSecretRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = compact([var.devai_grant_db_secret_arn])
+      },
+      {
         # Grant path: mirror.read (GetItem) and replaceDevAiIfUnchanged (UpdateItem). No PutItem, no Delete, no Query/Scan.
         Sid      = "AccountStatusGetUpdate"
         Effect   = "Allow"
@@ -144,8 +163,8 @@ locals {
         # Any resource whose ARN carries "prod" is out of reach, whatever else is added later.
         Sid      = "DenyProdNamedResources"
         Effect   = "Deny"
-        Action   = ["dynamodb:*", "ssm:*", "rds-db:connect"]
-        Resource = ["arn:aws:dynamodb:*:*:table/*prod*", "arn:aws:ssm:*:*:parameter/*prod*", "arn:aws:rds-db:*:*:dbuser:*/*prod*", "arn:aws:rds-db:*:*:dbuser:*prod*/*"]
+        Action   = ["dynamodb:*", "ssm:*", "rds-db:connect", "secretsmanager:*"]
+        Resource = ["arn:aws:dynamodb:*:*:table/*prod*", "arn:aws:ssm:*:*:parameter/*prod*", "arn:aws:rds-db:*:*:dbuser:*/*prod*", "arn:aws:rds-db:*:*:dbuser:*prod*/*", "arn:aws:secretsmanager:*:*:secret:*prod*"]
       },
     ]
   }
@@ -177,6 +196,10 @@ resource "aws_iam_role" "devai_grant_operator" {
     precondition {
       condition     = var.devai_grant_aurora_host != "" && var.devai_grant_aurora_database != ""
       error_message = "devai_grant_aurora_host and devai_grant_aurora_database are required when devai_grant_operator_enabled is true."
+    }
+    precondition {
+      condition     = var.devai_grant_db_secret_arn != "" && can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:${local.devai_grant_account_id}:secret:ranikun/dev/devai-grant/db-cli-", var.devai_grant_db_secret_arn))
+      error_message = "devai_grant_db_secret_arn is required when devai_grant_operator_enabled is true and must belong to the DEV account."
     }
   }
 }

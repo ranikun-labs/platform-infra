@@ -149,3 +149,108 @@
 - 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0). 이 PR은 게이트 SQL을 바꾸지 않아 재실행하지 않았다 (NOT_RUN, 이전 PR #81 결과 유지).
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
+
+## DevAI Grant CLI DB 사용자 bootstrap (RPL-537)
+
+### 목적과 범위
+- DevAI 자격 부여 CLI(platform-services PR #100)가 DEV Aurora에 접속할 **전용 최소 권한 DB 사용자 1개**(`dev_ai_grant_cli`)와 그 **전용 Secret 1개**(`ranikun/dev/devai-grant/db-cli`)를 만든다.
+- Owner 승인 범위: 이 사용자·권한·Secret의 생성. 기존 관리자 Secret 재사용안은 종료했다.
+- 부여 권한은 아래 5개뿐이다 (PR #100 HEAD 431ac05의 SQL 기준). 그 밖의 DELETE·INSERT·DDL·다른 스키마·다른 제품 데이터·관리자 권한은 없다.
+  - `CONNECT` on DEV DB
+  - `USAGE` on schema `identity`
+  - `SELECT` on `identity.platform_accounts`
+  - `UPDATE (status, version, dev_ai_access, primary_email, updated_at)` on `identity.platform_accounts`
+
+### 이 root가 만드는 것 (enabled = true)
+- 기본값 `devai_grant_db_bootstrap_enabled = false`: 리소스 0개다. 병합만으로는 AWS에 아무것도 생기지 않는다.
+- enabled일 때 예상 추가 12개 (**예상치이며 실제 plan 결과가 아니다. 실제 plan은 NOT_RUN**):
+
+| 주소 | action |
+|---|---|
+| `aws_secretsmanager_secret.devai_grant_db[0]` | create (`ranikun/dev/devai-grant/db-cli`, 기본 AWS 관리 키, `recovery_window_in_days = 0`, **secret_version 없음**) |
+| `aws_security_group.devai_grant_db_bootstrap[0]` | create (인바운드 0개) |
+| `aws_vpc_security_group_egress_rule.devai_grant_https[0]` | create (TCP 443 → 0.0.0.0/0) |
+| `aws_vpc_security_group_egress_rule.devai_grant_dns_udp[0]` / `devai_grant_dns_tcp[0]` | create (DNS 53 → VPC CIDR) |
+| `aws_vpc_security_group_egress_rule.devai_grant_db[0]` | create (DB 포트 → DB 보안그룹 참조) |
+| `aws_cloudwatch_log_group.devai_grant_db_bootstrap[0]` | create (`/ecs/dev-devai-grant-db-bootstrap`, 14일) |
+| `aws_iam_role.devai_grant_db_bootstrap_execution[0]` / `_task[0]` | create (실행 역할 / 작업 역할) |
+| `aws_iam_role_policy.devai_grant_db_bootstrap_execution[0]` | create (관리자 Secret `GetSecretValue` 1개 ARN, 로그 쓰기) |
+| `aws_iam_role_policy.devai_grant_db_bootstrap_task[0]` | create (grant Secret `PutSecretValue`, `DescribeSecret` 2개 action, 1개 ARN) |
+| `aws_ecs_task_definition.devai_grant_db_bootstrap[0]` | create (`dev-devai-grant-db-bootstrap`, Fargate, awsvpc, 256/512) |
+
+- 기존 리소스 변경: 없음 (이 root는 기존 리소스를 참조만 한다).
+- 출력: `devai_grant_db_secret_arn` (Secret ARN, 값 아님), `devai_grant_db_bootstrap_task_family`.
+
+### 보안 설계
+- **Terraform은 비밀번호를 모른다.** `aws_secretsmanager_secret_version`이 없다. 비밀번호는 bootstrap 컨테이너 안에서만 생성되고, Secret 값은 컨테이너가 `PutSecretValue`로 쓴다. state·로그·tfvars·Git에 값이 없다.
+- **관리자 Secret은 bootstrap 태스크에만 주입된다.** ECS `secrets`의 `valueFrom`으로 `username`, `password` 키만 `PGUSER`·`PGPASSWORD`에 넣는다. 관리자 Secret ARN은 CLI 운영자 역할(`environments/dev/platform`)·CLI 역할 어디에도 없다.
+- **작업 역할은 그 Secret 한 개만 쓴다** (`PutSecretValue`, `DescribeSecret`). 실행 역할은 관리자 Secret 한 개만 읽는다. grant Secret은 실행 역할이 읽지 않는다.
+- **KMS 권한 없음**: 두 Secret 모두 기본 AWS 관리 키(`aws/secretsmanager`)를 쓴다. 그래서 `kms:Decrypt` 문장은 어느 역할에도 없다. 고객 관리 키로 바꾸면 KMS 문장을 추가해야 한다 (이 PR 범위 밖).
+- **비밀번호는 argv에 없다.** psql은 `\getenv`로 환경변수에서 읽는다. `set -x`가 없고, 비밀번호를 출력하지 않는다. Secret 값은 `file://`로 넘기며 임시 파일은 종료 trap에서 지운다.
+- **쓰기 순서**: DB 권한 부여 → 검증 → 통과한 뒤에만 Secret 기록. 검증이 실패하면 Secret은 바뀌지 않는다.
+
+### 절차 (Owner Gate, 각 단계 별도 승인)
+1. **release-boundaries 먼저 apply** (관리자 로컬 apply, Owner 승인). `dev-platform-devai-grant-operator` boundary에 grant Secret 읽기 1개 ARN이 추가된다. 1 change(in-place), 0 add, 0 destroy가 예상치다 (NOT_RUN).
+2. **release/platform apply, `devai_grant_db_bootstrap_enabled = true`** (Owner Apply Gate). Secret이 빈 상태로 생긴다. `devai_grant_db_secret_arn` 출력을 확인한다. 관리자 Secret ARN(`admin_secret_arn`)은 Owner가 정한 DEV 관리자 Secret의 **정확한 ARN(6자 suffix 포함)** 이어야 한다. 후보는 (a) RDS 관리 마스터 Secret(`environments/dev/shared` 출력 `database_master_secret_arn`), (b) `ranikun/dev/shared-db-admin`(finance README 기준 Carelog가 쓰는 DEV 관리자 Secret)이다. **어느 쪽인지는 Owner 결정이며 이 PR에서 고르지 않았다 (UNKNOWN).**
+3. **shared root에서 DB 인바운드 허용** (Owner 승인): DB 보안그룹 인바운드를 `environments/dev/shared`의 `database_ingress_security_group_ids`에 bootstrap 보안그룹 ID를 추가하는 별도 변경. 이 root는 DB 인바운드를 만들지 않는다.
+4. **RunTask 1회** (Owner 별도 승인). 명령 형태만 적는다 (값은 넣지 않는다):
+   ```
+   aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-devai-grant-db-bootstrap --launch-type FARGATE \
+     --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<BOOTSTRAP_SG>],assignPublicIp=ENABLED}"
+   ```
+   - 결과: `aws logs tail /ecs/dev-devai-grant-db-bootstrap --since 30m` (PASS/FAIL 줄만 나온다). 종료 코드는 `describe-tasks`로 확인한다.
+   - 실패하면 같은 방식으로 재시도하지 않는다. 원인을 보고한다 (아래 "실패 시").
+5. **Secret 확인**: `aws secretsmanager describe-secret --secret-id ranikun/dev/devai-grant/db-cli`로 버전 존재 여부만 확인한다. **값을 조회하지 않는다.**
+6. **platform root 활성화** (Owner 승인): `environments/dev/platform`에 `devai_grant_operator_enabled`과 `devai_grant_db_secret_arn`(= 2단계 출력)을 넣어 plan·apply한다. 기존에 켜져 있으면 operator 정책만 in-place 변경된다 (NOT_RUN).
+
+### 검증 기대값 (bootstrap 로그의 PASS 줄)
+아래 PASS가 모두 나와야 한다. FAIL이 하나라도 있으면 Secret은 기록되지 않고 태스크가 실패한다.
+- `PASS bootstrap transaction committed`
+- `PASS SELECT identity.platform_accounts`
+- `PASS UPDATE allowed column (rolled back)` (`WHERE false`, 행 변경 없음)
+- `PASS UPDATE disallowed column denied` (`created_at`)
+- `PASS DELETE denied`, `PASS INSERT denied`, `PASS CREATE TABLE denied`
+- `PASS SELECT other identity table denied` (`identity.flyway_schema_history`)
+- `PASS other product schemas: no USAGE or CREATE`, `PASS no CREATE on public schema`
+- `PASS verification as dev_ai_grant_cli`, `PASS secret version written (value not shown)`
+
+### 실패 시 (중단 조건)
+- `PGUSER`/`PGPASSWORD` 주입 실패(관리자 Secret 접근 거부): 실행 역할과 관리자 Secret ARN을 확인하고 중단한다.
+- RDS CA 다운로드 또는 `apk add` 실패: DB에 접속하지 않고 중단한다.
+- bootstrap SQL 실패: `ON_ERROR_STOP`으로 트랜잭션이 롤백된다. 원인 보고 후 중단한다.
+- 검증 FAIL: 권한이 설계와 다르다는 뜻이다. Secret은 쓰이지 않았다. 권한 상태를 Owner에게 보고한다.
+- Secret 기록 실패(검증은 통과): DB 역할은 새 비밀번호로 바뀌었지만 Secret은 이전 값일 수 있다. 같은 bootstrap을 한 번 더 실행하면 비밀번호를 새로 만들어 둘 다 맞춘다. 두 번 이상 실패하면 중단하고 보고한다.
+
+### 롤백
+1. CLI 사용 중단: `devai_grant_operator_enabled = false`로 platform root를 apply한다 (Owner 승인).
+2. DB 권한 회수와 역할 삭제: 같은 bootstrap 태스크 정의를 **1회성 실행**하면서 명령을 다음 SQL로 바꾼다 (이 PR에는 별도 태스크 정의를 만들지 않는다. 실행 전 검토 필요):
+   ```sql
+   REVOKE UPDATE (status, version, dev_ai_access, primary_email, updated_at) ON identity.platform_accounts FROM dev_ai_grant_cli;
+   REVOKE SELECT ON identity.platform_accounts FROM dev_ai_grant_cli;
+   REVOKE USAGE ON SCHEMA identity FROM dev_ai_grant_cli;
+   REVOKE CONNECT ON DATABASE <db_name> FROM dev_ai_grant_cli;
+   DROP ROLE dev_ai_grant_cli;
+   ```
+   - `DROP ROLE`은 남은 권한이 있으면 실패한다. 실패하면 권한을 더 찾아 회수하고 중단한다.
+3. Secret 삭제: `release/platform`의 `devai_grant_db_bootstrap_enabled = false` apply로 Secret이 삭제된다 (`recovery_window_in_days = 0`이라 즉시 삭제, 같은 이름을 바로 다시 만들 수 있다). **즉시 삭제이므로 되돌릴 수 없다.** 복구가 필요하면 bootstrap을 다시 실행한다.
+4. PR을 되돌린다 (revert).
+- DB shared 인바운드 규칙은 2단계 역순으로 제거한다.
+
+### 알려진 한계 (Known limitations)
+- **hbm2ddl validate 권한 미정**: Identity 기동 시 `hbm2ddl validate`가 다른 테이블을 읽는다면 `SELECT`가 더 필요할 수 있다. **DEV 드라이런 후 결정한다 (UNKNOWN).** 지금은 PR #100 SQL의 5개 권한만 부여한다.
+- **관리자 Secret 선택은 Owner 결정**(위 2단계 후보 a/b). 이 PR은 입력 변수만 받는다.
+- **CLI 의존성**: 운영자 정책이 grant Secret을 허용하지만, CLI(PR #100)가 아직 Secret에서 읽지 않는다. CLI 변경이 머지·배포되기 전까지 이 Secret은 사용되지 않는다.
+- **aws-cli는 이미지에 없어 `apk add`로 설치한다.** 버전을 고정하지 않는다 (UNKNOWN). 이미지 digest는 고정돼 있다.
+- **RDS CA 번들은 실행 때마다 받는다** (고정 해시 없음). 기존 Core 점검과 같은 방식이다.
+- **권한 드리프트**: `REVOKE ALL ON ALL TABLES IN SCHEMA identity`로 재실행 때 정리하지만, 컬럼 단위 예전 권한이 남았는지는 검증의 `created_at` UPDATE 거부 확인으로 잡는다.
+- **재실행은 비밀번호를 바꾼다**: 재실행하면 DB 비밀번호와 Secret이 함께 새로 맞춰진다. 이전 비밀번호를 쓰던 프로세스는 다시 연결해야 한다.
+- **Secret 삭제는 즉시**(`recovery_window_in_days = 0`): DEV 롤백 선택이다. 실수로 끄면 복구할 수 없다.
+- **443 아웃바운드는 `0.0.0.0/0`**: 보안그룹은 호스트 이름으로 제한할 수 없다 (기존 점검과 동일).
+- 이 PR은 mock 테스트만 실행했다. 실제 DB 실행, plan, apply, RunTask는 NOT_RUN이다.
+
+### 검증 (이 PR)
+- `terraform fmt -check -recursive`: 통과 (fmt 적용 후 확인).
+- `terraform validate`: `release/platform`, `platform`, `release-boundaries` 통과.
+- `terraform test` (mock provider, AWS 호출 없음): `release/platform` 24 passed, `platform` 134 passed, `release-boundaries` 10 passed.
+- 생성된 bootstrap 스크립트: `sh -n` 구문 검사 통과. HCL 히어독에서 `\getenv`가 이중 백슬래시로 남지 않는지 확인했다.
+- NOT_RUN: 실제 PostgreSQL에서 SQL 실행(로컬 PostgreSQL 16은 있으나 작업 디렉터리 권한 문제로 실행하지 않았다), 실제 plan·apply, RunTask, Secret 쓰기, 정상 접근·거부 검증, DEV 드라이런.

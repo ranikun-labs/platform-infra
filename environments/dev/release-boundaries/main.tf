@@ -423,13 +423,16 @@ resource "aws_iam_policy" "beta_lambda" {
 # ---- DEVAI grant operator boundary (RPL-537). Ceiling for the CLI-only role dev-platform-devai-grant-operator (platform root,
 # devai-grant-operator.tf) ONLY. A new boundary, so the shared dev-platform-lambda and the beta boundary stay unchanged
 # (their ceilings are for Lambda roles and must not widen for a human-assumed role). Ceiling = SSM GetParameter on the
-# seven /dev/platform/devai-grant/* parameters' path, and GetItem/UpdateItem on the account-status table (the only actions
-# PR #100's grant path calls). No Aurora action (rds-db:connect, Secrets Manager) until a follow-up after approval.
+# seven /dev/platform/devai-grant/* parameters' path, GetItem/UpdateItem on the account-status table (the only actions
+# PR #100's grant path calls), and GetSecretValue on the one grant CLI DB secret ranikun/dev/devai-grant/db-cli (RPL-537,
+# Owner approved 2026-12-17). The random 6-character suffix is matched with "?" (one character each), so no other secret
+# name matches. No rds-db:connect (IAM DB auth is off). The DEV admin secret is not in this ceiling.
 # Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
 
 locals {
   devai_grant_param_arn_pattern = "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/*"
   devai_grant_account_status    = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-account-status"
+  devai_grant_db_secret_pattern = "arn:aws:secretsmanager:${local.region}:${local.acct}:secret:ranikun/dev/devai-grant/db-cli-??????"
 
   devai_grant_operator_boundary_document = {
     Version = "2012-10-17"
@@ -445,6 +448,13 @@ locals {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = [local.devai_grant_account_status]
+      },
+      {
+        # RPL-537: the grant CLI DB credential only. Exact name with a 6-character suffix; the admin secret never matches.
+        Sid      = "GrantDbSecretRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [local.devai_grant_db_secret_pattern]
       },
     ]
   }
