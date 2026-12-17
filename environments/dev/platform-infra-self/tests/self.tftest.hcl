@@ -209,7 +209,7 @@ run "invalid_source_sha_rejected" {
   ]
 }
 
-run "stage3_default_branch_is_dev" {
+run "stage3_rejected_without_owner_approval" {
   command = plan
 
   variables {
@@ -225,18 +225,12 @@ run "stage3_default_branch_is_dev" {
     target = github_branch_default.this
   }
 
-  assert {
-    condition     = github_branch_default.this.branch == "dev"
-    error_message = "3단계 기본 브랜치는 dev여야 한다."
-  }
-
-  assert {
-    condition     = length(github_repository_ruleset.legacy_develop) == 0
-    error_message = "3단계에도 protect-develop은 관리되지 않아야 한다(4단계 전)."
-  }
+  expect_failures = [
+    var.stage,
+  ]
 }
 
-run "stage4_legacy_develop_is_exact" {
+run "stage4_rejected_without_owner_approval" {
   command = plan
 
   variables {
@@ -245,7 +239,44 @@ run "stage4_legacy_develop_is_exact" {
   }
 
   override_resource {
-    target = github_repository_ruleset.legacy_develop["develop"]
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    var.stage,
+  ]
+}
+
+run "stage2_unapproved_sha_rejected" {
+  command = plan
+
+  variables {
+    stage          = 2
+    dev_source_sha = "0123456789abcdef0123456789abcdef01234567"
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    github_branch.dev,
+  ]
+}
+
+run "stage1_default_branch_is_main" {
+  command = plan
+
+  variables {
+    stage = 1
   }
 
   override_resource {
@@ -257,13 +288,8 @@ run "stage4_legacy_develop_is_exact" {
   }
 
   assert {
-    condition     = length(github_repository_ruleset.legacy_develop) == 1 && github_repository_ruleset.legacy_develop["develop"].conditions[0].ref_name[0].include == tolist(["refs/heads/develop"])
-    error_message = "4단계 protect-develop 대상은 refs/heads/develop 하나여야 한다."
-  }
-
-  assert {
-    condition     = github_repository_ruleset.legacy_develop["develop"].rules[0].pull_request[0].allowed_merge_methods == tolist(["rebase"])
-    error_message = "protect-develop 병합 방식은 실측 rebase여야 한다."
+    condition     = github_branch_default.this.branch == "main"
+    error_message = "stage 1 기본 브랜치는 main이어야 한다."
   }
 }
 
