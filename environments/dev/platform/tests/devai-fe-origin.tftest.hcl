@@ -189,3 +189,48 @@ run "devai_origin_rejects_port_zero" {
   }
   expect_failures = [var.devai_fe_origin]
 }
+
+run "devai_origin_rejects_userinfo" {
+  command = plan
+  variables {
+    devai_fe_origin = "https://user@devai.ranikunlabs.com"
+  }
+  expect_failures = [var.devai_fe_origin]
+}
+
+run "devai_origin_rejects_query_only" {
+  command = plan
+  variables {
+    devai_fe_origin = "https://devai.ranikunlabs.com?x=1"
+  }
+  expect_failures = [var.devai_fe_origin]
+}
+
+run "devai_origin_rejects_comma_separated_list" {
+  command = plan
+  variables {
+    devai_fe_origin = "https://a.example.com,https://b.example.com"
+  }
+  expect_failures = [var.devai_fe_origin]
+}
+
+run "devai_origin_rejects_space_separated_list" {
+  command = plan
+  variables {
+    devai_fe_origin = "https://a.example.com https://b.example.com"
+  }
+  expect_failures = [var.devai_fe_origin]
+}
+
+run "devai_origin_empty_dual_off_gateway_key_absent" {
+  command = plan
+  variables {
+    devai_fe_origin                      = ""
+    dev_dual_auth                        = { enabled = false }
+    carelog_registration_allowed_origins = []
+  }
+  assert {
+    condition     = !contains(keys(output.gateway_container_environment), "PLATFORM_GATEWAY_DEV_AI_CORS_ALLOWED_ORIGIN")
+    error_message = "With dual-auth off and an empty devai_fe_origin, the Gateway DevAI CORS key must be absent."
+  }
+}
