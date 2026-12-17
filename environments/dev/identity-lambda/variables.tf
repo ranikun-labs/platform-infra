@@ -16,7 +16,7 @@ variable "identity_lambda_enabled" {
 
 # ---- Existing tables (reused, not created here). Names come from the RPL-446 investigation; confirm against the live DEV account before plan.
 variable "account_status_table_name" {
-  description = "Existing DynamoDB account status table (reused). Lambda gets GetItem, PutItem, UpdateItem only."
+  description = "Existing DynamoDB account status table (reused). Lambda gets GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
   type        = string
   default     = "dev-platform-account-status"
 }
@@ -27,16 +27,22 @@ variable "handoff_table_name" {
   default     = "dev-platform-identity-handoff"
 }
 
-# ---- New identity table (credential and login ID store). Off until the contract that needs it is in force.
-variable "create_identity_table" {
-  description = "Create the new Dev AI identity table (pk/sk, ttl, PITR, deletion protection) and grant the Lambda its item-level actions."
-  type        = bool
-  default     = false
+# ---- Identity table (credential, login ID and refresh token store). Used whether this root creates it or it is reused.
+variable "identity_table_name" {
+  description = "Name of the Dev AI identity table. No default: the real name is an Owner-confirmed value. Required when identity_lambda_enabled and dev_ai_auth.enabled. When reused, the Lambda gets GetItem, PutItem, UpdateItem, ConditionCheckItem and TransactWriteItems on it even if create_identity_table is false."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.identity_table_name == null || can(regex("^[A-Za-z0-9_.-]{3,255}$", var.identity_table_name))
+    error_message = "identity_table_name must be a table name (3-255 chars, letters, digits, _ . -)."
+  }
 }
 
-variable "identity_table_name" {
-  type    = string
-  default = "dev-platform-identity"
+# ---- New identity table (optional). Off until the contract that needs it is in force.
+variable "create_identity_table" {
+  description = "Create the table named by identity_table_name (pk/sk, ttl, PITR, deletion protection). Item-level grants do not depend on this flag."
+  type        = bool
+  default     = false
 }
 
 # ---- Lambda
@@ -89,6 +95,96 @@ variable "account_status_clock_skew_seconds" {
   }
 }
 
+# ---- Dev AI authentication settings (Owner values). Everything is off by default and no value is guessed.
+# Secret values never appear here: the signing and email HMAC keys are Secrets Manager shells created by this root, and the app receives only their ARNs.
+variable "dev_ai_auth" {
+  description = <<-EOT
+    Dev AI auth app settings (PLATFORM_IDENTITY_DEVAIAUTH_*, DEVAI_*). enabled=false (default) sets only the off switches.
+    Required when enabled: environment, issuer, audience, email_key_id, allowed_origins, sender, identity_table_name, and the four time/count values.
+    Owner decisions with no default: issuer and audience strings, FE origins, clientIds, scopes, timing values.
+    The DEV mailbox sender (sender=dev) is DEV only. environment accepts only "dev" in this root.
+  EOT
+  type = object({
+    enabled                  = optional(bool, false)
+    environment              = optional(string)
+    issuer                   = optional(string)
+    audience                 = optional(string)
+    email_key_id             = optional(string)
+    allowed_origins          = optional(list(string), [])
+    same_site                = optional(string)
+    sender                   = optional(string)
+    ses_from_address         = optional(string)
+    pending_window_seconds   = optional(number)
+    code_ttl_seconds         = optional(number)
+    max_attempts             = optional(number)
+    resend_cooldown_seconds  = optional(number)
+    attempt_lockout_seconds  = optional(number)
+    token_clock_skew_seconds = optional(number)
+    consent_confirm_enabled  = optional(bool, false)
+    fe_origin                = optional(string)
+    consent_clients = optional(list(object({
+      client_id  = string
+      name       = string
+      scopes_cap = string
+    })), [])
+  })
+  default = {}
+
+  validation {
+    condition     = var.dev_ai_auth.environment == null || var.dev_ai_auth.environment == "dev"
+    error_message = "dev_ai_auth.environment must be \"dev\" in this root. local, test, prod and every other value are refused."
+  }
+  validation {
+    condition     = var.dev_ai_auth.sender == null ? true : contains(["dev", "ses"], var.dev_ai_auth.sender)
+    error_message = "dev_ai_auth.sender must be dev or ses."
+  }
+  validation {
+    condition     = var.dev_ai_auth.same_site == null ? true : contains(["Lax", "Strict", "None"], var.dev_ai_auth.same_site)
+    error_message = "dev_ai_auth.same_site must be Lax, Strict or None. The app default is Lax."
+  }
+  validation {
+    condition     = var.dev_ai_auth.email_key_id == null || can(regex("^[A-Za-z0-9_-]{1,32}$", var.dev_ai_auth.email_key_id))
+    error_message = "dev_ai_auth.email_key_id must match [A-Za-z0-9_-]{1,32}."
+  }
+  validation {
+    condition     = alltrue([for o in var.dev_ai_auth.allowed_origins : can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?$", o))])
+    error_message = "dev_ai_auth.allowed_origins must be exact https origins, no path, no wildcard."
+  }
+  validation {
+    condition     = var.dev_ai_auth.fe_origin == null || can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?$", var.dev_ai_auth.fe_origin))
+    error_message = "dev_ai_auth.fe_origin must be one exact https origin, no path, no wildcard."
+  }
+  validation {
+    condition = (
+      (var.dev_ai_auth.pending_window_seconds == null ? true : var.dev_ai_auth.pending_window_seconds >= 1) &&
+      (var.dev_ai_auth.code_ttl_seconds == null ? true : var.dev_ai_auth.code_ttl_seconds >= 1) &&
+      (var.dev_ai_auth.max_attempts == null ? true : var.dev_ai_auth.max_attempts >= 1) &&
+      (var.dev_ai_auth.resend_cooldown_seconds == null ? true : var.dev_ai_auth.resend_cooldown_seconds >= 1) &&
+      (var.dev_ai_auth.attempt_lockout_seconds == null ? true : var.dev_ai_auth.attempt_lockout_seconds >= 1)
+    )
+    error_message = "Time and count values must be >= 1. 0 would remove the resend cooldown and open a bypass of the attempt cap."
+  }
+  validation {
+    condition     = var.dev_ai_auth.token_clock_skew_seconds == null ? true : (var.dev_ai_auth.token_clock_skew_seconds >= 0 && var.dev_ai_auth.token_clock_skew_seconds <= 30)
+    error_message = "dev_ai_auth.token_clock_skew_seconds must be between 0 and 30 (Owner decision, hard cap 30)."
+  }
+  validation {
+    condition     = alltrue([for c in var.dev_ai_auth.consent_clients : length(c.client_id) > 0 && length(c.name) > 0 && length(c.scopes_cap) > 0])
+    error_message = "Every consent client needs a non-empty client_id, name and scopes_cap. Real values are Owner decisions."
+  }
+  validation {
+    condition     = !var.dev_ai_auth.consent_confirm_enabled || var.dev_ai_auth.enabled
+    error_message = "consent_confirm_enabled needs dev_ai_auth.enabled = true."
+  }
+}
+
+variable "disconnect_enabled" {
+  description = "PLATFORM_IDENTITY_DISCONNECT_ENABLED. Off by default. Requires dev_ai_auth.enabled (checked in the Lambda precondition)."
+  type        = bool
+  default     = false
+}
+
+# ---- Lambda environment: exact allow-list of extra NON-secret keys. Intentionally EMPTY. Dev AI keys go through dev_ai_auth above.
 variable "extra_environment" {
   description = "Additional NON-secret environment variables. EXACT allow-list of keys; the list is currently EMPTY because no extra key is needed (the required keys are set by this root). Spring relaxed binding makes pattern-based allow or deny lists bypassable, so a needed key must be added to the exact list in this validation in a reviewed change. Values are fixed into the SnapStart snapshot. Secrets stay in Secrets Manager."
   type        = map(string)
@@ -143,7 +239,7 @@ variable "frontend_origins" {
 
 # ---- SES (DEV verified identity only)
 variable "ses_identity_arn" {
-  description = "ARN of the DEV verified SES identity (existing notify domain/address). Null grants no SES permission (the current code has no SES caller)."
+  description = "ARN of the DEV verified SES identity (existing notify domain/address). Null grants no SES permission. The app's SES sender (sender=ses) calls SendEmail only."
   type        = string
   default     = null
   validation {

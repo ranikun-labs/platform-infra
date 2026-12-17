@@ -91,6 +91,7 @@ run "identity_table_and_ses" {
   variables {
     identity_lambda_enabled           = true
     create_identity_table             = true
+    identity_table_name               = "identity-test-table"
     lambda_s3_bucket                  = "artifact-bucket"
     lambda_s3_key                     = "identity/app.zip"
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
@@ -155,6 +156,7 @@ run "table_survives_lambda_switch_off" {
   variables {
     identity_lambda_enabled = false
     create_identity_table   = true
+    identity_table_name     = "identity-test-table"
   }
 
   assert {
@@ -168,6 +170,7 @@ run "iam_least_privilege" {
 
   variables {
     create_identity_table = true
+    identity_table_name   = "identity-test-table"
     ses_identity_arn      = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
     ses_from_address      = "no-reply@notify.example.test"
   }
@@ -195,24 +198,24 @@ run "iam_least_privilege" {
     error_message = "Log permissions must be limited to the function's own log group."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"])]
-    error_message = "Account status must be exactly GetItem, PutItem, UpdateItem."
+    condition     = [for st in data.aws_iam_policy_document.account_status.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"])]
+    error_message = "Account status must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
   }
   assert {
     condition     = [for st in data.aws_iam_policy_document.handoff.statement : toset(st.actions)] == [toset(["dynamodb:PutItem"])]
     error_message = "Handoff must be exactly PutItem."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.identity_table.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"])]
-    error_message = "Identity table must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem."
+    condition     = [for st in data.aws_iam_policy_document.identity_table.statement : toset(st.actions)] == [toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"])]
+    error_message = "Identity table must be exactly GetItem, PutItem, UpdateItem, ConditionCheckItem, TransactWriteItems."
   }
   assert {
     condition     = [for st in data.aws_iam_policy_document.secrets.statement : toset(st.actions)] == [toset(["secretsmanager:GetSecretValue"])]
     error_message = "Secrets must be exactly GetSecretValue."
   }
   assert {
-    condition     = [for st in data.aws_iam_policy_document.ses.statement : toset(st.actions)] == [toset(["ses:SendEmail", "ses:SendRawEmail"])]
-    error_message = "SES must be exactly SendEmail and SendRawEmail."
+    condition     = [for st in data.aws_iam_policy_document.ses.statement : toset(st.actions)] == [toset(["ses:SendEmail"])]
+    error_message = "SES must be exactly SendEmail (the app calls SesV2 SendEmail only)."
   }
   assert {
     condition     = [for st in data.aws_iam_policy_document.logs.statement : toset(st.actions)] == [toset(["logs:CreateLogStream", "logs:PutLogEvents"])]
@@ -329,4 +332,159 @@ run "rejects_clock_skew_out_of_range" {
     account_status_clock_skew_seconds = 301
   }
   expect_failures = [var.account_status_clock_skew_seconds]
+}
+
+run "identity_table_reused_gets_grant" {
+  # Reused table (create_identity_table = false): the item grant must still attach.
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.identity_table) == 1 && length(aws_dynamodb_table.identity) == 0
+    error_message = "A reused identity table must get the item grant without the root creating it."
+  }
+}
+
+run "devai_enabled_rejects_prod_environment" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled = true
+    identity_table_name     = "reused-identity-table"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "prod"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
+
+run "devai_enabled_rejects_zero_cooldown" {
+  command = plan
+
+  variables {
+    dev_ai_auth = {
+      resend_cooldown_seconds = 0
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
+
+run "devai_enabled_rejects_clock_skew_over_30" {
+  command = plan
+
+  variables {
+    dev_ai_auth = {
+      token_clock_skew_seconds = 31
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
+
+run "devai_enabled_without_owner_values_fails" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled = true
+    }
+  }
+  expect_failures = [aws_lambda_function.identity]
+}
+
+run "consent_without_clients_fails" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+      consent_confirm_enabled = true
+      fe_origin               = "https://fe.example.test"
+    }
+    identity_table_name = "reused-identity-table"
+  }
+  expect_failures = [aws_lambda_function.identity]
+}
+
+run "devai_enabled_full_wiring" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+      consent_confirm_enabled = true
+      fe_origin               = "https://fe.example.test"
+      consent_clients         = [{ client_id = "test-client", name = "Test Client", scopes_cap = "mcp:read" }]
+    }
+  }
+
+  assert {
+    condition     = contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_EMAILKEYSECRETID") && contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_SIGNINGSECRETID")
+    error_message = "Signing and email HMAC secret ID settings must both be present (the mock gives equal ARNs, so only presence is checked here)."
+  }
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_STORE == "dynamodb" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_ALLOWEDORIGINS_0 == "https://fe.example.test" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAI_CONSENTCLIENTS_0_SCOPESCAP == "mcp:read"
+    error_message = "Dev AI store, origin and consent client keys must be wired from dev_ai_auth."
+  }
+  assert {
+    condition     = !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS") && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_ENVIRONMENT == "dev"
+    error_message = "Dev sender sets no SES from-address and PLATFORM_ENVIRONMENT stays dev."
+  }
+  assert {
+    condition     = length(aws_secretsmanager_secret.devai_email_hmac) == 1
+    error_message = "The email HMAC key needs its own secret shell."
+  }
 }

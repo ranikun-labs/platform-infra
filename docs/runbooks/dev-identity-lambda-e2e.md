@@ -10,7 +10,7 @@
 |---|---|
 | 재사용 (관리 안 함) | 계정 상태 테이블, handoff 테이블, DEV HTTP API(devai), SES 검증 신원, dev-boundary 정책 |
 | 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 2개, API 통합·경로·호출 권한 |
-| 선택 신규 | `create_identity_table=true`일 때 `dev-platform-identity`(pk/sk, TTL, PITR, 삭제 방지) |
+| identity 테이블 | `identity_table_name`(기본값 없음, Owner 확정). 재사용이면 Lambda에 항목 권한만 붙고, `create_identity_table=true`면 pk/sk·TTL·PITR·삭제 방지 테이블을 함께 만든다 |
 | 도입 안 함 | NAT, ElastiCache, VPC 연결, 상시 실행 서버 |
 | 기본값 | `identity_lambda_enabled=false`면 아무것도 계획하지 않는다 |
 
@@ -24,11 +24,12 @@
 | `account_status_clock_skew_seconds` | Owner 결정. 앱에 기본값이 없어 미설정이면 시작 실패 |
 | `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
 | `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
-| `ses_identity_arn`, `ses_from_address` | 현재 코드에 SES 호출부가 없다. 이메일 발송 기능 병합 시 설정 |
+| `ses_identity_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
+| `dev_ai_auth` | Dev AI 설정 묶음. 기본 꺼짐. 켜려면 issuer, audience, 허용 Origin, sender, 시간·횟수 값, 동의 클라이언트가 Owner 값으로 필요하다. 코드·기본값에 추측 값은 없다 |
 | `frontend_origins` | 실제 값 UNKNOWN. CORS는 API 소유자와 앱 설정 단계에서 적용 |
 | Dev AI 서명 키·Upstash 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
-| 이메일 HMAC 키 | 서명 키와 분리해야 한다. Secret 이름·주입 방식은 계약 발효 후 확정 (UNKNOWN) |
-| JWT 등 비밀값을 앱이 읽는 방식 | 런북은 환경값에서 읽는다고 적었으나 SnapStart는 init 시점 값을 고정한다. 실행 시점 조회 방식은 앱 쪽 결정 필요 (UNKNOWN) |
+| 이메일 HMAC 키 | 이 루트가 Secret 껍데기 `ranikun/dev/identity/devai-email-hmac-key`를 만든다(이름은 Writer 제안, Owner 확정 전). 값은 Owner가 out-of-band로 주입하며 서명 키와 값이 달라야 한다 |
+| 비밀값을 앱이 읽는 방식 | 앱은 Secrets Manager에서 첫 사용 시 값을 읽는다(`SecretsManagerSecretFetcher`). 환경값에는 Secret ID(이름 또는 ARN)만 넣는다. SnapStart 스냅샷에 값이 고정되지 않도록 하기 위해서다 |
 
 ## 3. 순서
 
