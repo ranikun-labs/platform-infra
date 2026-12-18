@@ -11,7 +11,7 @@ usage() {
 [[ $# -ge 3 ]] || usage
 operation=$1 root=$2 plan_file=$3
 case "$operation:$#" in plan:3|apply:4) ;; *) usage ;; esac
-case "$root" in shared|platform|carelog|finance) ;; *) usage ;; esac
+case "$root" in shared|platform|carelog|finance|identity-lambda) ;; *) usage ;; esac
 : "${DEV_AWS_ACCOUNT_ID:?DEV_AWS_ACCOUNT_ID is required}"
 : "${DEV_AWS_ROLE_NAME:?DEV_AWS_ROLE_NAME is required}"
 : "${DEV_STATE_BUCKET:?DEV_STATE_BUCKET is required}"
@@ -36,7 +36,7 @@ sha256_of() {
   if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi
 }
 lower_hex() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-command -v aws >/dev/null && command -v terraform >/dev/null && { command -v sha256sum >/dev/null || command -v shasum >/dev/null; } || { echo 'aws, terraform and sha256sum or shasum are required' >&2; exit 2; }
+command -v aws >/dev/null && command -v terraform >/dev/null && command -v jq >/dev/null && { command -v sha256sum >/dev/null || command -v shasum >/dev/null; } || { echo 'aws, terraform, jq and sha256sum or shasum are required' >&2; exit 2; }
 identity=$(aws sts get-caller-identity --query '[Account,Arn]' --output text --no-cli-pager)
 IFS=$'\t' read -r actual_account actual_arn <<< "$identity"
 [[ $actual_account == "$DEV_AWS_ACCOUNT_ID" && $actual_arn == "arn:aws:sts::$DEV_AWS_ACCOUNT_ID:assumed-role/$DEV_AWS_ROLE_NAME/"* && ${actual_arn##*/} != '' ]] || { echo 'Active AWS identity does not match the expected DEV account and assumed role' >&2; exit 1; }
@@ -56,6 +56,14 @@ if [[ $operation == plan ]]; then
   terraform -chdir="$root_dir" plan -input=false -var="aws_account_id=$DEV_AWS_ACCOUNT_ID" ${pinned[@]+"${pinned[@]}"} -out="$plan_path"
   # plan_path is absolute (resolved above), so it cannot be parsed as an option and `--` is not needed (BSD chmod rejects it).
   chmod 600 "$plan_path"
+  # Same deletion gate as CI (.github/scripts/plan_destroy_gate.sh, DESTROY_POLICY=block). It reads the plan JSON
+  # and prints addresses, actions and attribute NAMES only. A blocked plan is removed so it cannot be applied.
+  terraform -chdir="$root_dir" show -json -no-color "$plan_path" > "$work/plan.json"
+  if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/plan.json"; then
+    rm -f -- "$plan_path"
+    echo 'Plan blocked by the destroy gate; the plan file was removed and no plan context was written' >&2
+    exit 1
+  fi
   digest=$(sha256_of "$plan_path")
   digest=${digest%% *}
   printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "$digest" > "${plan_path}.dev-context"
