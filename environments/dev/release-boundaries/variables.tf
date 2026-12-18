@@ -26,6 +26,18 @@ variable "cluster_name" {
   }
 }
 
+# Identity Lambda boundary (RPL-550). Owner value with no default. Null (default) leaves the identity table out of the
+# boundary, so the ceiling fails closed. Same format rule as identity-lambda identity_table_name.
+variable "identity_lambda_identity_table_name" {
+  description = "Dev AI identity table name for the Identity Lambda boundary (RPL-550). Null omits it from the boundary. Set the Owner-confirmed name only."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.identity_lambda_identity_table_name == null || can(regex("^[A-Za-z0-9_.-]{3,255}$", var.identity_lambda_identity_table_name))
+    error_message = "identity_lambda_identity_table_name must be null or a table name (3-255 chars, letters, digits, _ . -)."
+  }
+}
+
 # Aurora cluster of the DEV shared stack. Needed only for the carelog migrate statements (RPL-387): the migrate task takes
 # a snapshot of this cluster before Flyway runs. No default: the value comes from the reviewed DEV input.
 variable "db_cluster_identifier" {

@@ -752,3 +752,93 @@ run "devai_grant_operator_boundary_ceiling" {
     error_message = "The grant operator boundary resources must be the devai-grant SSM path and the account-status table only."
   }
 }
+
+# Identity Lambda boundary (RPL-550). Contract for the ceiling only: exact action set, exact resources (no "*"),
+# identity table omitted when the variable is null and added exactly when set, SES pinned to verify@notify.
+run "identity_lambda_boundary_ceiling_without_identity_table" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_policy.identity_lambda.name == "dev-platform-identity-lambda" && aws_iam_policy.identity_lambda.path == "/dev-boundary/"
+    error_message = "The identity Lambda boundary must live at /dev-boundary/dev-platform-identity-lambda."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Action])))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "secretsmanager:GetSecretValue", "ses:SendEmail"])
+    error_message = "The identity Lambda boundary must allow exactly the eight actions of the RPL-550 contract (no Scan, Query, Delete, SendRawEmail or wildcard action)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : alltrue([for r in s.Resource : r != "*"])])
+    error_message = "The identity Lambda boundary must not use a \"*\" resource."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Resource if s.Sid == "IdentityDynamoDbItemCeiling"]) == jsonencode([["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-account-status", "arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-identity-handoff"]])
+    error_message = "With the identity table variable null, the DynamoDB resources must be exactly account-status and identity-handoff table ARNs (no index, no identity table)."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Resource if s.Sid == "IdentitySesSendFromVerifyOnly"]) == jsonencode([["arn:aws:ses:ap-northeast-2:123456789012:identity/notify.ranikunlabs.com", "arn:aws:ses:ap-northeast-2:123456789012:configuration-set/dev-platform-beta-invite"]])
+    error_message = "The SES resources must be the notify identity and the dev-platform-beta-invite configuration set only."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : try(s.Condition.StringEquals["ses:FromAddress"], "") if s.Sid == "IdentitySesSendFromVerifyOnly"]) == jsonencode(["verify@notify.ranikunlabs.com"])
+    error_message = "The SES statement must pin ses:FromAddress to verify@notify.ranikunlabs.com."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Resource if s.Sid == "IdentityLogsOwnGroupWrite"]) == jsonencode([["arn:aws:logs:ap-northeast-2:123456789012:log-group:/aws/lambda/ranikun-platform-dev-identity:*"]])
+    error_message = "The log write grant must be the identity Lambda log group only."
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Resource if s.Sid == "IdentitySecretsRead"]) == jsonencode([["arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:ranikun/dev/identity/*"]])
+    error_message = "The secret read grant must be ranikun/dev/identity/* only."
+  }
+}
+
+run "identity_lambda_boundary_with_identity_table" {
+  command = plan
+  variables {
+    identity_lambda_identity_table_name = "dev-platform-identity"
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : s.Resource if s.Sid == "IdentityDynamoDbItemCeiling"]) == jsonencode([["arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-account-status", "arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-identity-handoff", "arn:aws:dynamodb:ap-northeast-2:123456789012:table/dev-platform-identity"]])
+    error_message = "When the identity table name is set, its exact table ARN must be added and nothing else (no index, no wildcard)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.identity_lambda.policy).Statement : alltrue([for r in s.Resource : r != "*" && !endswith(r, "/index/*")])])
+    error_message = "The identity table grant must not include an index or a wildcard resource."
+  }
+}
+
+run "reject_invalid_identity_lambda_table_name" {
+  command = plan
+  variables {
+    identity_lambda_identity_table_name = "bad name/*"
+  }
+  expect_failures = [var.identity_lambda_identity_table_name]
+}
+
+run "identity_lambda_boundary_leaves_existing_boundaries_unchanged" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_policy.lambda.name == "dev-platform-lambda" && aws_iam_policy.lambda.path == "/dev-boundary/" && aws_iam_policy.beta_lambda.name == "dev-platform-beta-lambda" && aws_iam_policy.core_task.name == "dev-platform-core-task" && aws_iam_policy.devai_grant_operator.name == "dev-platform-devai-grant-operator" && aws_iam_policy.migrate_execution.name == "dev-carelog-migrate-execution"
+    error_message = "Existing boundaries must keep their names and paths. The identity boundary is an addition only."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.lambda.policy).Statement : s.Action])))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "kms:Decrypt", "logs:CreateLogStream", "logs:PutLogEvents", "ssm:GetParameter"])
+    error_message = "The shared U-10 Lambda boundary action set must be unchanged by the identity boundary."
+  }
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.beta_lambda.policy).Statement : s.Action])))) == jsonencode(["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan", "dynamodb:UpdateItem", "logs:CreateLogStream", "logs:PutLogEvents", "ses:SendEmail", "ses:SendRawEmail"])
+    error_message = "The beta Lambda boundary action set must be unchanged by the identity boundary."
+  }
+}
