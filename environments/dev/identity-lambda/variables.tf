@@ -211,7 +211,7 @@ variable "permissions_boundary_arn" {
 
 # ---- API Gateway (existing HTTP API reused)
 variable "api_id" {
-  description = "ID of the existing DEV HTTP API (devai). Required when enabled. A new integration and routes are added; the API itself is not managed here."
+  description = "ID of the DEV HTTP API named \"<name_prefix>-devai-api-domains\" (aws_apigatewayv2_api.devai in environments/dev/platform/devai-api-domains.tf), the API behind the api host. Not the OAuth API (\"<name_prefix>-devai-oauth-domains\"). Required when enabled. A new integration and routes are added; the API itself is not managed here. That API already has \"ANY /api/v1/auth/{proxy+}\" (ECS Gateway proxy) when devai_gateway_origin_host is set; the more specific \"ANY /api/v1/auth/dev-ai/{proxy+}\" added here should win in API Gateway route matching (most specific match). UNKNOWN until measured on DEV: confirm a dev-ai request reaches this Lambda and a plain /api/v1/auth/ request still reaches the Gateway."
   type        = string
   default     = null
 }
@@ -255,8 +255,9 @@ variable "ses_from_address" {
 
 # ---- Secrets (definitions only; values are set out-of-band)
 variable "create_upstash_secret" {
-  type    = bool
-  default = true
+  description = "Create the Upstash secret shell. Default false (RPL-446 follow-up): the Dev AI auth code (platform-services branch feat/RPL-446-devai-auth-api, a7ca0e6) has no Upstash reference in any .java, yml or properties file (case-insensitive search); only two docs mention it (Valkey replacement runbook, RPL-536 POC result). Turn on only if a later contract needs it."
+  type        = bool
+  default     = false
 }
 
 variable "log_retention_days" {

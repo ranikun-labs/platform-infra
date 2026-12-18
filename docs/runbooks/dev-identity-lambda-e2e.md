@@ -9,7 +9,7 @@
 | 구분 | 내용 |
 |---|---|
 | 재사용 (관리 안 함) | 계정 상태 테이블, handoff 테이블, DEV HTTP API(devai), SES 검증 신원, dev-boundary 정책 |
-| 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 3개(서명 키, 이메일 HMAC 키, Upstash), API 통합·경로·호출 권한 |
+| 신규 (이 루트) | Lambda(java21, 1024MB, SnapStart PublishedVersions, alias `live`), 실행 역할, 관심사별 인라인 정책, 로그 그룹, Secret 껍데기 3개(서명 키, 이메일 HMAC 키), API 통합·경로·호출 권한 |
 | identity 테이블 | `identity_table_name`(기본값 없음, Owner 확정). 재사용이면 Lambda에 항목 권한만 붙고, `create_identity_table=true`면 pk/sk·TTL·PITR·삭제 방지 테이블을 함께 만든다 |
 | 도입 안 함 | NAT, ElastiCache, VPC 연결, 상시 실행 서버 |
 | 기본값 | `identity_lambda_enabled=false`면 아무것도 계획하지 않는다 |
@@ -27,7 +27,7 @@
 | `ses_identity_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
 | `dev_ai_auth` | Dev AI 설정 묶음. 기본 꺼짐. 켜려면 issuer, audience, 허용 Origin, sender, 시간·횟수 값, 동의 클라이언트가 Owner 값으로 필요하다. 코드·기본값에 추측 값은 없다 |
 | `frontend_origins` | 실제 값 UNKNOWN. CORS는 API 소유자와 앱 설정 단계에서 적용 |
-| Dev AI 서명 키·Upstash 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
+| Dev AI 서명 키·이메일 HMAC 키 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
 | 이메일 HMAC 키 | 이 루트가 Secret 껍데기 `ranikun/dev/identity/devai-email-hmac-key`를 만든다(이름은 Writer 제안, Owner 확정 전). 값은 Owner가 out-of-band로 주입하며 서명 키와 값이 달라야 한다 |
 | 비밀값을 앱이 읽는 방식 | 앱은 Secrets Manager에서 첫 사용 시 값을 읽는다(`SecretsManagerSecretFetcher`). 환경값에는 Secret ID(이름 또는 ARN)만 넣는다. SnapStart 스냅샷에 값이 고정되지 않도록 하기 위해서다 |
 
@@ -37,7 +37,7 @@
 2. 운영 세션: dev-boundary 정책 생성, (필요 시) 신규 테이블 허용 범위 확인.
 3. 이 PR 병합 후 Terraform plan 실행(아래 명령). 결과를 Owner가 검토.
 4. Owner Gate: Apply.
-5. Owner Gate: Secret 값 주입(서명 키, 이메일 HMAC 키, Upstash).
+5. Owner Gate: Secret 값 주입(서명 키, 이메일 HMAC 키).
 6. Lambda zip 업로드·새 버전 게시(SnapStart는 게시 버전에만 적용). alias가 새 버전을 가리키는지 확인.
 7. SnapStart 복원 시험: 복원 후 `SecureRandom`·UUID·nonce가 요청마다 새로 생성되는지, DynamoDB 연결이 복원 후 정상인지 확인.
 8. API 경로 스모크 시험 → E2E.
@@ -88,9 +88,14 @@ terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
 
 - 설정상 존재: Gateway는 `PLATFORM_GATEWAY_REDIS_HOST/PORT/KEY_PREFIX/TLS_ENABLED`를 사용한다(platform-services `gateway-app` application.yml). DEV dual-auth 옵트인은 이 키가 있어야 통과한다(`environments/dev/platform/services.tf`).
 - DEV Valkey는 `enable_valkey` 기본 false로 꺼져 있다(`environments/dev/shared`). 관리형 Valkey는 TLS 필수이며 Core Identity 클라이언트의 TLS 지원이 검증되지 않아 켜지 않는 것으로 문서화되어 있다.
-- Upstash는 이 저장소에서 설정·변수·Secret 이름이 발견되지 않았다. 이 PR이 Secret 껍데기(`ranikun/dev/identity/upstash`)를 추가한다.
+- Upstash: Dev AI 인증 코드(platform-services `feat/RPL-446-devai-auth-api` a7ca0e6)의 .java·yml·properties 어디에도 Upstash 참조가 없다(대소문자 무시 검색, 문서 2곳만 언급). 그래서 Secret 껍데기(`ranikun/dev/identity/upstash`)는 `create_upstash_secret` 기본 false로 만들지 않는다. 이후 계약이 필요로 할 때만 켠다.
 - 실제 연결 가능 여부: UNKNOWN (접속 시도하지 않음).
 
 ## 8. RPL-536 POC 잔여 리소스
 
 이 저장소 코드에서 RPL-536 또는 POC 리소스는 찾지 못했다. 삭제 후보 없음. 계정 쪽 잔여 리소스는 실제 계정 조회가 필요하다(UNKNOWN). 삭제는 하지 않았다.
+
+## 6. 통합 브랜치와 API 연결 (main 기준)
+
+- 이 루트의 `api_id`는 main의 `environments/dev/platform/devai-api-domains.tf`가 만드는 API `<name_prefix>-devai-api-domains`(api 호스트용)를 가리켜야 한다. OAuth용 `<name_prefix>-devai-oauth-domains`가 아니다.
+- 그 API에는 Gateway 프록시 경로 `ANY /api/v1/auth/{proxy+}`가 이미 있을 수 있다(`devai_gateway_origin_host`를 준 경우). 이 루트의 `ANY /api/v1/auth/dev-ai/{proxy+}`가 더 구체적이므로 API Gateway 경로 매칭에서 우선할 것으로 본다. DEV 실측 전까지 UNKNOWN: dev-ai 경로 요청이 이 Lambda로 가고, 그 밖의 `/api/v1/auth/` 요청은 Gateway로 계속 가는지 확인한다.

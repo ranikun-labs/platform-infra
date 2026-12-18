@@ -79,8 +79,8 @@ run "enabled_contract" {
     error_message = "Identity table and SES grants are off unless explicitly configured."
   }
   assert {
-    condition     = length(aws_secretsmanager_secret.devai_signing) == 1 && length(aws_secretsmanager_secret.upstash) == 1
-    error_message = "Two secret shells are defined (no values)."
+    condition     = length(aws_secretsmanager_secret.devai_signing) == 1 && length(aws_secretsmanager_secret.devai_email_hmac) == 1 && length(aws_secretsmanager_secret.upstash) == 0
+    error_message = "Two secret shells are defined by default (no values). The Upstash shell is opt-in."
   }
 }
 
@@ -560,4 +560,22 @@ run "devai_ses_requires_from_address" {
     }
   }
   expect_failures = [aws_lambda_function.identity]
+}
+
+run "upstash_secret_is_opt_in" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    create_upstash_secret             = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.upstash) == 1
+    error_message = "create_upstash_secret = true must create the shell."
+  }
 }
