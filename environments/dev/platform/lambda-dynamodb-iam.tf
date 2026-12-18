@@ -99,9 +99,12 @@ locals {
         },
         {
           # ConsistentRead is an app rule (no IAM key for it). PutItem and all writes are denied.
-          Sid      = "AccountStatusGetOnly"
+          # ConditionCheckItem (RPL-447): the code-issue transaction (assemble.mjs issueGuard, oh-my-ai 7db9d3bf) checks
+          # mcpRevokedAfter on this table inside TransactWriteItems. Without it the authorization code issue is denied.
+          # It is a check only: a ConditionCheck never changes the item.
+          Sid      = "AccountStatusGetAndConditionCheck"
           Effect   = "Allow"
-          Action   = ["dynamodb:GetItem"]
+          Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
           Resource = [local.u10_account_status_arn]
         },
         {

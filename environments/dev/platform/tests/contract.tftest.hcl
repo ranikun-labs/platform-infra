@@ -1600,7 +1600,7 @@ run "m20_revoke_retry_off_keeps_table_and_oauth_policy" {
   }
 
   assert {
-    condition     = toset([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Sid]) == toset(["OwnLogGroupWrite", "AccountStatusGetOnly", "IdentityHandoffConsumeOnly", "OauthStateRecordAccess", "OauthStateIndexQuery", "DenyGrantRecordDelete", "OauthSsmParamRead", "OauthSsmKmsDecrypt"])
+    condition     = toset([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Sid]) == toset(["OwnLogGroupWrite", "AccountStatusGetAndConditionCheck", "IdentityHandoffConsumeOnly", "OauthStateRecordAccess", "OauthStateIndexQuery", "DenyGrantRecordDelete", "OauthSsmParamRead", "OauthSsmKmsDecrypt"])
     error_message = "Switch off: OAuth policy must have exactly the six main statements plus the two RPL-448 SSM statements, with no revoke-retry statement."
   }
 }
@@ -1705,5 +1705,31 @@ run "beta_roles_have_no_ssm_or_kms" {
   assert {
     condition     = alltrue([for k, p in output.beta_devai_policy_json : length([for s in jsondecode(p).Statement : s if anytrue([for a in s.Action : startswith(a, "ssm:") || startswith(a, "kms:")])]) == 0])
     error_message = "No beta role policy may carry ssm or kms actions (RPL-448)."
+  }
+}
+
+# RPL-447: permissions the OAuth code actually sends (oh-my-ai 7db9d3bf) that the first draft missed, plus the ones that must stay absent.
+run "u10_oauth_code_issue_and_handoff_permissions" {
+  command = plan
+
+  assert {
+    condition     = toset(flatten([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Effect == "Allow" && s.Sid == "AccountStatusGetAndConditionCheck" ? s.Action : []])) == toset(["dynamodb:GetItem", "dynamodb:ConditionCheckItem"])
+    error_message = "OAuth on account-status: GetItem and ConditionCheckItem only (issueGuard check inside the code-issue transaction). No write."
+  }
+  assert {
+    condition     = alltrue([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Effect == "Deny" || !contains(s.Action, "dynamodb:PutItem") || s.Sid == "OauthStateRecordAccess"])
+    error_message = "PutItem on the OAuth role is allowed only on oauth-state. Identity (Core) owns writes to the handoff and account-status tables."
+  }
+  assert {
+    condition     = toset(flatten([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : s.Effect == "Allow" && s.Sid == "IdentityHandoffConsumeOnly" ? s.Action : []])) == toset(["dynamodb:UpdateItem"])
+    error_message = "Handoff: UpdateItem only (one-time consume)."
+  }
+  assert {
+    condition     = alltrue([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : !strcontains(jsonencode(s), "LoginOnce") && !strcontains(jsonencode(s), "identity-credential") && !strcontains(jsonencode(s), "platform-identity\"")])
+    error_message = "No LoginOnce# (removed by DEC-168) and no Identity table in the OAuth policy."
+  }
+  assert {
+    condition     = alltrue([for s in jsondecode(output.u10_lambda_policy_json["oauth"]).Statement : !contains(try(s.Action, []), "dynamodb:TransactWriteItems") && !contains(try(s.Action, []), "dynamodb:Scan")])
+    error_message = "TransactWriteItems is not an IAM action and Scan is not used at runtime."
   }
 }
