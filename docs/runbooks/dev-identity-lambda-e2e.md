@@ -42,18 +42,46 @@
 7. SnapStart 복원 시험: 복원 후 `SecureRandom`·UUID·nonce가 요청마다 새로 생성되는지, DynamoDB 연결이 복원 후 정상인지 확인.
 8. API 경로 스모크 시험 → E2E.
 
-## 4. 명령 (실행하지 않았다)
+## 4. 수동 plan 절차 (실행하지 않았다)
+
+실제 plan은 Owner가 승인한 DEV 자격 증명으로만 만든다. 이 문서는 절차만 적는다. 값(계정 번호, ARN, 버킷 이름, 해시)은 문서·Jira·로그에 쓰지 않는다.
+
+**1. 입력은 환경 변수 이름으로만 준비한다.** `scripts/dev-terraform`이 읽는다. 값은 셸 세션 또는 비공개 위치에만 둔다.
+
+| 이름 | 역할 |
+|---|---|
+| `DEV_AWS_ACCOUNT_ID` | DEV 계정 ID(12자리). 스크립트가 STS 신원과 대조한다 |
+| `DEV_AWS_ROLE_NAME` | Owner가 승인한 DEV 역할 이름(세션 이름 아님) |
+| `DEV_STATE_BUCKET`, `DEV_STATE_REGION` | 기존 DEV state 버킷과 리전. 이 루트는 backend 키(`dev/identity-lambda/terraform.tfstate`)를 `versions.tf`에 고정한다 |
+
+**2. tfvars는 루트 안의 gitignore된 `terraform.tfvars`(`*.tfvars`는 `.gitignore`에 포함)나 `TF_VAR_*`로 준비한다. 값은 이 문서에 쓰지 않는다.** 항목 이름만 나열한다.
+
+- 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
+- 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
+- 실행 설정: `lambda_memory_mb`, `lambda_timeout_seconds`, `lambda_reserved_concurrency`, `account_status_clock_skew_seconds`, `log_retention_days`
+- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_from_address`, `dev_ai_auth`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
+- `aws_account_id`는 스크립트가 넣으므로 tfvars에 쓰지 않는다. `aws_region`은 tfvars에서 준다.
+
+`permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 plan하지 말고 먼저 운영 세션에 요청한다.
+
+**3. plan을 만든다(스크립트가 backend 검사, plan context 기록, 삭제 차단을 한다).**
 
 ```bash
-cd environments/dev/identity-lambda
-terraform init -backend-config="bucket=<state-bucket>" -backend-config="region=<region>"
-terraform plan -var aws_region=<region> -var aws_account_id=<dev-account> \
-  -var identity_lambda_enabled=true -var lambda_filename=<zip> -var lambda_source_code_hash=<b64-sha256> \
-  -var account_status_clock_skew_seconds=<n> -var api_id=<id> \
-  -var permissions_boundary_arn=<arn:aws:iam::<acct>:policy/dev-boundary/<name>> -out=identity.tfplan
+export DEV_AWS_ACCOUNT_ID=<dev-account-id> DEV_AWS_ROLE_NAME=<approved-role> \
+  DEV_STATE_BUCKET=<dev-state-bucket> DEV_STATE_REGION=<region>
+scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.tfplan
 ```
 
-`permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 이 값을 비우고 plan하지 말고, 먼저 운영 세션에 요청한다.
+- 스크립트는 `plan`마다 `show -json`으로 삭제(delete)·교체(replace)를 세고, 하나라도 있으면 plan 파일을 지우고 종료한다. 이 검사는 CI의 `plan_destroy_gate.sh`와 같다.
+- plan 파일과 `.dev-context`는 저장소 밖 비공개 위치에만 둔다. 끝나면 삭제한다.
+
+**4. 허용 목록 검사(사람이 확인한다).** 스크립트 출력의 `Resource actions:`와 `Destructive changes (delete or replace): 0`을 확인한다. 추가로 스크립트가 출력한 주소별 줄(`<address> | <action> | changed attributes: ...`)에서 주소 앞부분(리소스 타입)이 아래 목록 밖이면 중단한다. 값은 출력되지 않으므로 이 줄만 본다. 스크립트가 임시 디렉터리를 지우므로 `terraform show`를 따로 실행하지 않는다(init이 필요해 실패한다).
+
+- 허용 타입(이 루트만): `aws_secretsmanager_secret`, `aws_cloudwatch_log_group`, `aws_dynamodb_table`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_lambda_alias`, `aws_apigatewayv2_integration`, `aws_apigatewayv2_route`, `aws_lambda_permission`. 기타 타입이 있으면 중단한다.
+- 허용 action: `create`, `update`. `delete`·`replace`(`delete,create`)는 0이어야 한다. 있으면 apply하지 않고 Owner에게 보고한다.
+- 식별자(계정 번호, ARN, API ID, 버킷 이름)는 보고문에서 `<acct>` 같은 자리표시자로 바꾼다.
+
+**5. 적용은 이 문서 범위 밖이다.** `scripts/dev-terraform apply`는 검토한 plan의 SHA-256을 Owner가 확인한 뒤에만 쓴다.
 
 자격 증명이 없어 plan은 NOT_RUN이다. 로컬 검증은 `terraform fmt -check -recursive`, `init -backend=false`, `validate`, `test`(mock provider)까지다.
 

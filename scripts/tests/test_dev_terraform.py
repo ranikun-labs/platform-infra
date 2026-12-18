@@ -6,6 +6,7 @@ BSD-compatible chmod call. No AWS or Terraform binary is needed.
 """
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -24,14 +25,24 @@ printf '%s\\t%s\\n' '{account}' 'arn:aws:sts::{account}:assumed-role/{role}/sess
 """
 
 TERRAFORM_STUB = """#!/bin/sh
-# Records every invocation; on plan writes the -out file; on apply succeeds.
+# Records every invocation; on plan writes the -out file; on show -json prints $STUB_SHOW_JSON; on apply succeeds.
 echo "$@" >> "$STUB_LOG"
 case " $* " in
   *" plan "*)
     for a in "$@"; do case "$a" in -out=*) printf 'fake-plan-bytes' > "${a#-out=}" ;; esac; done ;;
+  *" show "*) cat "$STUB_SHOW_JSON" ;;
 esac
 exit 0
 """
+
+# Plan JSON shapes for the destroy gate. Only action names and addresses matter; values are never printed.
+NOOP_PLAN = {"resource_changes": []}
+UPDATE_PLAN = {"resource_changes": [{"address": "aws_lambda_function.identity", "type": "aws_lambda_function",
+                                     "change": {"actions": ["update"], "before": {"memory_size": 256}, "after": {"memory_size": 7319}}}]}
+DELETE_PLAN = {"resource_changes": [{"address": "aws_lambda_function.identity", "type": "aws_lambda_function",
+                                     "change": {"actions": ["delete"], "before": {"memory_size": 256}, "after": None}}]}
+REPLACE_PLAN = {"resource_changes": [{"address": "aws_dynamodb_table.identity", "type": "aws_dynamodb_table",
+                                      "change": {"actions": ["delete", "create"], "before": {"name": "old"}, "after": {"name": "new"}}}]}
 
 
 class DevTerraformScriptTest(unittest.TestCase):
@@ -44,6 +55,8 @@ class DevTerraformScriptTest(unittest.TestCase):
         self.plans.mkdir()
         (self.bin / "aws").write_text(AWS_STUB.format(account=ACCOUNT, role=ROLE))
         (self.bin / "terraform").write_text(TERRAFORM_STUB)
+        self.show_json = self.tmp / "show.json"
+        self.show_json.write_text(json.dumps(NOOP_PLAN))
         for name in ("aws", "terraform"):
             (self.bin / name).chmod(0o755)
         self.env = {
@@ -54,6 +67,7 @@ class DevTerraformScriptTest(unittest.TestCase):
             "DEV_STATE_BUCKET": "example-state-bucket",
             "DEV_STATE_REGION": "ap-northeast-2",
             "STUB_LOG": str(self.log),
+            "STUB_SHOW_JSON": str(self.show_json),
         }
 
     def test_plan_passes_committed_pinned_vars_last(self):
@@ -64,6 +78,50 @@ class DevTerraformScriptTest(unittest.TestCase):
         self.assertIn("dev-pinned.tfvars", plan_line)
         self.assertTrue(plan_line.rstrip().endswith("-out=" + str(plan)))
         self.assertRegex(plan_line, r"-var-file=\S*dev-pinned\.tfvars -out=")
+
+    def test_identity_lambda_is_an_allowed_root_and_plans_without_pinned_vars(self):
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.log.read_text().splitlines()
+        plan_line = [line for line in lines if " plan " in f" {line} "][-1]
+        self.assertIn("environments/dev/identity-lambda", plan_line)
+        self.assertNotIn("-var-file=", plan_line)
+        self.assertTrue((self.plans / "identity.tfplan.dev-context").is_file())
+
+    def test_unknown_root_is_rejected_before_any_terraform_call(self):
+        for root in ("identity", "identity-lambda/..", "github-terraform-apply"):
+            with self.subTest(root=root):
+                result = self.run_script("plan", root, str(self.plans / "x.tfplan"))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_delete_in_identity_lambda_plan_is_blocked_and_plan_removed(self):
+        self.show_json.write_text(json.dumps(DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Blocked: plan deletes or replaces 1", result.stderr)
+        self.assertFalse(plan.exists())
+        self.assertFalse((self.plans / "identity.tfplan.dev-context").exists())
+
+    def test_replace_in_identity_lambda_plan_is_blocked(self):
+        self.show_json.write_text(json.dumps(REPLACE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(plan.exists())
+        self.assertFalse((self.plans / "identity.tfplan.dev-context").exists())
+
+    def test_in_place_update_plan_is_allowed_and_no_values_are_printed(self):
+        self.show_json.write_text(json.dumps(UPDATE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("aws_lambda_function.identity | update", result.stdout)
+        self.assertNotIn("7319", result.stdout + result.stderr)
+        self.assertTrue((self.plans / "identity.tfplan.dev-context").is_file())
 
     def run_script(self, *args):
         return subprocess.run(
@@ -105,7 +163,7 @@ class DevTerraformScriptTest(unittest.TestCase):
             self.skipTest("shasum is not installed (Linux without perl shasum)")
         fallback = self.tmp / "fallback-bin"
         fallback.mkdir()
-        for tool in ("bash", "dirname", "basename", "mktemp", "cat", "cp", "rm", "chmod", "tr", "mkdir"):
+        for tool in ("bash", "dirname", "basename", "mktemp", "cat", "cp", "rm", "chmod", "tr", "mkdir", "jq"):
             found = shutil.which(tool)
             self.assertIsNotNone(found, tool)
             (fallback / tool).symlink_to(found)
