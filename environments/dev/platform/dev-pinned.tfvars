@@ -4,3 +4,13 @@ idle_scale_to_zero_enabled = true
 notify_ses_enabled         = true
 # RPL-537: DevAI V0.1 launch domain (Owner decision relayed 2026-12-17). Exact origin, not a secret.
 devai_fe_origin = "https://devai.ranikunlabs.com"
+# RPL-446: DevAI V0.1 DEV entry points, step 1 of the README enablement order (certificates pending).
+# Creates the api/oauth/mcp HTTP APIs, their ACM certificates and the MCP execution role. No routes, no custom
+# domains until the certificates are ISSUED and *_certificate_issued is set in a later change.
+# u10_lambda_roles_enabled is a whole-map override: keep oauth = true (current value) and add mcp_resource.
+devai_api_domains_enabled = true
+devai_mcp_domains_enabled = true
+u10_lambda_roles_enabled = {
+  oauth        = true
+  mcp_resource = true
+}
