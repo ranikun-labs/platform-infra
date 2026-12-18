@@ -460,6 +460,71 @@ resource "aws_iam_policy" "devai_grant_operator" {
   }
 }
 
+# ---- Identity Lambda permissions boundary (RPL-550). Ceiling for the Identity Lambda execution role only
+# (environments/dev/identity-lambda, role policies are the source of truth). A new boundary, not imported. The shared
+# dev-platform-lambda (U-10) and beta boundaries stay unchanged, so identity grants never widen them.
+# Only a ceiling: effective rights are this document ∩ the role's inline policies. The identity root is NOT changed here.
+# Identity table: no default name (Owner value). Null omits its ARN (fail closed); a set value adds exactly that table.
+# SES: identity notify.ranikunlabs.com and its default configuration set dev-platform-beta-invite (ses-notify.tf), pinned
+# to ses:FromAddress = verify@notify.ranikunlabs.com. No ses:SendRawEmail.
+# Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
+
+locals {
+  identity_lambda_ses_identity_arn          = "arn:aws:ses:${local.region}:${local.acct}:identity/notify.ranikunlabs.com"
+  identity_lambda_ses_configuration_set_arn = "arn:aws:ses:${local.region}:${local.acct}:configuration-set/dev-platform-beta-invite"
+
+  identity_lambda_dynamodb_arns = concat(
+    [
+      "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-account-status",
+      "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-identity-handoff",
+    ],
+    var.identity_lambda_identity_table_name == null ? [] : ["arn:aws:dynamodb:${local.region}:${local.acct}:table/${var.identity_lambda_identity_table_name}"],
+  )
+
+  identity_lambda_boundary_document = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "IdentityLogsOwnGroupWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:${local.region}:${local.acct}:log-group:/aws/lambda/ranikun-platform-dev-identity:*"]
+      },
+      {
+        Sid      = "IdentityDynamoDbItemCeiling"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"]
+        Resource = local.identity_lambda_dynamodb_arns
+      },
+      {
+        Sid      = "IdentitySecretsRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:${local.region}:${local.acct}:secret:ranikun/dev/identity/*"]
+      },
+      {
+        Sid      = "IdentitySesSendFromVerifyOnly"
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail"]
+        Resource = [local.identity_lambda_ses_identity_arn, local.identity_lambda_ses_configuration_set_arn]
+        Condition = {
+          StringEquals = { "ses:FromAddress" = "verify@notify.ranikunlabs.com" }
+        }
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "identity_lambda" {
+  name   = "dev-platform-identity-lambda"
+  path   = "/dev-boundary/"
+  policy = jsonencode(local.identity_lambda_boundary_document)
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # ---- Adoption of the 8 live policies (administrator local plan and apply only). Import blocks never run from CI. -------
 # Import executes only when an administrator applies this root after the Owner approves. Plan alone does not write state.
 

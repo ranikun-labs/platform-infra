@@ -37,6 +37,26 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 - 출력 `lambda_boundary_arn`을 platform root의 `lambda_permissions_boundary_arn`에 넣는다. 이 root를 apply한 뒤 별도 단계로 한다.
 - 실제 권한은 역할 inline 정책과 상한의 교집합이다. 상한은 허용 범위만 정하고, 역할별 세부 제한(예: Grant# 행 삭제 금지)은 inline 정책이 맡는다.
 
+## Identity Lambda 권한 경계 (RPL-550, 신규 생성)
+
+`dev-platform-identity-lambda`(`/dev-boundary/`)는 Identity Lambda 실행 역할(`environments/dev/identity-lambda`)의 상한이다. 역할 정책이 기준이고, 이 상한은 그보다 넓지 않게 맞춘다. 역할은 바꾸지 않는다. 연결(`permissions_boundary_arn`)은 별도 단계다.
+
+| 범위 | 허용 액션 | 리소스 |
+| --- | --- | --- |
+| CloudWatch Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | `/aws/lambda/ranikun-platform-dev-identity:*` |
+| DynamoDB | `GetItem`, `PutItem`, `UpdateItem`, `ConditionCheckItem` | `dev-platform-account-status`, `dev-platform-identity-handoff` 테이블 ARN, 그리고 (설정 시) identity 테이블 ARN 하나 |
+| Secrets Manager | `secretsmanager:GetSecretValue` | `ranikun/dev/identity/*` |
+| SES | `ses:SendEmail` | 식별자 `notify.ranikunlabs.com`, 구성 세트 `dev-platform-beta-invite`(ses-notify.tf의 식별자 기본값). 조건 `ses:FromAddress = verify@notify.ranikunlabs.com` |
+
+- identity 테이블 이름은 Owner가 확인할 값이라 기본값이 없다. 변수 `identity_lambda_identity_table_name`(기본 `null`)으로 넣는다.
+  - `null`이면 identity 테이블 ARN이 상한에 없다(fail closed). 이 경우 역할이 identity 테이블을 쓰려 해도 상한에서 막힌다.
+  - 값이 있으면 그 테이블 ARN 하나만 추가된다. 인덱스·와일드카드는 없다.
+  - 형식 검사는 identity-lambda의 `identity_table_name`과 같다(3~255자, 영문·숫자·`_ . -`).
+- SES 구성 세트 기본값 확인: `environments/dev/platform/ses-notify.tf`의 `aws_sesv2_email_identity.notify`는 `aws_sesv2_configuration_set.notify`(이름 `${platform_table_env}-platform-beta-invite`, `platform_table_env = "dev"`)를 기본 구성 세트로 쓴다. 그래서 ARN은 `configuration-set/dev-platform-beta-invite`다. 이 ARN은 root에 고정돼 있다. 구성 세트 이름을 바꾸면 이 경계와 `ses-notify.tf`를 같이 고친다.
+- 알려진 차이: 상한의 handoff 테이블 권한(GetItem, UpdateItem, ConditionCheckItem 포함)은 역할 정책(PutItem만)보다 넓다. 실효 권한은 교집합이라 역할 정책 밖의 액션은 여전히 막힌다. 역할 정책을 줄이지 않고 상한만 맞춘 것이다.
+- `prevent_destroy = true`다. 출력 `identity_lambda_boundary_arn`을 identity root의 `permissions_boundary_arn`에 넣는 단계는 관리자 apply 뒤 별도 Owner 게이트다.
+- 적용 시 1 추가(`aws_iam_policy.identity_lambda`), 기존 정책 변경 0이다. 관리자 로컬 apply 전용이며 CI는 적용하지 않는다.
+
 ## 적용 방법 (관리자 로컬 전용)
 
 관리자 계정, 이 root 디렉터리에서 실행한다. plan 파일은 레포 밖 scratch 경로에 둔다.
