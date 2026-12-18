@@ -54,7 +54,7 @@
 | `DEV_AWS_ROLE_NAME` | Owner가 승인한 DEV 역할 이름(세션 이름 아님) |
 | `DEV_STATE_BUCKET`, `DEV_STATE_REGION` | 기존 DEV state 버킷과 리전. 이 루트는 backend 키(`dev/identity-lambda/terraform.tfstate`)를 `versions.tf`에 고정한다 |
 
-**2. tfvars는 비공개 `terraform.tfvars`(루트 밖)나 `TF_VAR_*`로 준비한다. 값은 이 문서에 쓰지 않는다.** 항목 이름만 나열한다.
+**2. tfvars는 루트 안의 gitignore된 `terraform.tfvars`(`*.tfvars`는 `.gitignore`에 포함)나 `TF_VAR_*`로 준비한다. 값은 이 문서에 쓰지 않는다.** 항목 이름만 나열한다.
 
 - 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
 - 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
@@ -75,12 +75,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - 스크립트는 `plan`마다 `show -json`으로 삭제(delete)·교체(replace)를 세고, 하나라도 있으면 plan 파일을 지우고 종료한다. 이 검사는 CI의 `plan_destroy_gate.sh`와 같다.
 - plan 파일과 `.dev-context`는 저장소 밖 비공개 위치에만 둔다. 끝나면 삭제한다.
 
-**4. 허용 목록 검사(사람이 확인한다).** 스크립트 출력의 `Resource actions:`와 `Destructive changes (delete or replace): 0`을 확인한다. 추가로 아래 목록 밖 리소스 타입이 없어야 한다. 값을 출력하지 않도록 타입과 action만 본다.
-
-```bash
-terraform -chdir=environments/dev/identity-lambda show -json <plan 경로> \
-  | jq -r '.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.type) \(.change.actions | join(","))"' | sort | uniq -c
-```
+**4. 허용 목록 검사(사람이 확인한다).** 스크립트 출력의 `Resource actions:`와 `Destructive changes (delete or replace): 0`을 확인한다. 추가로 스크립트가 출력한 주소별 줄(`<address> | <action> | changed attributes: ...`)에서 주소 앞부분(리소스 타입)이 아래 목록 밖이면 중단한다. 값은 출력되지 않으므로 이 줄만 본다. 스크립트가 임시 디렉터리를 지우므로 `terraform show`를 따로 실행하지 않는다(init이 필요해 실패한다).
 
 - 허용 타입(이 루트만): `aws_secretsmanager_secret`, `aws_cloudwatch_log_group`, `aws_dynamodb_table`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_lambda_alias`, `aws_apigatewayv2_integration`, `aws_apigatewayv2_route`, `aws_lambda_permission`. 기타 타입이 있으면 중단한다.
 - 허용 action: `create`, `update`. `delete`·`replace`(`delete,create`)는 0이어야 한다. 있으면 apply하지 않고 Owner에게 보고한다.
