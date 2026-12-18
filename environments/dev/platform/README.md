@@ -234,6 +234,29 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Tests: `tests/beta-devai.tftest.hcl` (`beta_denies_present_in_every_role`, `beta_allowed_action_and_prefix_matrix_per_role`) pins the public roles' denies, the operator's lifted deny, the four-prefix DeleteItem, and the exact rendered Allow set (action, resource, condition) for each role (RPL-525 F87-m02).
 - Wake work is not part of this change.
 
+## DevAI MCP domain: `devai-mcp-domain.tf` (RPL-521, off by default)
+
+Adds the public entry point `mcp.devai.ranikunlabs.com` for the MCP Lambda (`<env>-platform-mcp-resource`, the U-10 `mcp_resource` role). Off by default: `devai_mcp_domains_enabled = false` creates nothing (tests: `tests/devai-mcp-domain.tftest.hcl`, mock provider only). The change is additive: no existing certificate, API, route or Lambda resource changes. Apply, Cloudflare DNS and enabling are Owner Gates.
+
+### What it creates (on)
+- One ACM certificate for `mcp.devai.ranikunlabs.com` only (DNS validation, no SAN). The DevAI certificate (`aws_acm_certificate.devai_api`) is not changed.
+- One new regional HTTP API `<name_prefix>-devai-mcp-domains`, default execute-api endpoint disabled, `$default` stage with the shared throttling variables.
+- Only when `devai_mcp_function_arn` is set (must equal `<env>-platform-mcp-resource` exactly, else the plan fails): one `ANY /mcp` route, one AWS_PROXY integration (payload 2.0, 29000 ms) and one Lambda permission scoped to `<API execution ARN>/*/*/mcp`.
+- Domain name and API mapping only when `devai_mcp_certificate_issued = true`.
+
+### Enablement order (Owner Gate)
+1. `devai_mcp_domains_enabled = true`, `devai_mcp_certificate_issued = false` (and `devai_mcp_function_arn` once the MCP function is deployed). Read `devai_mcp_domain_validation_records`.
+2. Owner registers the validation CNAME in Cloudflare (DNS only). Wait for ISSUED.
+3. `devai_mcp_certificate_issued = true`. Read `devai_mcp_domain_target` and register the `mcp` CNAME in Cloudflare with the grey cloud (DNS only, proxy off). The proxy must stay off: with it on, the source IP that the MCP rate limit uses is the Cloudflare edge, not the client.
+
+### Owner manual steps (not in this repo)
+- Cloudflare: 1 validation CNAME (from `devai_mcp_domain_validation_records`), then 1 `mcp` CNAME to `devai_mcp_domain_target` after ISSUED. Both DNS only.
+- Lambda environment values are set by the MCP deploy path, not by Terraform (see the MCP deploy blocker in the RPL-521 PR): `REMOTE_HARNESS_ALLOWED_HOSTS=mcp.devai.ranikunlabs.com`, `OAUTH_RESOURCE_ID=https://mcp.devai.ranikunlabs.com/mcp`.
+
+### Not done here (NOT_RUN)
+- No `terraform apply`, no DNS change, no real-state plan diff (mock provider only). Existing-resource diff 0 is checked by reading the change (new files only) and by the existing test suites, not against DEV state.
+- Host header value and the MCP function name in DEV are UNKNOWN until verified (`devai-api-domains.tf` pattern).
+
 ## DEVAI grant operator role: `devai-grant-operator.tf` (RPL-537, off by default)
 
 Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform-services PR #100, `dev-ai-grant-cli`) against DEV with only the permissions that CLI uses. Owner decision 2026-12-16: V0.1 Owner E2E minimum scope. No existing role (Admin, SSO, Lambda roles) is changed. No new service or compute.
