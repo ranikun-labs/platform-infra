@@ -425,15 +425,27 @@ resource "aws_iam_policy" "beta_lambda" {
 # (their ceilings are for Lambda roles and must not widen for a human-assumed role). Ceiling = SSM GetParameter on the
 # seven /dev/platform/devai-grant/* parameters' path, and GetItem/UpdateItem on the account-status table (the only actions
 # PR #100's grant path calls). No Aurora action (rds-db:connect, Secrets Manager) until a follow-up after approval.
+# RPL-446 (platform-services PR #111, DynamoDB mode): PutItem and ConditionCheckItem on the identity table, added only
+# when identity_lambda_identity_table_name is set. No identity GetItem (the grant path does not read identity).
 # Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
 
 locals {
   devai_grant_param_arn_pattern = "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/*"
   devai_grant_account_status    = "arn:aws:dynamodb:${local.region}:${local.acct}:table/dev-platform-account-status"
 
+  # RPL-446: DynamoDB-mode grant on the identity table (PutItem audit row, ConditionCheckItem pending-revoke check).
+  # Same table as the Identity Lambda ceiling, so it reuses identity_lambda_identity_table_name. Null omits the
+  # statement (fail closed: the platform role's identity actions are then cut off by this ceiling).
+  devai_grant_identity_statements = var.identity_lambda_identity_table_name == null ? [] : [{
+    Sid      = "IdentityGrantAuditAndPendingCheck"
+    Effect   = "Allow"
+    Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+    Resource = ["arn:aws:dynamodb:${local.region}:${local.acct}:table/${var.identity_lambda_identity_table_name}"]
+  }]
+
   devai_grant_operator_boundary_document = {
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid      = "GrantTargetParamRead"
         Effect   = "Allow"
@@ -446,7 +458,7 @@ locals {
         Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = [local.devai_grant_account_status]
       },
-    ]
+    ], local.devai_grant_identity_statements)
   }
 }
 

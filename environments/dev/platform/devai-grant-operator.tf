@@ -1,17 +1,27 @@
 # RPL-537: CLI-only IAM role for the DEVAI grant operator CLI (platform-services PR #100, dev-ai-grant-cli).
+# RPL-446: the same role also runs the CLI's DynamoDB mode (platform-services PR #111 @ 906e18e). Adds one SSM
+# parameter (identity-table) and two identity-table actions. Nothing else changes.
 # Goal: the Owner can run `grant --account-id <uuid>` against DEV with a role that holds only what the CLI uses.
-# Default OFF (devai_grant_operator_enabled = false): no role, policy, parameter or data source is planned.
+# Default OFF (devai_grant_operator_enabled = false): no role, policy, parameter or data source is planned, and the
+# policy JSON output is byte-identical to before RPL-446 (the identity parts are added only when the identity table name is set).
 #
 # Evidence (platform-services PR #100 @ 91a0e8c, TrustedDevTarget / DevAiGrantCommand / DynamoAccountStatusMirrorAdapter):
-#   * SSM: the CLI reads exactly seven String parameters under /dev/platform/devai-grant/ (GetParameter, no decryption).
-#   * DynamoDB: the grant path calls GetItem (mirror.read) and UpdateItem (replaceDevAiIfUnchanged) on account-status.
-#     PutItem exists in the adapters (signup row create, handoff issue) but the grant path never calls it. The handoff
-#     table is only wired as a bean; the grant path makes no call to it, so this role gets no handoff table action.
+#   * SSM (JPA mode): the CLI reads exactly seven String parameters under /dev/platform/devai-grant/ (GetParameter, no decryption).
+#   * SSM (DynamoDB mode, PR #111 @ 906e18e, TrustedDevTarget.DYNAMODB_PATHS): six of the seven plus identity-table.
+#     aurora-host and aurora-database are not read in this mode. Both stay planned because the JPA mode still reads them.
+#   * DynamoDB account-status (PR #111 @ 906e18e, DynamoAccountStatusStoreAdapter.java:66 read, :215 commitOperatorGrant
+#     UpdateItem): GetItem (consistent read) and UpdateItem. The grant transaction has no ConditionCheckItem on account-status.
+#   * DynamoDB identity (PR #111 @ 906e18e, DynamoAccountStatusStoreAdapter.java:217 pendingCheck, :218 audit put):
+#     ConditionCheckItem (revoke-pending marker check) and PutItem (DEV_AI_GRANT audit row). The grant path makes no
+#     GetItem on identity: DynamoGrantPendingAdapter has no caller in the grant path. So identity gets no GetItem.
+#     DynamoDB TransactWriteItems is authorized per item action (PutItem, UpdateItem, ConditionCheckItem), so those three are the set.
 #   * Aurora: the CLI reads PLATFORM_IDENTITY_DATASOURCE_USERNAME/PASSWORD from its environment (no IAM DB auth, no
 #     Secrets Manager call in the CLI). Aurora has IAM database authentication OFF (live check). Per the Owner-side scope
 #     decision, NO Aurora permission (rds-db:connect, secretsmanager) is added here. A follow-up commit adds it after approval.
 #   * STS GetCallerIdentity needs no IAM permission.
 # Not in this file: security groups / network reachability to Aurora, the apply, the grant itself.
+# The permission boundary (release-boundaries, dev-platform-devai-grant-operator) is a ceiling and must also allow the
+# identity actions. Its identity statement is added only when the identity table name is set there too.
 
 variable "devai_grant_operator_enabled" {
   description = "RPL-537: creates the DEVAI grant operator role, its inline policy and the seven /dev/platform/devai-grant/* SSM parameters. Default false plans nothing. Enabling needs the Owner Apply gate (README)."
@@ -62,6 +72,16 @@ variable "devai_grant_aurora_database" {
   }
 }
 
+variable "devai_grant_operator_identity_table_name" {
+  description = "RPL-446: DEV Dev AI identity table name (identity-lambda root). Stored in SSM identity-table and granted PutItem and ConditionCheckItem for the CLI's DynamoDB mode. Required when devai_grant_operator_enabled is true. Null adds no identity parameter or action. Same name as release-boundaries identity_lambda_identity_table_name."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.devai_grant_operator_identity_table_name == null || can(regex("^[A-Za-z0-9_.-]+$", var.devai_grant_operator_identity_table_name))
+    error_message = "devai_grant_operator_identity_table_name must be a plain DynamoDB table name ([A-Za-z0-9_.-]+)."
+  }
+}
+
 data "aws_caller_identity" "devai_grant" {
   count = var.devai_grant_operator_enabled ? 1 : 0
 }
@@ -76,7 +96,11 @@ locals {
   # value, so the IAM role ARN form matches an assumed-role session of this role.
   devai_grant_operator_role_arn = "arn:aws:iam::${local.devai_grant_account_id}:role/${local.devai_grant_role_name}"
 
-  devai_grant_params = var.devai_grant_operator_enabled ? {
+  # RPL-446: identity-table exists only when the name is set (default null keeps the planned output unchanged).
+  devai_grant_identity_table_name = var.devai_grant_operator_identity_table_name
+  devai_grant_identity_table_arn  = local.devai_grant_identity_table_name == null ? null : "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/${local.devai_grant_identity_table_name}"
+
+  devai_grant_params = var.devai_grant_operator_enabled ? merge({
     "aws-account-id"       = local.devai_grant_account_id
     "operator-role-arn"    = local.devai_grant_operator_role_arn
     "region"               = var.aws_region
@@ -84,10 +108,20 @@ locals {
     "aurora-database"      = var.devai_grant_aurora_database
     "account-status-table" = aws_dynamodb_table.account_status.name
     "handoff-table"        = aws_dynamodb_table.identity_handoff.name
-  } : {}
+  }, local.devai_grant_identity_table_name == null ? {} : { "identity-table" = local.devai_grant_identity_table_name }) : {}
 
-  devai_grant_param_arns = [for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] :
-  "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/${k}"]
+  devai_grant_param_arns = concat([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] :
+    "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/${k}"],
+  local.devai_grant_identity_table_name == null ? [] : ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/identity-table"])
+
+  # RPL-446: DynamoDB mode grant transaction on identity. PutItem (audit row) and ConditionCheckItem (pending-revoke check).
+  # No GetItem, no UpdateItem, no DeleteItem: the grant path does not call them (see Evidence above).
+  devai_grant_identity_statements = local.devai_grant_identity_table_name == null ? [] : [{
+    Sid      = "IdentityGrantAuditAndPendingCheck"
+    Effect   = "Allow"
+    Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+    Resource = [local.devai_grant_identity_table_arn]
+  }]
 
   devai_grant_operator_trust = {
     Version = "2012-10-17"
@@ -101,7 +135,7 @@ locals {
 
   devai_grant_operator_policy = {
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         # TrustedDevTarget.load: GetParameter on the seven fixed paths. No GetParameters, no path read, no wildcard.
         Sid      = "GrantTargetParamRead"
@@ -147,7 +181,7 @@ locals {
         Action   = ["dynamodb:*", "ssm:*", "rds-db:connect"]
         Resource = ["arn:aws:dynamodb:*:*:table/*prod*", "arn:aws:ssm:*:*:parameter/*prod*", "arn:aws:rds-db:*:*:dbuser:*/*prod*", "arn:aws:rds-db:*:*:dbuser:*prod*/*"]
       },
-    ]
+    ], local.devai_grant_identity_statements)
   }
 }
 
@@ -177,6 +211,12 @@ resource "aws_iam_role" "devai_grant_operator" {
     precondition {
       condition     = var.devai_grant_aurora_host != "" && var.devai_grant_aurora_database != ""
       error_message = "devai_grant_aurora_host and devai_grant_aurora_database are required when devai_grant_operator_enabled is true."
+    }
+    # RPL-446: same fail-closed pattern as the Aurora values. Without the identity table the DynamoDB-mode grant cannot run,
+    # so enabling the role without it is refused at plan (no role, no parameter, no half-set policy).
+    precondition {
+      condition     = !var.devai_grant_operator_enabled || var.devai_grant_operator_identity_table_name != null
+      error_message = "devai_grant_operator_identity_table_name is required when devai_grant_operator_enabled is true."
     }
   }
 }
