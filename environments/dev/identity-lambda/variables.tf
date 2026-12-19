@@ -183,6 +183,37 @@ variable "disconnect_enabled" {
   default     = false
 }
 
+# Google login (RPL-557). Off by default: with enabled = false the Lambda gets no Google keys (or ENABLED=false when Dev AI is on).
+# The client secret VALUE is never in Terraform. create_secret makes only the empty shell; the Owner injects the value out-of-band.
+variable "dev_ai_google" {
+  description = <<-EOT
+    Google login settings (PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_*). Off by default.
+    create_secret: creates the empty Secrets Manager shell ranikun/dev/identity/devai-google-oauth-client (no value).
+    enabled: sets ENABLED=true and the CLIENTID, CLIENTSECRETID (shell ARN) and REDIRECTURI keys. Needs create_secret, client_id and dev_ai_auth.enabled.
+    client_id is not a secret. redirect_uri defaults to the DEV API callback and must be https.
+  EOT
+  type = object({
+    create_secret = optional(bool, false)
+    enabled       = optional(bool, false)
+    client_id     = optional(string)
+    redirect_uri  = optional(string, "https://api.devai.ranikunlabs.com/api/v1/auth/dev-ai/google/callback")
+  })
+  default = {}
+
+  validation {
+    condition     = can(regex("^https://", var.dev_ai_google.redirect_uri))
+    error_message = "dev_ai_google.redirect_uri must start with https://."
+  }
+  validation {
+    condition     = !var.dev_ai_google.enabled || var.dev_ai_google.create_secret
+    error_message = "dev_ai_google.enabled = true needs create_secret = true (the client secret shell must exist for the app to read)."
+  }
+  validation {
+    condition     = !var.dev_ai_google.enabled || try(length(trimspace(var.dev_ai_google.client_id)), 0) > 0
+    error_message = "dev_ai_google.enabled = true needs a non-empty client_id."
+  }
+}
+
 # ---- Lambda environment: exact allow-list of extra NON-secret keys. Intentionally EMPTY. Dev AI keys go through dev_ai_auth above.
 variable "extra_environment" {
   description = "Additional NON-secret environment variables. EXACT allow-list of keys; the list is currently EMPTY because no extra key is needed (the required keys are set by this root). Spring relaxed binding makes pattern-based allow or deny lists bypassable, so a needed key must be added to the exact list in this validation in a reviewed change. Values are fixed into the SnapStart snapshot. Secrets stay in Secrets Manager."
