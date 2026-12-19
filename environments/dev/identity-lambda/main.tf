@@ -67,12 +67,23 @@ locals {
     { for i, c in var.dev_ai_auth.consent_clients : "PLATFORM_IDENTITY_DEVAI_CONSENTCLIENTS_${i}_SCOPESCAP" => c.scopes_cap },
   ) : {}
 
-  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env)
+  # Google login (RPL-557). With Dev AI off nothing is added. With Dev AI on, ENABLED is always set; the other three keys only when enabled.
+  google_env = local.devai_on ? merge(
+    { PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED = tostring(var.dev_ai_google.enabled) },
+    var.dev_ai_google.enabled ? {
+      PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTID       = var.dev_ai_google.client_id
+      PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTSECRETID = one(aws_secretsmanager_secret.devai_google_client[*].arn)
+      PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_REDIRECTURI    = var.dev_ai_google.redirect_uri
+    } : {}
+  ) : {}
+
+  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env, local.google_env)
 
   secret_arns = concat(
     aws_secretsmanager_secret.devai_signing[*].arn,
     aws_secretsmanager_secret.devai_email_hmac[*].arn,
     aws_secretsmanager_secret.upstash[*].arn,
+    aws_secretsmanager_secret.devai_google_client[*].arn,
   )
 }
 
@@ -96,6 +107,14 @@ resource "aws_secretsmanager_secret" "upstash" {
   count                   = var.identity_lambda_enabled && var.create_upstash_secret ? 1 : 0
   name                    = "ranikun/dev/identity/upstash"
   description             = "Upstash connection secret. Value set out-of-band by the Owner."
+  recovery_window_in_days = 7
+}
+
+# Google OAuth client secret (RPL-557). Shell only, no secret version. Created only when dev_ai_google.create_secret is true.
+resource "aws_secretsmanager_secret" "devai_google_client" {
+  count                   = var.identity_lambda_enabled && var.dev_ai_google.create_secret ? 1 : 0
+  name                    = "ranikun/dev/identity/devai-google-oauth-client"
+  description             = "Dev AI Google OAuth client secret. Value set out-of-band by the Owner."
   recovery_window_in_days = 7
 }
 
@@ -337,6 +356,10 @@ resource "aws_lambda_function" "identity" {
     precondition {
       condition     = !var.disconnect_enabled || var.dev_ai_auth.enabled
       error_message = "disconnect_enabled needs dev_ai_auth.enabled = true (the disconnect route uses the Dev AI JWT checks)."
+    }
+    precondition {
+      condition     = !var.dev_ai_google.enabled || var.dev_ai_auth.enabled
+      error_message = "dev_ai_google.enabled needs dev_ai_auth.enabled = true (the Google login runs inside the Dev AI auth app)."
     }
   }
 

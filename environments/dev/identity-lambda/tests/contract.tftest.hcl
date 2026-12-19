@@ -579,3 +579,168 @@ run "upstash_secret_is_opt_in" {
     error_message = "create_upstash_secret = true must create the shell."
   }
 }
+
+# ---- Google login (RPL-557). Off by default; the plan of an existing Dev AI setup must not change.
+
+run "google_default_off_adds_nothing" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.devai_google_client) == 0
+    error_message = "Default dev_ai_google must create no Google secret shell."
+  }
+  assert {
+    condition     = !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED") && !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTID") && !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTSECRETID") && !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_REDIRECTURI")
+    error_message = "With Dev AI off, the Lambda must get no Google keys."
+  }
+}
+
+run "google_secret_only_keeps_flag_false" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+    dev_ai_google = {
+      create_secret = true
+    }
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.devai_google_client) == 1
+    error_message = "create_secret = true must create the Google secret shell."
+  }
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED == "false"
+    error_message = "Dev AI on with Google disabled must set ENABLED=false."
+  }
+  assert {
+    condition     = !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTID") && !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTSECRETID") && !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_REDIRECTURI")
+    error_message = "Google client keys are set only when enabled = true."
+  }
+}
+
+run "google_enabled_wires_client_and_secret" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+    dev_ai_google = {
+      create_secret = true
+      enabled       = true
+      client_id     = "test-google-client-id.apps.googleusercontent.com"
+    }
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.devai_google_client) == 1
+    error_message = "enabled = true needs the Google secret shell."
+  }
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED == "true" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTID == "test-google-client-id.apps.googleusercontent.com"
+    error_message = "enabled = true must set ENABLED=true and the client ID."
+  }
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_CLIENTSECRETID == aws_secretsmanager_secret.devai_google_client[0].arn && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_REDIRECTURI == "https://api.devai.ranikunlabs.com/api/v1/auth/dev-ai/google/callback"
+    error_message = "CLIENTSECRETID must be the shell ARN and REDIRECTURI must default to the DEV callback."
+  }
+}
+
+run "google_enabled_without_secret_shell_rejected" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled = true
+    dev_ai_google = {
+      enabled   = true
+      client_id = "test-google-client-id.apps.googleusercontent.com"
+    }
+  }
+  expect_failures = [var.dev_ai_google]
+}
+
+run "google_enabled_without_client_id_rejected" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled = true
+    dev_ai_google = {
+      create_secret = true
+      enabled       = true
+    }
+  }
+  expect_failures = [var.dev_ai_google]
+}
+
+run "google_redirect_must_be_https" {
+  command = plan
+
+  variables {
+    dev_ai_google = {
+      redirect_uri = "http://api.devai.ranikunlabs.com/api/v1/auth/dev-ai/google/callback"
+    }
+  }
+  expect_failures = [var.dev_ai_google]
+}
+
+run "google_enabled_requires_dev_ai_auth" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_google = {
+      create_secret = true
+      enabled       = true
+      client_id     = "test-google-client-id.apps.googleusercontent.com"
+    }
+  }
+  expect_failures = [aws_lambda_function.identity]
+}
