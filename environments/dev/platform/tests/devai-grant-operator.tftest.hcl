@@ -63,7 +63,7 @@ run "off_by_default_creates_nothing" {
   }
 }
 
-run "on_creates_role_policy_and_seven_parameters" {
+run "on_creates_role_policy_and_eight_parameters" {
   command = plan
 
   variables {
@@ -72,6 +72,7 @@ run "on_creates_role_policy_and_seven_parameters" {
     devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
     devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
     devai_grant_aurora_database                   = "app"
+    devai_grant_operator_identity_table_name      = "test-dev-identity"
   }
 
   assert {
@@ -89,17 +90,19 @@ run "on_creates_role_policy_and_seven_parameters" {
     error_message = "Trust must be sts:AssumeRole from exactly the one approved SSO role ARN."
   }
 
+  # RPL-446: allowed actions = the JPA set plus PutItem and ConditionCheckItem on identity (no identity GetItem, no rds-db, no secretsmanager).
   assert {
-    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:GetItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
-    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem (no rds-db, no secretsmanager, no PutItem)."
+    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
+    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem on account-status and dynamodb:PutItem, dynamodb:ConditionCheckItem on identity (no rds-db, no secretsmanager, no identity GetItem)."
   }
 
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect != "Allow" || (
-      s.Sid == "GrantTargetParamRead" ? sort(s.Resource) == sort([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] : "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/${k}"]) :
-      s.Sid == "AccountStatusGetUpdate" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+      s.Sid == "GrantTargetParamRead" ? sort(s.Resource) == sort([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table", "identity-table"] : "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/${k}"]) :
+      s.Sid == "AccountStatusGetUpdate" ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
+      s.Sid == "IdentityGrantAuditAndPendingCheck" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
     )])
-    error_message = "Allow resources: the exact 7 SSM parameter ARNs, and the account-status table only (no handoff table)."
+    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), and the identity table only for PutItem and ConditionCheckItem."
   }
 
   assert {
@@ -121,8 +124,8 @@ run "on_creates_role_policy_and_seven_parameters" {
   }
 
   assert {
-    condition     = toset(keys(aws_ssm_parameter.devai_grant)) == toset(["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"])
-    error_message = "Exactly the seven fixed parameter keys must be planned."
+    condition     = toset(keys(aws_ssm_parameter.devai_grant)) == toset(["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table", "identity-table"])
+    error_message = "Exactly the seven JPA keys plus identity-table (RPL-446) must be planned."
   }
 
   assert {
@@ -131,8 +134,55 @@ run "on_creates_role_policy_and_seven_parameters" {
   }
 
   assert {
-    condition     = aws_ssm_parameter.devai_grant["operator-role-arn"].value == "arn:aws:iam::111122223333:role/dev-platform-devai-grant-operator" && aws_ssm_parameter.devai_grant["region"].value == "ap-northeast-2" && aws_ssm_parameter.devai_grant["account-status-table"].value == "dev-platform-account-status" && aws_ssm_parameter.devai_grant["handoff-table"].value == "dev-platform-identity-handoff" && aws_ssm_parameter.devai_grant["aws-account-id"].value == "111122223333" && aws_ssm_parameter.devai_grant["aurora-database"].value == "app"
+    condition     = aws_ssm_parameter.devai_grant["operator-role-arn"].value == "arn:aws:iam::111122223333:role/dev-platform-devai-grant-operator" && aws_ssm_parameter.devai_grant["region"].value == "ap-northeast-2" && aws_ssm_parameter.devai_grant["account-status-table"].value == "dev-platform-account-status" && aws_ssm_parameter.devai_grant["handoff-table"].value == "dev-platform-identity-handoff" && aws_ssm_parameter.devai_grant["aws-account-id"].value == "111122223333" && aws_ssm_parameter.devai_grant["aurora-database"].value == "app" && aws_ssm_parameter.devai_grant["identity-table"].value == "test-dev-identity"
     error_message = "Parameter values must follow the role ARN form, region, and table names from Terraform."
+  }
+}
+
+# RPL-446: identity table name is required when on (fail closed), and must be a plain table name.
+run "on_without_identity_table_fails_the_plan" {
+  command = plan
+
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+  }
+
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "identity_table_rejects_arn_form" {
+  command = plan
+  variables {
+    devai_grant_operator_identity_table_name = "arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"
+  }
+  expect_failures = [var.devai_grant_operator_identity_table_name]
+}
+
+# RPL-446: default OFF keeps the policy output free of identity parts, so the planned output is unchanged from before.
+run "off_policy_output_has_no_identity_statement" {
+  command = plan
+
+  assert {
+    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|identity-table", jsonencode(output.devai_grant_operator_policy_json))) == 0
+    error_message = "With no identity table name, the policy output and parameter set must match the pre-RPL-446 shape."
+  }
+}
+
+# RPL-446: off with an identity name still creates nothing (the name alone is not an enable).
+run "off_with_identity_name_creates_nothing" {
+  command = plan
+
+  variables {
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+
+  assert {
+    condition     = length(aws_iam_role.devai_grant_operator) == 0 && length(aws_ssm_parameter.devai_grant) == 0 && length(aws_iam_role_policy.devai_grant_operator) == 0
+    error_message = "devai_grant_operator_enabled=false must plan no role, policy or parameter even when the identity name is set."
   }
 }
 

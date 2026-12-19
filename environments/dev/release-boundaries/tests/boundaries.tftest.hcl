@@ -753,6 +753,81 @@ run "devai_grant_operator_boundary_ceiling" {
   }
 }
 
+# RPL-446: same ceiling with the identity table set. Adds PutItem and ConditionCheckItem on that table only (no GetItem).
+run "devai_grant_operator_boundary_with_identity_table" {
+  command = plan
+  variables {
+    identity_lambda_identity_table_name = "test-dev-identity"
+  }
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+
+
+  assert {
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
+    error_message = "With the identity table set, the grant boundary must add exactly PutItem and ConditionCheckItem (no identity GetItem, no rds-db, no secretsmanager)."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Sid == "IdentityGrantAuditAndPendingCheck" ? (
+      sort(s.Action) == sort(["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/test-dev-identity"]
+    ) : true])
+    error_message = "The identity statement must target only the identity table, with PutItem and ConditionCheckItem."
+  }
+}
+
 # Identity Lambda boundary (RPL-550). Contract for the ceiling only: exact action set, exact resources (no "*"),
 # identity table omitted when the variable is null and added exactly when set, SES pinned to verify@notify.
 run "identity_lambda_boundary_ceiling_without_identity_table" {
