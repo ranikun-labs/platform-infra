@@ -668,6 +668,9 @@ run "google_enabled_wires_client_and_secret" {
       code_ttl_seconds        = 600
       max_attempts            = 5
       resend_cooldown_seconds = 1
+      consent_confirm_enabled = true
+      fe_origin               = "https://fe.example.test"
+      consent_clients         = [{ client_id = "test-client", name = "Test Client", scopes_cap = "mcp:read" }]
     }
     dev_ai_google = {
       create_secret = true
@@ -743,4 +746,50 @@ run "google_enabled_requires_dev_ai_auth" {
     }
   }
   expect_failures = [aws_lambda_function.identity]
+}
+
+run "google_enabled_without_fe_origin_rejected" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+    dev_ai_google = {
+      create_secret = true
+      enabled       = true
+      client_id     = "test-google-client-id.apps.googleusercontent.com"
+    }
+  }
+  expect_failures = [aws_lambda_function.identity]
+}
+
+run "google_enabled_whitespace_client_id_rejected" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled = true
+    dev_ai_google = {
+      create_secret = true
+      enabled       = true
+      client_id     = "   "
+    }
+  }
+  expect_failures = [var.dev_ai_google]
 }

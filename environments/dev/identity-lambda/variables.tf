@@ -209,7 +209,7 @@ variable "dev_ai_google" {
     error_message = "dev_ai_google.enabled = true needs create_secret = true (the client secret shell must exist for the app to read)."
   }
   validation {
-    condition     = !var.dev_ai_google.enabled || try(length(var.dev_ai_google.client_id), 0) > 0
+    condition     = !var.dev_ai_google.enabled || try(length(trimspace(var.dev_ai_google.client_id)), 0) > 0
     error_message = "dev_ai_google.enabled = true needs a non-empty client_id."
   }
 }

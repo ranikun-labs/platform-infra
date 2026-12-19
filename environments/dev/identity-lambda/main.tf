@@ -114,7 +114,7 @@ resource "aws_secretsmanager_secret" "upstash" {
 resource "aws_secretsmanager_secret" "devai_google_client" {
   count                   = var.identity_lambda_enabled && var.dev_ai_google.create_secret ? 1 : 0
   name                    = "ranikun/dev/identity/devai-google-oauth-client"
-  description             = "Dev AI Google OAuth client secret. Value set out-of-band by the Owner."
+  description             = "Dev AI Google OAuth client secret. Value set out-of-band by the Owner. Format: the app accepts SecretBinary (raw bytes) or a Base64-encoded SecretString only; decoded value must be at least 32 bytes. A plain-text SecretString fails at startup (fail-closed)."
   recovery_window_in_days = 7
 }
 
@@ -360,6 +360,11 @@ resource "aws_lambda_function" "identity" {
     precondition {
       condition     = !var.dev_ai_google.enabled || var.dev_ai_auth.enabled
       error_message = "dev_ai_google.enabled needs dev_ai_auth.enabled = true (the Google login runs inside the Dev AI auth app)."
+    }
+    # The app refuses to start with Google on and no FE origin. The origin key is set only with consent_confirm_enabled (consent_env above).
+    precondition {
+      condition     = !var.dev_ai_google.enabled || (var.dev_ai_auth.consent_confirm_enabled && var.dev_ai_auth.fe_origin != null)
+      error_message = "dev_ai_google.enabled needs dev_ai_auth.consent_confirm_enabled = true and dev_ai_auth.fe_origin set (the app fails at startup without the FE origin)."
     }
   }
 
