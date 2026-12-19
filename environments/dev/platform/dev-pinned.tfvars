@@ -10,6 +10,9 @@ devai_fe_origin = "https://devai.ranikunlabs.com"
 # u10_lambda_roles_enabled is a whole-map override: keep oauth = true (current value) and add mcp_resource.
 devai_api_domains_enabled = true
 devai_mcp_domains_enabled = true
+# RPL-446: ACM certificates for api.devai and mcp.devai confirmed ISSUED on 2026-12-19 (step 2: custom domains and API mappings on). Not a secret.
+devai_certificate_issued     = true
+devai_mcp_certificate_issued = true
 u10_lambda_roles_enabled = {
   oauth        = true
   mcp_resource = true
