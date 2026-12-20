@@ -152,8 +152,9 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 ### 9-2. disconnect/handoff
 
-- 경로: `POST /api/v1/auth/dev-ai/disconnect/handoff`. `disconnect_enabled=true`일 때만 추가된다(기본 false).
-- OPTIONS는 넣지 않았다. 서버 간 호출로 가정한다(UNKNOWN). 브라우저가 직접 부르면 OPTIONS 라우트를 추가하는 별도 변경이 필요하다.
+- 경로: `POST /api/v1/auth/dev-ai/disconnect/handoff`와 `OPTIONS /api/v1/auth/dev-ai/disconnect/handoff`. `disconnect_enabled=true`일 때만 두 개가 함께 추가된다(기본 false, 켜면 총 20개).
+- 브라우저 호출이다. FE가 POST에 Authorization 헤더와 JSON을 실어 보내고 credentials는 omit이라 교차 Origin preflight(OPTIONS)가 필요하다.
+  - 근거: platform-services `DevAiDisconnectHttpConfiguration.java:62-83`(OPTIONS permitAll), `DevAiDisconnectDynamoFlowTest.java:318-330`, oh-my-ai-fe `disconnect-handoff.ts:180-199`.
 - 앱 쪽 보안 계약 검증 전에는 켜지 않는다. Open Beta 전 활성화 조건이다.
 
 ### 9-3. plan에서 예상되는 변경 (실제 plan은 Owner 승인 자격 증명으로 실행, 현재 NOT_RUN)
@@ -162,7 +163,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 |---|---|---|
 | `aws_apigatewayv2_route` delete | 1 | catch-all 경로 제거 (9-5 예외 대상) |
 | `aws_apigatewayv2_route` create | 18 | 정확 경로 18개 |
-| `aws_apigatewayv2_route` create (disconnect 켬) | +1 | handoff 경로 |
+| `aws_apigatewayv2_route` create (disconnect 켬) | +2 | handoff POST와 OPTIONS (총 20) |
 | `aws_lambda_function` update | 1 | `reserved_concurrent_executions` null에서 tfvars 값(DEV 후보 10)으로. 교체(replace) 아님 |
 | 그 외 | 0 | 함수·별칭·권한·역할·Secret 껍데기는 변경 없음 (이전 적용과 같다고 가정, UNKNOWN until plan) |
 
@@ -170,6 +171,8 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 - 같은 apply에서 catch-all 삭제와 정확 경로 생성이 병렬로 일어난다. 짧은 구간 동안 Dev AI 경로가 404가 될 수 있다.
 - DEV에서만 실행하고 Owner가 apply 시점을 정한다. Open Beta 활성화 전 E2E에서 확인한다.
+- 권장: 정확 경로 전환과 Tunnel 라우트 `ANY /api/v1/auth/{proxy+}` 제거는 같은 Apply로 묶는다. 분리하면 Tunnel 라우트가 남은 구간에 인코딩 변형 경로가 Tunnel로 새는 틈이 생긴다. 이 Tunnel 라우트는 platform 루트 소관이며 이 PR에서 건드리지 않는다(Owner가 묶음 순서를 정한다).
+- 경로 정규화 UNKNOWN: API Gateway HTTP API가 경로 디코딩과 정규화(`%2e`, `//`, `..`, 끝 슬래시, 대문자)를 어느 순서로 하는지 AWS 문서에 근거가 없다. DEV에서 `session%2Flogin`, `%2e`, 끝 슬래시, 대문자, `//`, `..` 경로를 실제로 보내 Lambda 도달 여부를 측정한 뒤 Open Beta 전 판정한다.
 
 ### 9-5. 이번 변경에 허용된 삭제 (예외 1건)
 

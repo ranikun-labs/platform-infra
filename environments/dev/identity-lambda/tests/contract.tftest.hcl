@@ -819,8 +819,8 @@ run "exact_routes_default_is_18_paths" {
     error_message = "Contract paths must be present with their methods."
   }
   assert {
-    condition     = !contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff")
-    error_message = "disconnect/handoff must be absent while disconnect_enabled is false (default)."
+    condition     = !contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && !contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff")
+    error_message = "disconnect/handoff POST and OPTIONS must both be absent while disconnect_enabled is false (default)."
   }
 }
 
@@ -851,8 +851,12 @@ run "disconnect_handoff_route_gated" {
   }
 
   assert {
-    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && length(aws_apigatewayv2_route.identity) == 19
-    error_message = "With disconnect_enabled = true the handoff route is added on top of the 18 contract routes."
+    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff") && length(aws_apigatewayv2_route.identity) == 20
+    error_message = "With disconnect_enabled = true the browser handoff pair (POST + OPTIONS) is added on top of the 18 contract routes (20 total)."
+  }
+  assert {
+    condition     = !contains(keys(aws_apigatewayv2_route.identity), "GET /api/v1/auth/dev-ai/disconnect/handoff") && alltrue([for k in keys(aws_apigatewayv2_route.identity) : !strcontains(k, "ANY")])
+    error_message = "Only POST and OPTIONS are added for handoff; no GET and no ANY."
   }
 }
 

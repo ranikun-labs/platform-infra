@@ -17,10 +17,11 @@ locals {
     identity       = var.identity_table_name == null ? null : "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/${var.identity_table_name}"
   }
 
-  # Exact API routes sent to the Lambda: the variable list plus the disconnect/handoff route only when disconnect_enabled is true.
-  # POST only, no OPTIONS: the handoff call is assumed server-to-server (UNKNOWN until confirmed). If a browser calls it, add the OPTIONS route here in a reviewed change.
-  disconnect_route_key = "POST /api/v1/auth/dev-ai/disconnect/handoff"
-  route_keys           = toset(concat(var.api_route_keys, var.disconnect_enabled ? [local.disconnect_route_key] : []))
+  # Exact API routes sent to the Lambda: the variable list plus the disconnect/handoff pair only when disconnect_enabled is true.
+  # The handoff is a BROWSER call (FE fetch POST with Authorization and JSON, credentials omit, so a cross-origin preflight is needed).
+  # Evidence: platform-services DevAiDisconnectHttpConfiguration.java:62-83 (OPTIONS permitAll), DevAiDisconnectDynamoFlowTest.java:318-330, oh-my-ai-fe disconnect-handoff.ts:180-199.
+  disconnect_route_keys = ["POST /api/v1/auth/dev-ai/disconnect/handoff", "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff"]
+  route_keys            = toset(concat(var.api_route_keys, var.disconnect_enabled ? local.disconnect_route_keys : []))
 
   log_group = "/aws/lambda/${local.name}"
   log_arn   = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
