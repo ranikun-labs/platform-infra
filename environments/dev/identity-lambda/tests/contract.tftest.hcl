@@ -914,6 +914,33 @@ run "rejects_wildcard_route" {
   expect_failures = [var.api_route_keys]
 }
 
+run "rejects_trailing_slash_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/signup/"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_dot_dot_segment_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/../admin"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_percent_encoded_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/session%2Flogin"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
 run "reserved_concurrency_10_accepted" {
   command = plan
 

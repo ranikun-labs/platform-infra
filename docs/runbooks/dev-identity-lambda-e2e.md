@@ -112,7 +112,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
   2. plan에서 테이블 삭제가 없는지 확인한 뒤 apply한다.
   3. 테이블 제거가 필요하면 별도 Owner Gate에서 삭제 방지 해제와 `prevent_destroy` 제거를 한 뒤 진행한다.
 - Secret은 삭제 후 복구 대기(recovery window) 7일 동안 같은 이름을 다시 만들 수 없다. 이 기간에 다시 켜면 생성이 충돌한다. 다시 켜기 전에 대기 기간이 끝났는지 확인하거나, 운영 세션이 복구(restore)하거나 이름을 바꾼다.
-- API 경로만 끄려면 `api_route_keys=[]`. 이 경우 Dev AI 경로는 전부 404가 된다(Lambda 기능은 남는다).
+- API 경로만 끄려면 `api_route_keys=[]`. 이 경우 이 루트의 Dev AI 경로는 Lambda에 도달하지 않는다(Lambda 기능은 남는다). 등록되지 않은 `/api/v1/auth/dev-ai/` 요청의 최종 처리는 platform 루트 Tunnel 라우트 존재 여부에 따른다. Tunnel 라우트가 있으면 Gateway로 전달되고, 없으면 404다. Gateway의 실제 처리 동작은 UNKNOWN(DEV 측정 필요).
 - RPL-450 이후 롤백(9절 상세):
   1. 1순위: 이 PR 커밋을 되돌린 커밋(`git revert`)을 같은 방식으로 plan·apply한다. 되돌리면 `ANY /api/v1/auth/dev-ai/{proxy+}`가 다시 생기고 변수 검증도 이전 값으로 돌아간다.
   2. 2순위: 정확 경로만 끄려면 `api_route_keys=[]`.
@@ -133,11 +133,18 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 ## 6. 통합 브랜치와 API 연결 (main 기준)
 
 - 이 루트의 `api_id`는 main의 `environments/dev/platform/devai-api-domains.tf`가 만드는 API `<name_prefix>-devai-api-domains`(api 호스트용)를 가리켜야 한다. OAuth용 `<name_prefix>-devai-oauth-domains`가 아니다.
-- 그 API에는 Gateway 프록시 경로 `ANY /api/v1/auth/{proxy+}`가 이미 있을 수 있다(`devai_gateway_origin_host`를 준 경우). 이 루트의 `ANY /api/v1/auth/dev-ai/{proxy+}`가 더 구체적이므로 API Gateway 경로 매칭에서 우선할 것으로 본다. DEV 실측 전까지 UNKNOWN: dev-ai 경로 요청이 이 Lambda로 가고, 그 밖의 `/api/v1/auth/` 요청은 Gateway로 계속 가는지 확인한다.
+- 그 API에는 Gateway 프록시(Tunnel) 경로 `ANY /api/v1/auth/{proxy+}`가 있을 수 있다(platform 루트 `devai_gateway_origin_host`를 준 경우, `environments/dev/platform/devai-api-domains.tf`). 이 루트는 정확 경로만 등록하므로(9절) 더 이상 catch-all과 경쟁하지 않는다. 다만 Tunnel 라우트가 남아 있으면 등록되지 않은 dev-ai 요청은 Gateway로 넘어간다. 순서와 Apply 전 확인은 9-4절을 따른다.
 
 ## 9. RPL-450: 정확 경로 전환 (Identity Lambda 직접 연동)
 
 배경: 기존 DEV 연결은 `ANY /api/v1/auth/dev-ai/{proxy+}` 한 개였다. 같은 접두 아래 어떤 경로·메서드도 Lambda에 닿는 상태였다. 이번 변경은 계약에 있는 경로만 명시 등록하고 나머지는 Lambda에 도달하지 않게 한다.
+
+### 9-0. Apply 전 읽기 전용 확인 (모두 UNKNOWN until checked)
+
+- platform 루트 `devai_gateway_origin_host` 값이 설정되어 있는지 확인한다. 설정되어 있으면 Tunnel 라우트가 생성된다.
+- Tunnel 라우트 `ANY /api/v1/auth/{proxy+}` 존재 여부를 API에서 확인한다(읽기 전용).
+- 비공개 tfvars에 `api_route_keys`를 설정했는지 확인한다. 옛 `ANY /api/v1/auth/dev-ai/{proxy+}` 값이 남아 있으면 검증에서 plan이 실패한다. 이 경우 값을 기본값(18개) 또는 목록에서 제거하고 다시 plan한다.
+- 현재 DEV에 `ANY /api/v1/auth/dev-ai/{proxy+}` 라우트가 있는지 확인한다(삭제 예외 9-5의 대상).
 
 ### 9-1. 등록 경로 (기본값 18개, `api_route_keys`)
 
@@ -169,9 +176,13 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 ### 9-4. 전환 중 공백
 
-- 같은 apply에서 catch-all 삭제와 정확 경로 생성이 병렬로 일어난다. 짧은 구간 동안 Dev AI 경로가 404가 될 수 있다.
+- 같은 apply에서 catch-all 삭제와 정확 경로 생성이 병렬로 일어난다. 짧은 구간 동안 이 루트의 Dev AI 경로 요청은 다음 중 하나가 된다. Tunnel 라우트가 있으면 Gateway로 전달된다. Tunnel 라우트가 없으면 404가 된다. 실제 Gateway 처리는 UNKNOWN(DEV 측정 필요).
 - DEV에서만 실행하고 Owner가 apply 시점을 정한다. Open Beta 활성화 전 E2E에서 확인한다.
-- 권장: 정확 경로 전환과 Tunnel 라우트 `ANY /api/v1/auth/{proxy+}` 제거는 같은 Apply로 묶는다. 분리하면 Tunnel 라우트가 남은 구간에 인코딩 변형 경로가 Tunnel로 새는 틈이 생긴다. 이 Tunnel 라우트는 platform 루트 소관이며 이 PR에서 건드리지 않는다(Owner가 묶음 순서를 정한다).
+- 실행 순서(같은 Apply로 묶을 수 없다. Tunnel 라우트는 platform 루트 별도 S3 백엔드 루트라 이 루트 Apply에 들어가지 않는다):
+  1. Apply 전 읽기 전용 확인(9-0절): platform 루트 `devai_gateway_origin_host` 값과 Tunnel 라우트 `ANY /api/v1/auth/{proxy+}` 존재 여부를 확인한다. UNKNOWN until checked.
+  2. Tunnel 라우트가 있으면 platform 루트에서 제거한다. 별도 Apply이며 Owner 결정이다. Gateway 프록시가 필요한 다른 경로가 없는지 Owner가 먼저 확인한다.
+  3. 그다음 이 루트를 Apply한다(9-5 예외 승인 필요).
+- 경고: Tunnel 라우트가 남은 상태로 이 루트만 Apply하면 catch-all 삭제 후 목록 밖 dev-ai 요청(인코딩 변형 경로, 목록 밖 메서드·경로, `disconnect_enabled=false`일 때의 handoff, `api_route_keys=[]` 롤백 상태)이 Gateway로 넘어간다. 노출 범위가 이전보다 넓어질 수 있으므로 이 순서를 지킨다.
 - 경로 정규화 UNKNOWN: API Gateway HTTP API가 경로 디코딩과 정규화(`%2e`, `//`, `..`, 끝 슬래시, 대문자)를 어느 순서로 하는지 AWS 문서에 근거가 없다. DEV에서 `session%2Flogin`, `%2e`, 끝 슬래시, 대문자, `//`, `..` 경로를 실제로 보내 Lambda 도달 여부를 측정한 뒤 Open Beta 전 판정한다.
 
 ### 9-5. 이번 변경에 허용된 삭제 (예외 1건)
@@ -194,11 +205,12 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 | session/logout, google/*, consent/* | 2 / 5 |
 | OPTIONS (전체) | 5 / 10 |
 
-- 기본 스테이지 throttle은 전체 API에 적용된다. 경로별 값은 platform 루트의 route settings로 넣어야 하며, 이 권고는 그 루트의 Owner 검토 대상이다.
+- 기본 스테이지 throttle은 전체 API에 적용된다. 현재 platform 루트 기본 스테이지 값은 권고 burst 20 / rate 10이다(권고일 뿐, 실측 전 확정 아님). 변수는 platform 루트 `devai_throttle_burst_limit`·`devai_throttle_rate_limit`이다.
+- 경로별 값은 platform 루트의 route settings로 넣어야 하며, 이 권고는 그 루트의 Owner 검토 대상이다.
 
 ### 9-7. 검증 (로컬)
 
 - `terraform fmt -check -recursive`, `init -backend=false`, `validate`: 통과.
-- `terraform test`(mock provider): 49개 통과, 실패 0. 추가된 검증: 18개 정확 경로, handoff 게이트, OPTIONS 허용, ANY·{proxy+}·달러 기본 라우트·와일드카드 거부, 동시성 10 전달, 0과 51 거부.
+- `terraform test`(mock provider): 52개 통과, 실패 0. 추가된 검증: 18개 정확 경로, handoff 게이트, OPTIONS 허용, ANY·{proxy+}·달러 기본 라우트·와일드카드 거부, 끝 슬래시·`..` 세그먼트 거부, 동시성 10 전달, 0과 51 거부.
 - `aws_lambda_function_url` 리소스가 없다는 점은 HCL 테스트로 표현할 수 없다. 코드 검색으로 부재를 확인한다.
 - AWS plan·apply·E2E는 NOT_RUN(자격 증명·Owner Gate).
