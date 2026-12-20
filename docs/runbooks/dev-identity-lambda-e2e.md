@@ -29,6 +29,7 @@
 | `frontend_origins` | 실제 값 UNKNOWN. CORS는 API 소유자와 앱 설정 단계에서 적용 |
 | Dev AI 서명 키·이메일 HMAC 키 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
 | 이메일 HMAC 키 | 이 루트가 Secret 껍데기 `ranikun/dev/identity/devai-email-hmac-key`를 만든다(이름은 Writer 제안, Owner 확정 전). 값은 Owner가 out-of-band로 주입하며 서명 키와 값이 달라야 한다 |
+| Google OAuth 클라이언트 Secret (RPL-557) | `dev_ai_google.create_secret=true`일 때 껍데기 `ranikun/dev/identity/devai-google-oauth-client`를 만든다. 값은 Owner가 주입한다(SecretBinary 또는 Base64 SecretString, 디코드 후 32바이트 이상. 평문 SecretString은 앱 시작 실패). 실행 역할의 `secrets-read` 정책 리소스 목록에 이 ARN이 포함되어 `GetSecretValue`가 허용된다(코드 확인, RPL-450). 이 항목은 이전 런북에서 빠져 있었다 |
 | 비밀값을 앱이 읽는 방식 | 앱은 Secrets Manager에서 첫 사용 시 값을 읽는다(`SecretsManagerSecretFetcher`). 환경값에는 Secret ID(이름 또는 ARN)만 넣는다. SnapStart 스냅샷에 값이 고정되지 않도록 하기 위해서다 |
 
 ## 3. 순서
@@ -79,6 +80,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 - 허용 타입(이 루트만): `aws_secretsmanager_secret`, `aws_cloudwatch_log_group`, `aws_dynamodb_table`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_lambda_alias`, `aws_apigatewayv2_integration`, `aws_apigatewayv2_route`, `aws_lambda_permission`. 기타 타입이 있으면 중단한다.
 - 허용 action: `create`, `update`. `delete`·`replace`(`delete,create`)는 0이어야 한다. 있으면 apply하지 않고 Owner에게 보고한다.
+  - 예외 1건(RPL-450 한정, 9절): `aws_apigatewayv2_route`의 `delete` 1건 `ANY /api/v1/auth/dev-ai/{proxy+}`만 허용된다. 이 키가 정확 경로 목록으로 바뀌면서 제거된다. 이 외 delete·replace는 여전히 0이어야 한다. 스크립트의 삭제 차단이 이 delete에서 멈추므로 apply 전에 Owner가 예외를 명시 승인한다.
 - 식별자(계정 번호, ARN, API ID, 버킷 이름)는 보고문에서 `<acct>` 같은 자리표시자로 바꾼다.
 
 **5. 적용은 이 문서 범위 밖이다.** `scripts/dev-terraform apply`는 검토한 plan의 SHA-256을 Owner가 확인한 뒤에만 쓴다.
@@ -110,7 +112,12 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
   2. plan에서 테이블 삭제가 없는지 확인한 뒤 apply한다.
   3. 테이블 제거가 필요하면 별도 Owner Gate에서 삭제 방지 해제와 `prevent_destroy` 제거를 한 뒤 진행한다.
 - Secret은 삭제 후 복구 대기(recovery window) 7일 동안 같은 이름을 다시 만들 수 없다. 이 기간에 다시 켜면 생성이 충돌한다. 다시 켜기 전에 대기 기간이 끝났는지 확인하거나, 운영 세션이 복구(restore)하거나 이름을 바꾼다.
-- API 경로만 끄려면 `api_route_keys=[]`.
+- API 경로만 끄려면 `api_route_keys=[]`. 이 경우 Dev AI 경로는 전부 404가 된다(Lambda 기능은 남는다).
+- RPL-450 이후 롤백(9절 상세):
+  1. 1순위: 이 PR 커밋을 되돌린 커밋(`git revert`)을 같은 방식으로 plan·apply한다. 되돌리면 `ANY /api/v1/auth/dev-ai/{proxy+}`가 다시 생기고 변수 검증도 이전 값으로 돌아간다.
+  2. 2순위: 정확 경로만 끄려면 `api_route_keys=[]`.
+  3. 최후 수단: `identity_lambda_enabled=false` (Owner Gate, 9절의 Secret 복구 대기 주의).
+  - 주의: 현재 검증은 `ANY`와 `{proxy+}`를 거부한다. 그래서 tfvars로 이전 catch-all 값(`ANY /api/v1/auth/dev-ai/{proxy+}`)을 넣으면 plan이 실패한다. 이전 값으로 되돌리려면 1순위(커밋 되돌리기)를 쓴다.
 
 ## 7. Gateway Redis 확인 (읽기 전용, 실제 접속 안 함)
 
@@ -127,3 +134,68 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 - 이 루트의 `api_id`는 main의 `environments/dev/platform/devai-api-domains.tf`가 만드는 API `<name_prefix>-devai-api-domains`(api 호스트용)를 가리켜야 한다. OAuth용 `<name_prefix>-devai-oauth-domains`가 아니다.
 - 그 API에는 Gateway 프록시 경로 `ANY /api/v1/auth/{proxy+}`가 이미 있을 수 있다(`devai_gateway_origin_host`를 준 경우). 이 루트의 `ANY /api/v1/auth/dev-ai/{proxy+}`가 더 구체적이므로 API Gateway 경로 매칭에서 우선할 것으로 본다. DEV 실측 전까지 UNKNOWN: dev-ai 경로 요청이 이 Lambda로 가고, 그 밖의 `/api/v1/auth/` 요청은 Gateway로 계속 가는지 확인한다.
+
+## 9. RPL-450: 정확 경로 전환 (Identity Lambda 직접 연동)
+
+배경: 기존 DEV 연결은 `ANY /api/v1/auth/dev-ai/{proxy+}` 한 개였다. 같은 접두 아래 어떤 경로·메서드도 Lambda에 닿는 상태였다. 이번 변경은 계약에 있는 경로만 명시 등록하고 나머지는 Lambda에 도달하지 않게 한다.
+
+### 9-1. 등록 경로 (기본값 18개, `api_route_keys`)
+
+| 메서드 | 경로 (모두 `/api/v1/auth/dev-ai/` 아래) | 개수 |
+|---|---|---|
+| POST + OPTIONS | `signup`, `email-verification/request`, `email-verification/confirm`, `session/login`, `session/refresh`, `session/logout`, `consent/token`, `consent/confirm` | 16 |
+| GET | `google/start`, `google/callback` | 2 |
+
+- OPTIONS가 필요한 이유: API Gateway CORS는 꺼져 있고 CORS 응답은 Core가 만든다. POST 경로마다 OPTIONS 라우트가 있어야 preflight가 Lambda에 닿는다.
+- 경로 출처: platform-services 컨트롤러 기준. 다른 분석 세션이 재확인 중이며 발효된 계약과 다르면 이 목록을 바꾼다(변수 검증이 그 외 경로를 막는다).
+- 검증: 허용 메서드는 GET, POST, PUT, PATCH, DELETE, OPTIONS. `ANY`, `{proxy+}`, 달러 기본 라우트, 와일드카드는 plan 단계에서 거부된다.
+
+### 9-2. disconnect/handoff
+
+- 경로: `POST /api/v1/auth/dev-ai/disconnect/handoff`. `disconnect_enabled=true`일 때만 추가된다(기본 false).
+- OPTIONS는 넣지 않았다. 서버 간 호출로 가정한다(UNKNOWN). 브라우저가 직접 부르면 OPTIONS 라우트를 추가하는 별도 변경이 필요하다.
+- 앱 쪽 보안 계약 검증 전에는 켜지 않는다. Open Beta 전 활성화 조건이다.
+
+### 9-3. plan에서 예상되는 변경 (실제 plan은 Owner 승인 자격 증명으로 실행, 현재 NOT_RUN)
+
+| 항목 | 예상 | 비고 |
+|---|---|---|
+| `aws_apigatewayv2_route` delete | 1 | catch-all 경로 제거 (9-5 예외 대상) |
+| `aws_apigatewayv2_route` create | 18 | 정확 경로 18개 |
+| `aws_apigatewayv2_route` create (disconnect 켬) | +1 | handoff 경로 |
+| `aws_lambda_function` update | 1 | `reserved_concurrent_executions` null에서 tfvars 값(DEV 후보 10)으로. 교체(replace) 아님 |
+| 그 외 | 0 | 함수·별칭·권한·역할·Secret 껍데기는 변경 없음 (이전 적용과 같다고 가정, UNKNOWN until plan) |
+
+### 9-4. 전환 중 공백
+
+- 같은 apply에서 catch-all 삭제와 정확 경로 생성이 병렬로 일어난다. 짧은 구간 동안 Dev AI 경로가 404가 될 수 있다.
+- DEV에서만 실행하고 Owner가 apply 시점을 정한다. Open Beta 활성화 전 E2E에서 확인한다.
+
+### 9-5. 이번 변경에 허용된 삭제 (예외 1건)
+
+- 허용: `aws_apigatewayv2_route.identity["ANY /api/v1/auth/dev-ai/{proxy+}"]`의 delete 1건.
+- 나머지 delete·replace는 0이어야 한다. 이 예외는 RPL-450 plan 한 번에만 적용한다.
+- `scripts/dev-terraform`의 삭제 차단이 이 항목에서 멈춘다. apply 전 Owner가 예외를 명시 승인해야 한다.
+
+### 9-6. 동시성·처리량·Throttle
+
+- Lambda 예약 동시성: DEV 초기 후보 10 (Owner 결정, tfvars에서 설정, 변수 기본값은 null). 실제 응답 시간, 처리량, 비용, 장애 격리를 실측한 뒤 조정한다. 변수 검증은 null 또는 1..50만 허용한다.
+- 라우트별 Throttle: API Gateway 스테이지 설정은 platform 루트(`environments/dev/platform/devai-api-domains.tf`의 `aws_apigatewayv2_stage.devai_default`)가 소유한다. 이 루트는 스테이지를 만들지 않는다. platform 루트 소관으로 다음 권고값을 넘긴다(UNKNOWN until measured):
+
+| 경로 | burst/rate 권고 |
+|---|---|
+| signup, email-verification/request | 1 / 5 |
+| email-verification/confirm | 2 / 10 |
+| session/login | 3 / 10 |
+| session/refresh | 5 / 10 |
+| session/logout, google/*, consent/* | 2 / 5 |
+| OPTIONS (전체) | 5 / 10 |
+
+- 기본 스테이지 throttle은 전체 API에 적용된다. 경로별 값은 platform 루트의 route settings로 넣어야 하며, 이 권고는 그 루트의 Owner 검토 대상이다.
+
+### 9-7. 검증 (로컬)
+
+- `terraform fmt -check -recursive`, `init -backend=false`, `validate`: 통과.
+- `terraform test`(mock provider): 49개 통과, 실패 0. 추가된 검증: 18개 정확 경로, handoff 게이트, OPTIONS 허용, ANY·{proxy+}·달러 기본 라우트·와일드카드 거부, 동시성 10 전달, 0과 51 거부.
+- `aws_lambda_function_url` 리소스가 없다는 점은 HCL 테스트로 표현할 수 없다. 코드 검색으로 부재를 확인한다.
+- AWS plan·apply·E2E는 NOT_RUN(자격 증명·Owner Gate).

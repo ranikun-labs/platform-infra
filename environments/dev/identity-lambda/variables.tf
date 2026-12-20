@@ -79,9 +79,13 @@ variable "lambda_timeout_seconds" {
 }
 
 variable "lambda_reserved_concurrency" {
-  description = "Abuse and cost cap. Null leaves it unreserved (the account unreserved pool must stay >= 10)."
+  description = "Abuse and cost cap. Null leaves it unreserved (the account unreserved pool must stay >= 10). DEV initial candidate: 10 (Owner decision, set in tfvars, not here). Adjust after measured response time, throughput, cost and fault isolation."
   type        = number
   default     = null
+  validation {
+    condition     = var.lambda_reserved_concurrency == null ? true : (var.lambda_reserved_concurrency >= 1 && var.lambda_reserved_concurrency <= 50)
+    error_message = "lambda_reserved_concurrency must be null or between 1 and 50 (0 would throttle every request)."
+  }
 }
 
 variable "account_status_clock_skew_seconds" {
@@ -248,12 +252,37 @@ variable "api_id" {
 }
 
 variable "api_route_keys" {
-  description = "Route keys sent to the Lambda. Final Dev AI auth paths follow the in-force contract; the default covers the Dev AI paths present in platform-services PR 107."
+  description = <<-EOT
+    Exact route keys sent to the Lambda. Only the paths listed here reach the Lambda; there is no catch-all.
+    Default = the 18 paths of the Dev AI contract as implemented in platform-services (POST+OPTIONS for the 8 POST paths, GET for the 2 Google paths).
+    The disconnect/handoff route is NOT in this list; it is added in locals only when disconnect_enabled is true.
+    Forbidden: ANY, {proxy+}, $default, wildcards, query strings. Methods allowed: GET, POST, PUT, PATCH, DELETE, OPTIONS.
+  EOT
   type        = list(string)
-  default     = ["ANY /api/v1/auth/dev-ai/{proxy+}"]
+  default = [
+    "POST /api/v1/auth/dev-ai/signup",
+    "OPTIONS /api/v1/auth/dev-ai/signup",
+    "POST /api/v1/auth/dev-ai/email-verification/request",
+    "OPTIONS /api/v1/auth/dev-ai/email-verification/request",
+    "POST /api/v1/auth/dev-ai/email-verification/confirm",
+    "OPTIONS /api/v1/auth/dev-ai/email-verification/confirm",
+    "POST /api/v1/auth/dev-ai/session/login",
+    "OPTIONS /api/v1/auth/dev-ai/session/login",
+    "POST /api/v1/auth/dev-ai/session/refresh",
+    "OPTIONS /api/v1/auth/dev-ai/session/refresh",
+    "POST /api/v1/auth/dev-ai/session/logout",
+    "OPTIONS /api/v1/auth/dev-ai/session/logout",
+    "POST /api/v1/auth/dev-ai/consent/token",
+    "OPTIONS /api/v1/auth/dev-ai/consent/token",
+    "POST /api/v1/auth/dev-ai/consent/confirm",
+    "OPTIONS /api/v1/auth/dev-ai/consent/confirm",
+    "GET /api/v1/auth/dev-ai/google/start",
+    "GET /api/v1/auth/dev-ai/google/callback",
+  ]
   validation {
-    condition     = alltrue([for r in var.api_route_keys : can(regex("^(ANY|GET|POST|PUT|PATCH|DELETE) /api/v1/auth/dev-ai/", r))])
-    error_message = "Route keys must stay under /api/v1/auth/dev-ai/ (Finance, Carelog and MCP session routes are not touched)."
+    # Exact method + exact-shape path under the dev-ai prefix. Rejects ANY, {proxy+}, $default, wildcards and query strings.
+    condition     = alltrue([for r in var.api_route_keys : can(regex("^(GET|POST|PUT|PATCH|DELETE|OPTIONS) /api/v1/auth/dev-ai/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", r))])
+    error_message = "Route keys must be 'METHOD /api/v1/auth/dev-ai/<exact path>' with METHOD in GET, POST, PUT, PATCH, DELETE, OPTIONS. ANY, {proxy+}, $default and wildcards are not allowed."
   }
 }
 
