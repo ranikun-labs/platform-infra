@@ -17,6 +17,12 @@ locals {
     identity       = var.identity_table_name == null ? null : "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/${var.identity_table_name}"
   }
 
+  # Exact API routes sent to the Lambda: the variable list plus the disconnect/handoff pair only when disconnect_enabled is true.
+  # The handoff is a BROWSER call (FE fetch POST with Authorization and JSON, credentials omit, so a cross-origin preflight is needed).
+  # Evidence: platform-services DevAiDisconnectHttpConfiguration.java:62-83 (OPTIONS permitAll), DevAiDisconnectDynamoFlowTest.java:318-330, oh-my-ai-fe disconnect-handoff.ts:180-199.
+  disconnect_route_keys = ["POST /api/v1/auth/dev-ai/disconnect/handoff", "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff"]
+  route_keys            = toset(concat(var.api_route_keys, var.disconnect_enabled ? local.disconnect_route_keys : []))
+
   log_group = "/aws/lambda/${local.name}"
   log_arn   = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
 
@@ -396,7 +402,7 @@ resource "aws_apigatewayv2_integration" "identity" {
 }
 
 resource "aws_apigatewayv2_route" "identity" {
-  for_each  = var.identity_lambda_enabled ? toset(var.api_route_keys) : toset([])
+  for_each  = var.identity_lambda_enabled ? local.route_keys : toset([])
   api_id    = var.api_id
   route_key = each.value
   target    = "integrations/${one(aws_apigatewayv2_integration.identity[*].id)}"

@@ -71,8 +71,8 @@ run "enabled_contract" {
     error_message = "Invoke permission must be limited to the dev-ai path."
   }
   assert {
-    condition     = aws_apigatewayv2_integration.identity[0].payload_format_version == "1.0" && length(aws_apigatewayv2_route.identity) == 1
-    error_message = "Integration must use payload 1.0 (AwsProxyRequest handler) and routes stay under dev-ai."
+    condition     = aws_apigatewayv2_integration.identity[0].payload_format_version == "1.0" && length(aws_apigatewayv2_route.identity) == 18
+    error_message = "Integration must use payload 1.0 (AwsProxyRequest handler) and the default must be exactly the 18 contract routes."
   }
   assert {
     condition     = length(aws_dynamodb_table.identity) == 0 && length(aws_iam_role_policy.identity_table) == 0 && length(aws_iam_role_policy.ses) == 0
@@ -792,4 +792,187 @@ run "google_enabled_whitespace_client_id_rejected" {
     }
   }
   expect_failures = [var.dev_ai_google]
+}
+
+# ---- RPL-450: exact route keys (no catch-all), disconnect/handoff gate, OPTIONS allowed, ANY and {proxy+} rejected.
+run "exact_routes_default_is_18_paths" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 18
+    error_message = "Default must create exactly 18 exact routes (8 POST + 8 OPTIONS + 2 GET)."
+  }
+  assert {
+    condition     = alltrue([for k in keys(aws_apigatewayv2_route.identity) : !strcontains(k, "ANY") && !strcontains(k, "proxy") && !strcontains(k, "$default") && !strcontains(k, "*")])
+    error_message = "No ANY, {proxy+}, $default or wildcard route may be created."
+  }
+  assert {
+    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/session/login") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/session/login") && contains(keys(aws_apigatewayv2_route.identity), "GET /api/v1/auth/dev-ai/google/callback")
+    error_message = "Contract paths must be present with their methods."
+  }
+  assert {
+    condition     = !contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && !contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff")
+    error_message = "disconnect/handoff POST and OPTIONS must both be absent while disconnect_enabled is false (default)."
+  }
+}
+
+run "disconnect_handoff_route_gated" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    disconnect_enabled                = true
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff") && length(aws_apigatewayv2_route.identity) == 20
+    error_message = "With disconnect_enabled = true the browser handoff pair (POST + OPTIONS) is added on top of the 18 contract routes (20 total)."
+  }
+  assert {
+    condition     = !contains(keys(aws_apigatewayv2_route.identity), "GET /api/v1/auth/dev-ai/disconnect/handoff") && alltrue([for k in keys(aws_apigatewayv2_route.identity) : !strcontains(k, "ANY")])
+    error_message = "Only POST and OPTIONS are added for handoff; no GET and no ANY."
+  }
+}
+
+run "options_route_accepted" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    api_route_keys                    = ["OPTIONS /api/v1/auth/dev-ai/signup"]
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 1 && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/signup")
+    error_message = "OPTIONS on an exact dev-ai path must be accepted."
+  }
+}
+
+run "rejects_any_method" {
+  command = plan
+
+  variables {
+    api_route_keys = ["ANY /api/v1/auth/dev-ai/signup"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_proxy_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/{proxy+}"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_default_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["$default"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_wildcard_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["GET /api/v1/auth/dev-ai/google/*"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_trailing_slash_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/signup/"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_dot_dot_segment_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/../admin"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "rejects_percent_encoded_route" {
+  command = plan
+
+  variables {
+    api_route_keys = ["POST /api/v1/auth/dev-ai/session%2Flogin"]
+  }
+  expect_failures = [var.api_route_keys]
+}
+
+run "reserved_concurrency_10_accepted" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    lambda_reserved_concurrency       = 10
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].reserved_concurrent_executions == 10
+    error_message = "DEV initial reserved concurrency candidate (10) must be passed through."
+  }
+}
+
+run "rejects_reserved_concurrency_zero" {
+  command = plan
+
+  variables {
+    lambda_reserved_concurrency = 0
+  }
+  expect_failures = [var.lambda_reserved_concurrency]
+}
+
+run "rejects_reserved_concurrency_over_50" {
+  command = plan
+
+  variables {
+    lambda_reserved_concurrency = 51
+  }
+  expect_failures = [var.lambda_reserved_concurrency]
 }
