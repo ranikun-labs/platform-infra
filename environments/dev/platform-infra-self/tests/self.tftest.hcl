@@ -260,6 +260,13 @@ run "stage3_default_branch_is_dev" {
   }
 
   override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
+  override_data {
     target = data.github_branch.main
     values = {
       sha = "8676047c33e479b84749fa39d384a1ef13e39540"
@@ -325,6 +332,39 @@ run "stage3_main_moved_after_dev_created_still_plans" {
     condition     = github_branch_default.this.branch == "dev"
     error_message = "main이 움직여도 stage 3 기본 브랜치는 dev여야 한다."
   }
+}
+
+run "stage3_dev_missing_blocks_create_and_default" {
+  command = plan
+
+  variables {
+    stage          = 3
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
+  # dev가 없을 때의 빈 조회 결과(음성 조건). 빈 sha는 github_branch.dev 생성과 기본 브랜치 전환을 모두 막아야 한다.
+  override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = ""
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  # github_branch_default는 depends_on로 github_branch.dev 뒤에 있어 평가되지 않는다(실패 전파). 기본 브랜치 전환도 막힌다.
+  expect_failures = [
+    github_branch.dev,
+  ]
 }
 
 run "stage2_main_moved_is_rejected" {
