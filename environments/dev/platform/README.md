@@ -143,6 +143,13 @@ Adds the public entry points `api.devai.ranikunlabs.com` and `oauth.devai.raniku
 - Owner-confirmed DEV candidate for the origin value: `https://devai.ranikunlabs.com`. Infra does not set Lambda env vars (the deploy script, #485, does).
 - Unchanged: OAuth, MCP, Identity, operator paths, and the `/api/v1/auth/{proxy+}` Gateway route (Core handles its own CORS). `Authorization` is not allowed on beta paths.
 
+### MCP host (RPL-523, off by default)
+- `mcp.devai.ranikunlabs.com` (`devai_mcp_domain_name`) → its own HTTP API `<name_prefix>-devai-mcp-domains`, `$default` → AWS_PROXY Lambda `devai_mcp_function_arn` (must exactly be `<env>-platform-mcp-resource`; operator and other names fail a precondition). Permission `AllowDevaiMcpApi` is scoped to `<MCP API execution ARN>/*/*`.
+- Created only when `devai_api_domains_enabled = true` and `devai_mcp_function_arn` is non-empty. Default: 0 resources.
+- Own ACM certificate `aws_acm_certificate.devai_mcp`, not a SAN on the api/oauth certificate: changing `subject_alternative_names` replaces that certificate, so the existing api/oauth resources would change.
+- Owner Gate: Apply with the ARN set, register `devai_mcp_domain_validation_records` in Cloudflare, wait for ISSUED, set `devai_mcp_certificate_issued = true` and Apply, then register the `devai_mcp_domain_target` CNAME in Cloudflare.
+- Rollback: set `devai_mcp_function_arn = ""` and Apply (removes all MCP resources; remove the Cloudflare CNAME too).
+
 ### Enablement order (Owner Gate)
 1. `devai_api_domains_enabled = true`, `devai_certificate_issued = false`. Read `devai_api_domain_validation_records`.
 2. Register the validation CNAMEs in Cloudflare. Wait for ISSUED.

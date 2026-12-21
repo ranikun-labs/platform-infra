@@ -391,3 +391,136 @@ output "devai_api_domain_targets" {
     oauth = aws_apigatewayv2_domain_name.devai_oauth[0].domain_name_configuration[0].target_domain_name
   }
 }
+
+# MCP host (RPL-523): mcp.devai.<domain> -> its own HTTP API, $default -> AWS_PROXY MCP resource Lambda. Same shape as the
+# oauth host. Off unless devai_api_domains_enabled = true AND devai_mcp_function_arn is set.
+# ACM: a separate certificate, not a SAN on aws_acm_certificate.devai_api. Changing subject_alternative_names forces a
+# replacement of that certificate (new ARN), which would also update the api/oauth domain names. A separate certificate
+# leaves the existing api/oauth resources untouched.
+
+variable "devai_mcp_domain_name" {
+  description = "Custom domain for the DevAI MCP Lambda ($default route). Must be a different host from the api and oauth hosts."
+  type        = string
+  default     = "mcp.devai.ranikunlabs.com"
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.devai_mcp_domain_name))
+    error_message = "devai_mcp_domain_name must be a lowercase hostname without scheme or path."
+  }
+}
+
+variable "devai_mcp_function_arn" {
+  description = "Lambda function ARN of the MCP resource function (DEV name <env>-platform-mcp-resource). Empty creates no MCP API, certificate, domain or permission."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.devai_mcp_function_arn == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$", var.devai_mcp_function_arn))
+    error_message = "devai_mcp_function_arn must be empty or an unqualified Lambda function ARN."
+  }
+}
+
+variable "devai_mcp_certificate_issued" {
+  description = "Set true only after the MCP ACM certificate is ISSUED (DNS validation registered in Cloudflare). Adds the MCP custom domain name and API mapping."
+  type        = bool
+  default     = false
+}
+
+locals {
+  devai_mcp_on          = var.devai_api_domains_enabled && var.devai_mcp_function_arn != "" ? 1 : 0
+  devai_mcp_domain_on   = local.devai_mcp_on == 1 && var.devai_mcp_certificate_issued ? 1 : 0
+  devai_mcp_allowed_arn = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.u10_lambda_functions.mcp_resource}"
+}
+
+resource "aws_acm_certificate" "devai_mcp" {
+  count             = local.devai_mcp_on
+  domain_name       = var.devai_mcp_domain_name
+  validation_method = "DNS"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_apigatewayv2_api" "devai_mcp" {
+  count                        = local.devai_mcp_on
+  name                         = "${var.name_prefix}-devai-mcp-domains"
+  protocol_type                = "HTTP"
+  description                  = "DevAI MCP entry point (mcp host only). RPL-523."
+  disable_execute_api_endpoint = true
+}
+
+resource "aws_apigatewayv2_stage" "devai_mcp_default" {
+  count       = local.devai_mcp_on
+  api_id      = aws_apigatewayv2_api.devai_mcp[0].id
+  name        = "$default"
+  auto_deploy = true
+
+  default_route_settings {
+    throttling_burst_limit = var.devai_throttle_burst_limit
+    throttling_rate_limit  = var.devai_throttle_rate_limit
+  }
+}
+
+resource "aws_apigatewayv2_integration" "devai_mcp" {
+  count                  = local.devai_mcp_on
+  api_id                 = aws_apigatewayv2_api.devai_mcp[0].id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = format(local.devai_lambda_invoke_uri, var.devai_mcp_function_arn)
+  payload_format_version = "2.0"
+  timeout_milliseconds   = 29000
+
+  lifecycle {
+    precondition {
+      condition     = var.devai_mcp_function_arn != var.devai_operator_function_arn
+      error_message = "devai_mcp_function_arn must not be the beta operator function. Operator has no API Gateway route."
+    }
+    precondition {
+      condition     = var.devai_mcp_function_arn == local.devai_mcp_allowed_arn
+      error_message = "devai_mcp_function_arn must exactly match the approved MCP function (<env>-platform-mcp-resource)."
+    }
+  }
+}
+
+resource "aws_apigatewayv2_route" "devai_mcp" {
+  count     = local.devai_mcp_on
+  api_id    = aws_apigatewayv2_api.devai_mcp[0].id
+  route_key = "$default"
+  target    = "integrations/${aws_apigatewayv2_integration.devai_mcp[0].id}"
+}
+
+resource "aws_lambda_permission" "devai_mcp" {
+  count         = local.devai_mcp_on
+  statement_id  = "AllowDevaiMcpApi"
+  action        = "lambda:InvokeFunction"
+  function_name = var.devai_mcp_function_arn
+  principal     = "apigateway.amazonaws.com"
+  # Scoped to the MCP API only.
+  source_arn = "${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/*"
+}
+
+resource "aws_apigatewayv2_domain_name" "devai_mcp" {
+  count       = local.devai_mcp_domain_on
+  domain_name = var.devai_mcp_domain_name
+
+  domain_name_configuration {
+    certificate_arn = aws_acm_certificate.devai_mcp[0].arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+}
+
+resource "aws_apigatewayv2_api_mapping" "devai_mcp" {
+  count       = local.devai_mcp_domain_on
+  api_id      = aws_apigatewayv2_api.devai_mcp[0].id
+  domain_name = aws_apigatewayv2_domain_name.devai_mcp[0].id
+  stage       = aws_apigatewayv2_stage.devai_mcp_default[0].id
+}
+
+output "devai_mcp_domain_validation_records" {
+  description = "ACM DNS validation records for the MCP host (Owner Gate, Cloudflare). Null while MCP is off."
+  value       = one(aws_acm_certificate.devai_mcp[*].domain_validation_options)
+}
+
+output "devai_mcp_domain_target" {
+  description = "Regional target for the MCP CNAME (Owner Gate). Null until devai_mcp_certificate_issued is true."
+  value       = local.devai_mcp_domain_on == 0 ? null : aws_apigatewayv2_domain_name.devai_mcp[0].domain_name_configuration[0].target_domain_name
+}
