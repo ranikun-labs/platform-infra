@@ -27,7 +27,7 @@ CALLERS = {
     "platform": WORKFLOWS / "dev-platform-plan.yml",
 }
 SECRET_FOR_ROOT = {"shared": "DEV_SHARED_TFVARS_JSON", "platform": "DEV_PLATFORM_TFVARS_JSON"}
-MAIN_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
+DEV_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/dev'"
 ROLE_VAR = "vars.DEV_TERRAFORM_CI_ROLE_ARN"
 PLAN_ROLE_VAR = "vars.DEV_PLAN_ROLE_ARN"
 
@@ -279,10 +279,10 @@ class TaskDefinitionSkipDestroyExemptionTest(unittest.TestCase):
 class CallerPlanJobTest(unittest.TestCase):
     """The plan job lives in each caller, runs in environment dev-plan, and is the only job that reads the tfvars secret."""
 
-    def test_plan_job_is_gated_to_a_main_push_in_dev_plan(self):
+    def test_plan_job_is_gated_to_a_dev_push_in_dev_plan(self):
         for root, path in CALLERS.items():
             plan = jobs(read(path))["plan"]
-            self.assertIn(MAIN_PUSH, plan, root)
+            self.assertIn(DEV_PUSH, plan, root)
             self.assertIn("\n    environment: dev-plan\n", plan, root)
             self.assertIn("permissions:\n      contents: read\n      id-token: write", plan, root)
 
@@ -323,11 +323,11 @@ class CallerPlanJobTest(unittest.TestCase):
         for block in (shared, platform):
             self.assertIn("allow_destroy: 'false'", block)
 
-    def test_apply_job_calls_the_reusable_apply_after_plan_and_only_on_main_push(self):
+    def test_apply_job_calls_the_reusable_apply_after_plan_and_only_on_dev_push(self):
         for root, path in CALLERS.items():
             apply = jobs(read(path))["apply"]
             self.assertIn("needs: plan", apply, root)
-            self.assertIn(MAIN_PUSH, apply, root)
+            self.assertIn(DEV_PUSH, apply, root)
             self.assertIn("uses: ./.github/workflows/dev-terraform-apply.yml", apply, root)
             self.assertIn("plan_key: ${{ needs.plan.outputs.plan_key }}", apply, root)
             self.assertIn("plan_sha256: ${{ needs.plan.outputs.plan_sha256 }}", apply, root)
@@ -354,7 +354,7 @@ class ReusableApplyTest(unittest.TestCase):
     def test_apply_is_the_only_job_and_uses_the_approval_environment(self):
         self.assertEqual(list(jobs(self.text)), ["apply"])
         self.assertIn("\n    environment: dev-infra-apply\n", self.job)
-        self.assertIn(MAIN_PUSH.replace(" && github.repository == 'ranikun-labs/platform-infra'", ""), self.job)
+        self.assertIn(DEV_PUSH.replace(" && github.repository == 'ranikun-labs/platform-infra'", ""), self.job)
 
     def test_inputs_are_the_plan_reference_not_secrets(self):
         self.assertIn("      plan_key:\n", self.text)
@@ -559,7 +559,7 @@ class CallerChangeGateTest(unittest.TestCase):
             self.assertIn("has_changes: ${{ steps.plan.outputs.has_changes }}", plan, root)
             apply = jobs(text)["apply"]
             self.assertIn("needs.plan.outputs.has_changes == 'true'", apply, root)
-            self.assertIn(MAIN_PUSH, apply, root)
+            self.assertIn(DEV_PUSH, apply, root)
 
     def test_callers_rerun_the_plan_paths_when_the_decision_script_changes(self):
         for root, path in CALLERS.items():
@@ -1406,6 +1406,132 @@ class ApplyLogUploadOrderTest(unittest.TestCase):
         self.assertIn("폐기", self.upload)
         self.assertIn("job 종료 시", self.upload)
         self.assertNotIn("저장했다", self.upload)
+
+
+
+def run_gate_with_allowance(plan, addresses, policy="block"):
+    """Run the gate on a plan-shaped object with explicit exact-address delete allowances (dev-terraform only)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan.json"
+        path.write_text(json.dumps(plan))
+        return subprocess.run(
+            ["bash", str(GATE), str(path), *addresses],
+            env={"PATH": os.environ["PATH"], "DESTROY_POLICY": policy, "NAT_FREE": "false"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+def change(address, actions, before=None, after=None):
+    return {"address": address, "type": address.split(".")[0], "change": {"actions": actions, "before": before, "after": after}}
+
+
+LAMBDA = "aws_lambda_function.identity"
+ROUTE = 'aws_apigatewayv2_route.identity["ANY /{proxy+}"]'
+
+
+class ExactAddressDeleteAllowanceTest(unittest.TestCase):
+    """Explicit allowance: exactly one planned delete-only address may be deleted. Everything else stays blocked."""
+
+    def test_allowed_exact_delete_only_plan_passes_and_names_the_address(self):
+        plan = {"resource_changes": [change(ROUTE, ["delete"], before={"route_key": "ANY /{proxy+}"}, after=None)]}
+        result = run_gate_with_allowance(plan, [ROUTE])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Destructive changes (delete or replace): 0", result.stdout)
+        self.assertIn(f"Allowed delete address: {ROUTE}", result.stdout)
+        self.assertIn("exempt: explicit delete allowance", result.stdout)
+
+    def test_allowance_does_not_cover_another_unlisted_delete(self):
+        plan = {"resource_changes": [
+            change(ROUTE, ["delete"]),
+            change(LAMBDA, ["delete"]),
+        ]}
+        result = run_gate_with_allowance(plan, [ROUTE])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+        self.assertIn("Blocked: plan deletes or replaces 1", result.stderr)
+
+    def test_allowed_address_that_is_a_replace_fails_and_is_not_a_delete_allowance(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete", "create"], before={"n": 1}, after={"n": 2})]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a planned delete-only change", result.stderr)
+
+    def test_replace_elsewhere_still_blocks_when_a_delete_is_allowed(self):
+        plan = {"resource_changes": [
+            change(ROUTE, ["delete"]),
+            change("aws_dynamodb_table.identity", ["delete", "create"]),
+        ]}
+        result = run_gate_with_allowance(plan, [ROUTE])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+
+    def test_address_absent_from_plan_fails_so_a_typo_cannot_pass(self):
+        plan = {"resource_changes": [change(ROUTE, ["delete"])]}
+        result = run_gate_with_allowance(plan, ['aws_apigatewayv2_route.identity["ANY /typo"]'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a planned delete-only change", result.stderr)
+
+    def test_prefix_of_a_planned_address_does_not_match(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete"])]}
+        result = run_gate_with_allowance(plan, ["aws_lambda_function"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a planned delete-only change: aws_lambda_function", result.stderr)
+
+    def test_wildcard_and_empty_addresses_are_rejected_before_any_match(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete"])]}
+        for bad in ("aws_lambda_function.*", "", "aws_lambda_function.identity\n"):
+            with self.subTest(address=bad):
+                result = run_gate_with_allowance(plan, [bad])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("Destructive changes", result.stdout)
+
+    def test_allowance_on_an_in_place_update_fails(self):
+        plan = {"resource_changes": [change(LAMBDA, ["update"], before={"n": 1}, after={"n": 2})]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+
+    def test_no_allowance_keeps_the_plain_block(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete"])]}
+        result = run_gate_with_allowance(plan, [])
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Allowed delete address", result.stdout)
+
+
+
+class R1RegressionTest(unittest.TestCase):
+    """Review R1: option-like values never reach jq as options, and deposed objects are never covered by an allowance."""
+
+    def test_option_like_addresses_are_rejected_before_jq(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete"])]}
+        for bad in ("-e", "--jsonargs", "-- x", "-"):
+            with self.subTest(address=bad):
+                result = run_gate_with_allowance(plan, [bad])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("Destructive changes", result.stdout)
+
+    def test_deposed_delete_is_not_covered_by_an_allowance_and_still_blocks(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        plan = {"resource_changes": [change(LAMBDA, ["delete"]), deposed]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+
+    def test_deposed_only_delete_fails_the_allowance_check(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        plan = {"resource_changes": [deposed]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a planned delete-only change", result.stderr)
+
+    def test_deposed_delete_without_allowance_is_blocked(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        result = run_gate_with_allowance({"resource_changes": [deposed]}, [])
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == "__main__":

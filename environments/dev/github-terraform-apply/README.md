@@ -10,8 +10,8 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 | Role (repo variable) | Used by | Trust `sub` (GitHub environment) | Permissions |
 | --- | --- | --- | --- |
-| DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
-| DEV CI | `apply` job after approval (`dev-infra-apply`, main only) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
+| DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes). 후속 변경(RPL-499): 트리거 기준은 `dev`로 바뀐다. 전환 순서와 동결 구간은 `docs/dev-terraform-operator.md` | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
+| DEV CI | `apply` job after approval (`dev-infra-apply`, main only until the operations session changes the environment policy to `dev`; 후속 변경 RPL-499) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
 | GitHub repo settings state (`ranikun-dev-github-settings-state`, `dev-github-settings` environment) | settings state read/write (`dev/github-repo-settings`), and the approved settings plan files under `plans/github-settings/` (Put and Get only, platform-infra#68) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-github-settings` | Inline policy only: state object and lock, own-prefix ListBucket, `plans/github-settings/*` Put and Get |
 | DEV plan-only (`ranikun-dev-terraform-plan`, RPL-499, DEV only) | `plan` job after the workflow switch (`dev-plan`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess, with explicit Deny on IAM writes, `sts:AssumeRole`, state writes, reads outside the state keys, data-body reads and secret/SSM values. Allowed: state read, lock write, `plans/` write |
 
@@ -22,8 +22,8 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 
 **Required before the role is used (Owner settings in GitHub):**
 
-1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the approval path.
-2. `dev-plan`: deployment branch policy = `main` only, and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
+1. `dev-infra-apply`: deployment branch policy = `main` only, required reviewer = Owner. 후속 변경(RPL-499): 운영 세션이 `dev`로 바꾼다(DEC-085 티켓). 워크플로 전환만으로는 바뀌지 않는다. 이 정책이 `main`인 동안 `dev` 실행은 거부된다. An environment sub has no ref in it, so this policy is the only thing that keeps other branches and pull requests out of the approval path.
+2. `dev-plan`: deployment branch policy = `main` only (후속 변경 RPL-499: 운영 세션이 `dev`로 바꾼다, DEC-085 티켓), and required reviewer = Owner (recommended; see Known limits). Without the reviewer, any change that reaches `main` runs with the administrator role and no approval.
 3. `dev-plan` holds the tfvars secrets (`DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, same names, values set separately per environment, configuration values only). Delete the copies in `dev-plan-pr` (Owner): no job reads them now.
 
 ## Plan-only role (RPL-499, DEV only)

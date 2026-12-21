@@ -41,6 +41,11 @@ UPDATE_PLAN = {"resource_changes": [{"address": "aws_lambda_function.identity", 
                                      "change": {"actions": ["update"], "before": {"memory_size": 256}, "after": {"memory_size": 7319}}}]}
 DELETE_PLAN = {"resource_changes": [{"address": "aws_lambda_function.identity", "type": "aws_lambda_function",
                                      "change": {"actions": ["delete"], "before": {"memory_size": 256}, "after": None}}]}
+ROUTE = 'aws_apigatewayv2_route.identity["ANY /{proxy+}"]'
+APPROVAL = "RPL-450"
+ALLOWED_ROUTE_DELETE_PLAN = {"resource_changes": [{"address": ROUTE, "type": "aws_apigatewayv2_route",
+                                                   "change": {"actions": ["delete"], "before": {"route_key": "ANY /{proxy+}"}, "after": None}}]}
+ALLOWED_ROUTE_PLUS_LAMBDA_DELETE_PLAN = {"resource_changes": ALLOWED_ROUTE_DELETE_PLAN["resource_changes"] + DELETE_PLAN["resource_changes"]}
 REPLACE_PLAN = {"resource_changes": [{"address": "aws_dynamodb_table.identity", "type": "aws_dynamodb_table",
                                       "change": {"actions": ["delete", "create"], "before": {"name": "old"}, "after": {"name": "new"}}}]}
 
@@ -68,6 +73,7 @@ class DevTerraformScriptTest(unittest.TestCase):
             "DEV_STATE_REGION": "ap-northeast-2",
             "STUB_LOG": str(self.log),
             "STUB_SHOW_JSON": str(self.show_json),
+            "DEV_TERRAFORM_AUDIT_LOG": str(self.tmp / "audit.jsonl"),
         }
 
     def test_plan_passes_committed_pinned_vars_last(self):
@@ -122,6 +128,131 @@ class DevTerraformScriptTest(unittest.TestCase):
         self.assertIn("aws_lambda_function.identity | update", result.stdout)
         self.assertNotIn("7319", result.stdout + result.stderr)
         self.assertTrue((self.plans / "identity.tfplan.dev-context").is_file())
+
+    def test_allowance_for_an_exact_delete_is_recorded_and_applied_after_a_gate_recheck(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Allowed delete address: {ROUTE}", result.stdout)
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        context = (self.plans / "identity.tfplan.dev-context").read_text().splitlines()
+        self.assertEqual(context[-3], digest)
+        self.assertEqual(context[-2], f"allow-delete-address {ROUTE}")
+        self.assertEqual(context[-1], f"approval-ref {APPROVAL}")
+        apply = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(apply.returncode, 0, apply.stderr)
+        self.assertTrue(self.applied())
+
+    def test_allowance_for_an_address_missing_from_the_plan_fails_and_removes_the_plan(self):
+        self.show_json.write_text(json.dumps(DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(plan.exists())
+        self.assertFalse((self.plans / "identity.tfplan.dev-context").exists())
+
+    def test_allowance_does_not_cover_an_extra_delete_in_the_same_plan(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_PLUS_LAMBDA_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(plan.exists())
+
+    def test_wildcard_or_missing_value_is_rejected_before_any_terraform_call(self):
+        for args in (["--allow-delete-address", 'aws_apigatewayv2_route.identity[*]'], ["--allow-delete-address"], ["--allow-something", ROUTE]):
+            with self.subTest(args=args):
+                result = self.run_script("plan", "identity-lambda", str(self.plans / "x.tfplan"), *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.log.exists())
+
+    def test_apply_refuses_a_context_with_an_unrecognized_extra_line(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        context = self.plans / "identity.tfplan.dev-context"
+        context.write_text(context.read_text() + "extra-line\n")
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        result = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.applied())
+
+    def test_apply_regates_the_reviewed_bytes_and_blocks_a_plan_that_gained_a_delete(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_PLUS_LAMBDA_DELETE_PLAN))
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        result = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(self.applied())
+
+    def test_allowance_without_approval_ref_fails_before_any_terraform_call(self):
+        plan = self.plans / "identity.tfplan"
+        result = self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(plan.exists())
+
+    def test_approval_ref_without_an_allowance_is_rejected(self):
+        result = self.run_script("plan", "identity-lambda", str(self.plans / "identity.tfplan"), "--approval-ref", APPROVAL)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.log.exists())
+
+    def test_apply_rejects_a_context_whose_address_list_no_longer_matches_the_plan(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        context = self.plans / "identity.tfplan.dev-context"
+        context.write_text(context.read_text().replace(ROUTE, 'aws_apigatewayv2_route.identity["ANY /other"]'))
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        result = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a planned delete-only change", result.stderr)
+        self.assertFalse(self.applied())
+
+    def test_audit_line_records_root_addresses_approval_and_digest_without_account(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        self.assertEqual(self.run_script("apply", "identity-lambda", str(plan), digest).returncode, 0)
+        records = [json.loads(line) for line in (self.tmp / "audit.jsonl").read_text().splitlines()]
+        self.assertEqual([r["result"] for r in records], ["planned", "apply-requested", "applied"])
+        self.assertEqual(records[0]["allow_delete_addresses"], [ROUTE])
+        self.assertEqual(records[0]["approval_ref"], APPROVAL)
+        self.assertEqual(records[0]["plan_sha256"], digest)
+        self.assertEqual(records[0]["root"], "identity-lambda")
+        self.assertNotIn(ACCOUNT, (self.tmp / "audit.jsonl").read_text())
+
+    def test_audit_log_inside_the_repository_is_refused(self):
+        env = {**self.env, "DEV_TERRAFORM_AUDIT_LOG": str(REPO / "audit-test.jsonl")}
+        result = subprocess.run(["bash", str(SCRIPT), "plan", "shared", str(self.plans / "s.tfplan")], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((REPO / "audit-test.jsonl").exists())
+
+    def test_option_like_address_is_rejected_by_the_wrapper_before_terraform(self):
+        for bad in ("-e", "--jsonargs"):
+            with self.subTest(address=bad):
+                result = self.run_script("plan", "identity-lambda", str(self.plans / "x.tfplan"), "--allow-delete-address", bad, "--approval-ref", APPROVAL)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(self.log.exists())
+
+    def test_apply_rejects_a_delete_plan_when_the_allowance_lines_are_removed_from_the_context(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        context = self.plans / "identity.tfplan.dev-context"
+        base = context.read_text().splitlines()[:6]
+        context.write_text("\n".join(base) + "\n")
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        result = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Reviewed plan does not pass the destroy gate", result.stderr)
+        self.assertFalse(self.applied())
+
+    def applied(self):
+        return any(" apply " in f" {line} " for line in self.log.read_text().splitlines())
 
     def run_script(self, *args):
         return subprocess.run(

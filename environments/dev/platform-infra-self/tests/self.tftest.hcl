@@ -251,12 +251,19 @@ run "invalid_source_sha_rejected" {
   ]
 }
 
-run "stage3_rejected_without_owner_approval" {
+run "stage3_default_branch_is_dev" {
   command = plan
 
   variables {
     stage          = 3
     dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
   }
 
   override_data {
@@ -274,8 +281,117 @@ run "stage3_rejected_without_owner_approval" {
     target = github_branch_default.this
   }
 
+  assert {
+    condition     = github_branch_default.this.branch == "dev"
+    error_message = "stage 3 기본 브랜치는 dev여야 한다(RPL-499 Owner 승인)."
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1
+    error_message = "stage 3은 dev 브랜치와 protect-dev가 관리 대상이어야 한다(선행 조건)."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 0
+    error_message = "stage 3에서도 protect-develop은 관리되지 않아야 한다(4단계 전)."
+  }
+}
+
+run "stage3_main_moved_after_dev_created_still_plans" {
+  command = plan
+
+  variables {
+    stage          = 3
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  # main이 생성 시점 SHA에서 움직였다(음성 조건). stage 3은 main 이동으로 막지 않는다. dev는 이미 생성됐다.
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "1111111111111111111111111111111111111111"
+    }
+  }
+
+  override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "dev"
+    error_message = "main이 움직여도 stage 3 기본 브랜치는 dev여야 한다."
+  }
+}
+
+run "stage3_dev_missing_blocks_create_and_default" {
+  command = plan
+
+  variables {
+    stage          = 3
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
+  # dev가 없을 때의 빈 조회 결과(음성 조건). 빈 sha는 github_branch.dev 생성과 기본 브랜치 전환을 모두 막아야 한다.
+  override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = ""
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  # github_branch_default는 depends_on로 github_branch.dev 뒤에 있어 평가되지 않는다(실패 전파). 기본 브랜치 전환도 막힌다.
   expect_failures = [
-    var.stage,
+    github_branch.dev,
+  ]
+}
+
+run "stage2_main_moved_is_rejected" {
+  command = plan
+
+  variables {
+    stage          = 2
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "1111111111111111111111111111111111111111"
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    github_branch.dev,
   ]
 }
 

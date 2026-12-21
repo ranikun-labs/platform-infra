@@ -4,7 +4,7 @@ name: DEV Terraform gated apply of the reviewed plan
 # This workflow does not read any environment secret. It needs only the role variable and the plan object reference.
 #
 # The GitHub environment dev-infra-apply is the approval gate, and the only job that applies. It runs only on a push to
-# main. It downloads the reviewed plan object from the state bucket, checks its SHA-256 against the plan job output, and
+# dev. It downloads the reviewed plan object from the state bucket, checks its SHA-256 against the plan job output, and
 # applies that file. No re-plan.
 #
 # Why a reusable workflow for apply: the apply logic is the same for both roots, so it lives in one place.
@@ -32,8 +32,8 @@ permissions: {}
 jobs:
   apply:
     name: Apply reviewed DEV ${{ inputs.root }} plan
-    # Main push only. Pull requests and workflow_dispatch never get AWS credentials (2026-12-08 C안).
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    # Dev push only. Pull requests and workflow_dispatch never get AWS credentials (2026-12-08 C안).
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     environment: dev-infra-apply
     permissions:

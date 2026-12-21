@@ -4,13 +4,42 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: dev-terraform plan ROOT PLAN_FILE | apply ROOT PLAN_FILE REVIEWED_SHA256' >&2
+  echo 'Usage: dev-terraform plan ROOT PLAN_FILE [--allow-delete-address EXACT_ADDRESS --approval-ref APPROVAL_REF]... | apply ROOT PLAN_FILE REVIEWED_SHA256' >&2
   echo 'Required environment: DEV_AWS_ACCOUNT_ID DEV_AWS_ROLE_NAME DEV_STATE_BUCKET DEV_STATE_REGION' >&2
   exit 2
 }
 [[ $# -ge 3 ]] || usage
 operation=$1 root=$2 plan_file=$3
-case "$operation:$#" in plan:3|apply:4) ;; *) usage ;; esac
+# Exact-address delete allowance (plan only). Each address must be a planned delete-only change; the gate rejects the rest.
+# No wildcards, prefixes, or environment variables. Accepted addresses are written to the plan context.
+allow_addresses=()
+approval_ref=''
+validate_allow_address() {
+  case "$1" in ''|*'*'*) echo 'Allowed delete address must be an exact, non-empty address without wildcards' >&2; exit 2 ;; esac
+  [[ $1 != *[[:cntrl:]]* ]] || { echo 'Allowed delete address contains a control character' >&2; exit 2; }
+  [[ $1 =~ ^[A-Za-z_] ]] || { echo 'Allowed delete address must start with a Terraform resource type' >&2; exit 2; }
+}
+case "$operation" in
+  plan)
+    shift 3
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --allow-delete-address) [[ $# -ge 2 ]] || usage; validate_allow_address "$2"; allow_addresses+=("$2") ;;
+        --approval-ref) [[ $# -ge 2 && -z $approval_ref ]] || usage; approval_ref=$2 ;;
+        *) usage ;;
+      esac
+      shift 2
+    done
+    # The approval reference (Jira key or decision ID) is required with any address allowance, and only with one.
+    if ((${#allow_addresses[@]})); then
+      [[ $approval_ref =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo '--approval-ref is required with --allow-delete-address (Jira key or decision ID)' >&2; exit 2; }
+    elif [[ -n $approval_ref ]]; then
+      echo '--approval-ref is only valid with --allow-delete-address' >&2; exit 2
+    fi
+    ;;
+  apply) [[ $# -eq 4 ]] || usage ;;
+  *) usage ;;
+esac
 case "$root" in shared|platform|carelog|finance|identity-lambda) ;; *) usage ;; esac
 : "${DEV_AWS_ACCOUNT_ID:?DEV_AWS_ACCOUNT_ID is required}"
 : "${DEV_AWS_ROLE_NAME:?DEV_AWS_ROLE_NAME is required}"
@@ -25,6 +54,20 @@ for name in ${!TF_CLI_ARGS@}; do unset "$name"; done
 export TF_IN_AUTOMATION=1 TF_INPUT=0 TF_WORKSPACE=default TF_VAR_aws_account_id="$DEV_AWS_ACCOUNT_ID"
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 root_dir="$repo/environments/dev/$root"
+# Append-only local audit log, kept outside the repository. Override with DEV_TERRAFORM_AUDIT_LOG (must be outside the repo).
+audit_file=${DEV_TERRAFORM_AUDIT_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/dev-terraform/audit.jsonl}
+case "$audit_file" in "$repo/"*) echo 'DEV_TERRAFORM_AUDIT_LOG must be outside the repository' >&2; exit 2 ;; esac
+# audit RESULT PLAN_SHA256 -> one JSON line (no account, role or ARN) and one stdout summary line. Fails closed on write error.
+audit() {
+  local addrs ts line
+  addrs=$(jq -cn --args '$ARGS.positional' ${allow_addresses[@]+"${allow_addresses[@]}"}) || return 1
+  printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  line=$(jq -cn --arg ts "$ts" --arg op "$operation" --arg root "$root" --arg result "$1" --arg digest "$2" \
+    --arg approval "$approval_ref" --argjson allow "$addrs" \
+    '{ts:$ts, op:$op, root:$root, allow_delete_addresses:$allow, approval_ref:$approval, plan_sha256:$digest, result:$result}') || return 1
+  mkdir -p -- "$(dirname -- "$audit_file")" && printf '%s\n' "$line" >> "$audit_file" || return 1
+  echo "dev-terraform audit: op=$operation root=$root result=$1 allow=${#allow_addresses[@]} approval_ref=${approval_ref:-none} sha256=${2:-none}"
+}
 # Resolve the parent directory before any AWS or backend operation.
 [[ $(basename -- "$plan_file") == *.tfplan ]] || { echo 'Plan filename must end in .tfplan' >&2; exit 2; }
 plan_dir=$(cd -- "$(dirname -- "$plan_file")" && pwd -P) || { echo 'Plan directory must exist' >&2; exit 2; }
@@ -59,14 +102,21 @@ if [[ $operation == plan ]]; then
   # Same deletion gate as CI (.github/scripts/plan_destroy_gate.sh, DESTROY_POLICY=block). It reads the plan JSON
   # and prints addresses, actions and attribute NAMES only. A blocked plan is removed so it cannot be applied.
   terraform -chdir="$root_dir" show -json -no-color "$plan_path" > "$work/plan.json"
-  if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/plan.json"; then
+  if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/plan.json" ${allow_addresses[@]+"${allow_addresses[@]}"}; then
     rm -f -- "$plan_path"
+    audit blocked none || true
     echo 'Plan blocked by the destroy gate; the plan file was removed and no plan context was written' >&2
     exit 1
   fi
   digest=$(sha256_of "$plan_path")
   digest=${digest%% *}
   printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "$digest" > "${plan_path}.dev-context"
+  # Accepted exact addresses are recorded after the six base lines; a plan without them writes the base lines only.
+  if ((${#allow_addresses[@]})); then
+    printf 'allow-delete-address %s\n' "${allow_addresses[@]}" >> "${plan_path}.dev-context"
+    printf 'approval-ref %s\n' "$approval_ref" >> "${plan_path}.dev-context"
+  fi
+  audit planned "$digest" || { rm -f -- "$plan_path" "${plan_path}.dev-context"; echo 'Audit log write failed; plan removed' >&2; exit 1; }
   printf 'Review the saved plan privately, then confirm this SHA-256 when applying:\n%s\n' "$digest"
 else
   digest=$4
@@ -74,10 +124,49 @@ else
   [[ -f ${plan_file}.dev-context && ! -L ${plan_file}.dev-context ]] || { echo 'Plan context is missing' >&2; exit 1; }
   digest=$(lower_hex "$digest")
   expected_context=$(printf '%s\n' "$root" "$DEV_AWS_ACCOUNT_ID" "$DEV_AWS_ROLE_NAME" "$DEV_STATE_BUCKET" "$DEV_STATE_REGION" "$digest")
-  [[ $(cat -- "${plan_file}.dev-context") == "$expected_context" ]] || { echo 'Plan context does not match this root, identity or backend' >&2; exit 1; }
+  context_text=$(cat -- "${plan_file}.dev-context")
+  # The base six lines must match exactly. Anything after them must be only recorded allowance lines.
+  [[ $context_text == "$expected_context"* ]] || { echo 'Plan context does not match this root, identity or backend' >&2; exit 1; }
+  extra=${context_text#"$expected_context"}
+  allow_addresses=()
+  approval_ref=''
+  approval_lines=0
+  if [[ -n $extra ]]; then
+    [[ $extra == $'\n'* ]] || { echo 'Plan context does not match this root, identity or backend' >&2; exit 1; }
+    extra=${extra#$'\n'}
+    while IFS= read -r line; do
+      case "$line" in
+        'allow-delete-address '*) validate_allow_address "${line#allow-delete-address }"; allow_addresses+=("${line#allow-delete-address }") ;;
+        'approval-ref '*) approval_ref=${line#approval-ref }; approval_lines=$((approval_lines + 1)) ;;
+        *) echo 'Plan context contains an unrecognized line' >&2; exit 1 ;;
+      esac
+    done <<< "$extra"
+    # An allowance needs exactly one approval reference, and an approval reference needs an allowance.
+    if ((${#allow_addresses[@]})); then
+      [[ $approval_lines -eq 1 && $approval_ref =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo 'Plan context approval reference is missing or invalid' >&2; exit 1; }
+    else
+      echo 'Plan context has an approval reference without an address allowance' >&2; exit 1
+    fi
+  fi
   # Apply the copied bytes that were verified, not a path that could be replaced afterward.
   cp -- "$plan_file" "$work/reviewed.tfplan"
   actual_digest=$(sha256_of "$work/reviewed.tfplan")
   [[ ${actual_digest%% *} == "$digest" ]] || { echo 'Plan digest does not match the reviewed SHA-256' >&2; exit 1; }
-  terraform -chdir="$root_dir" apply -input=false "$work/reviewed.tfplan"
+  # Always re-run the destroy gate on the exact reviewed bytes. With no recorded allowance this is the plain block
+  # decision, so removing allowance lines from the context cannot skip the check.
+  if ((${#allow_addresses[@]})); then
+    echo 'Explicit delete allowance from the plan context:'
+    for addr in "${allow_addresses[@]}"; do echo "Allowed delete address: $addr"; done
+  fi
+  terraform -chdir="$root_dir" show -json -no-color "$work/reviewed.tfplan" > "$work/reviewed.json"
+  if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/reviewed.json" ${allow_addresses[@]+"${allow_addresses[@]}"}; then
+    audit rejected "$digest" || true
+    echo 'Reviewed plan does not pass the destroy gate with its recorded allowance' >&2; exit 1
+  fi
+  audit apply-requested "$digest" || { echo 'Audit log write failed; apply not started' >&2; exit 1; }
+  if ! terraform -chdir="$root_dir" apply -input=false "$work/reviewed.tfplan"; then
+    audit apply-failed "$digest" || true
+    exit 1
+  fi
+  audit applied "$digest" || true
 fi
