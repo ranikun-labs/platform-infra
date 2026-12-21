@@ -21,10 +21,12 @@ export const SPOOF_HEADERS = Object.freeze({
 export const LOGIN_LIMIT_WARNING = '주의: 이 IP가 60초 동안 로그인 제한됨 (session/login 한도 초과 상태가 60초간 유지될 수 있다)';
 // 한도 probe 본문: 형식이 맞는 JSON, 존재하지 않는 loginId. 실제 계정이 아니므로 잠금 대상이 없다.
 // ID를 7개로 나눠 돌려 한 계정에 한 창(window) 안에서 4회를 넘기지 않게 한다.
+// loginId 규칙은 [a-z0-9._-], 4~32자다. 규칙을 어기면 서버가 400을 돌려 probe 판정이 달라진다(DEV 실측, RPL-450).
 export const LOGIN_PROBE_LOGIN_IDS = Object.freeze(
-  Array.from({ length: 7 }, (_, i) => `probe-nonexistent-${i + 1}@example.invalid`),
+  Array.from({ length: 7 }, (_, i) => `probe-nx-${i + 1}`),
 );
-export const LOGIN_PROBE_PASSWORD = 'not-a-real-password';
+export const LOGIN_ID_PATTERN = /^[a-z0-9._-]{4,32}$/;
+export const LOGIN_PROBE_PASSWORD = 'not-a-real-password-1';
 export const GOOGLE_DISABLED_NOTE =
   'Google 비활성(PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED=false 가정): 컨트롤러 Bean이 없어 Spring 404가 정상이다. Google을 켠 환경에서 --google-enabled 로 다시 본다';
 

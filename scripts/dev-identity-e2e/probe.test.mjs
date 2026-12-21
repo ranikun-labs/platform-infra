@@ -10,6 +10,7 @@ import {
   DEV_FE_ORIGIN,
   GOOGLE_DISABLED_NOTE,
   LOGIN_PROBE_LOGIN_IDS,
+  LOGIN_PROBE_PASSWORD,
   LOGIN_WINDOW_WAIT_MS,
   ProbeConfigError,
   buildChecks,
@@ -376,6 +377,13 @@ test('정규화 점 세그먼트 두 건은 fetch가 보낼 수 없으므로 NOT
 });
 
 // --- RPL-450 보정: 중복 슬래시 경계 상호참조, Google 404 근거, 공유 버킷, 전송기 ---
+
+test('probe loginId는 서버 규칙 [a-z0-9._-] 4~32자를 지킨다(어기면 400으로 판정이 틀어진다)', () => {
+  for (const id of LOGIN_PROBE_LOGIN_IDS) {
+    assert.match(id, /^[a-z0-9._-]{4,32}$/, `규칙 위반 loginId: ${id}`);
+  }
+  assert.match(LOGIN_PROBE_PASSWORD, /^.{8,}$/);
+});
 
 test('중복 슬래시 경계: CSRF는 403만 PASS, 2xx는 FAIL, 그 밖은 WARN', () => {
   assert.equal(judgeDoubleSlashCsrf(resp(403)).result, 'PASS');
