@@ -9,6 +9,8 @@
 DEV Terraform의 AWS 역할을 1개(`ranikun-dev-terraform-ci`)로 합치고, 권한은 `AdministratorAccess` 1개로 둔다.
 AWS 자격을 받는 실행은 두 가지뿐이다. Pull request 실행은 AWS 자격을 받지 않는다.
 
+> 후속 변경(RPL-499, 2026-12-21): 아래 "main"은 전환 전 기준이다. 트리거 기준은 `dev`로 바뀌고, environment 배포 브랜치 정책은 운영 세션이 `dev`로 바꾼다(DEC-085). 결정 본문은 바꾸지 않았다. 순서와 동결 구간은 `docs/dev-terraform-operator.md`.
+
 - AWS 자격 경로 (main 전용)
   - `dev-plan`: main push에서만 plan job이 쓴다. 상태 잠금과 `plans/` 쓰기를 한다.
   - `dev-infra-apply`: main push에서 plan이 끝난 뒤, Owner 승인 후에만 apply job이 쓴다.

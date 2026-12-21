@@ -43,7 +43,7 @@ terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner가 확인한 ma
 - `dev_source_sha`는 stage 2 이상에서 필수다. stage 1에서는 넣지 않아도 된다.
 
 - `<DEV state 버킷 이름>`, `<버킷 리전>`은 `environments/dev/github-repo-settings`의 CI init 값을 Owner가 확인해 넣는다. 이 문서와 커밋에는 계정 ID를 쓰지 않는다.
-- `stage`는 1~4다. 한 번에 한 단계만 올리고 단계 사이에 실제 GitHub 상태를 읽어 확인한다.
+- `stage`는 1~4다(validation은 1~3만 허용). 한 번에 한 단계만 올린다. 1에서 3으로 직접 올리지 않는다(2 적용 뒤에 3). 이 순서는 문서 절차다. state를 읽는 강제는 Terraform 입력으로 할 수 없다. 3단계 precondition은 dev 브랜치 존재만 GitHub에서 확인한다.
 
 ## 4. 단계 (stage)
 
@@ -69,45 +69,15 @@ gh api repos/ranikun-labs/platform-infra/rulesets --jq '.[] | [.id,.name,.target
 gh api repos/ranikun-labs/platform-infra/rulesets/28547545 --jq '{enforcement, include: .conditions.ref_name.include}'
 gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 ```
+### 3단계 직전 확인: 트리거 기준이 dev로 바뀌었는지 (RPL-499)
 
-### 3차 전 확인: dev 병합이 운영 Apply를 일으키지 않음
+3단계(기본 브랜치를 dev로 전환)는 아래 세 조건이 모두 참일 때만 실행한다. 하나라도 거짓이면 3단계를 실행하지 않고 Owner에게 되돌린다.
 
-3단계(기본 브랜치를 dev로 전환)를 하기 전에, dev에 대한 push·병합이 운영 Apply를 일으키지 않는다는 것을 확인한다. 근거는 `origin/main` 94d7e60 기준 정적 확인이다(2026-12-16).
+1. 트리거 기준이 dev다. `git grep -n "branches:" origin/dev -- .github/workflows`에서 DEV plan·apply 워크플로가 `[dev]`이고, `git grep -n "refs/heads/main" origin/dev -- .github/workflows/dev-platform-plan.yml .github/workflows/dev-shared-plan.yml .github/workflows/dev-terraform-apply.yml`가 비어 있다.
+2. 배포 브랜치 정책이 dev다. 운영 세션이 `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책을 `dev`로 바꿨다(DEC-085, 티켓 요청. 이 저장소 코드는 바꾸지 않는다). 확인은 운영 세션에서 한다.
+3. 기존 main push 경로가 끝났다. 승격(dev → main) 이후 `main` push는 DEV Apply를 일으키지 않는다.
 
-| 워크플로 | 트리거 | 운영 AWS 자격 | dev push·병합 시 실행 |
-| --- | --- | --- | --- |
-| dev-platform-plan.yml | push, `branches: [main]` | plan·apply job의 `if`에 `refs/heads/main` | 아니오 |
-| dev-shared-plan.yml | push, `branches: [main]`, workflow_dispatch | plan·apply job의 `if`에 `refs/heads/main` | 아니오 |
-| dev-terraform-apply.yml | workflow_call 전용 | job `if`가 push && `refs/heads/main` | 아니오 |
-| dev-github-settings-plan.yml | pull_request(paths 필터), workflow_dispatch | plan job `if`가 workflow_dispatch && `refs/heads/main` | pull_request는 validate만 실행(자격 없음). plan은 건너뜀 |
-| dev-github-settings-apply.yml | workflow_dispatch 전용 | 두 job `if`가 `refs/heads/main` | 아니오 |
-| terraform-validate.yml | pull_request, push(모든 브랜치) | 없음(fmt·validate·test만) | **예. 자격 없는 검사만 실행** |
-| dev-ecs-release.yml | workflow_call 전용(제품 저장소가 호출) | 호출한 쪽 설정에 따름 | 아니오(이 저장소의 dev push로는 실행되지 않음) |
-
-결론:
-- dev push·병합 때 돌아가는 것은 자격 없는 terraform-validate뿐이다.
-- 3단계 뒤에는 기본 브랜치가 dev가 되므로, workflow_dispatch 기본 ref도 dev가 된다. main 전용 job은 그 ref에서 건너뛴다(skip). 운영자는 반드시 `ref=main`을 지정해 실행한다. 지정하지 않으면 운영 plan·apply가 실행되지 않는다(실패 방식이 아니라 건너뛰기다).
-- dev-shared-plan을 수동(workflow_dispatch)으로 실행하는 것은 진단용이며 실제 Plan·Apply가 아니다.
-- 실제 Plan·Apply는 main push 조건에서만 실행된다.
-- 이 확인은 3차 직전에 다시 한다. 워크플로가 그 사이 바뀌었을 수 있기 때문이다. 재확인 명령:
-
-```sh
-git fetch origin main dev
-# 0) dev와 main의 워크플로·액션·스크립트가 같아야 한다. 차이가 하나라도 있으면 3단계를 멈추고 Owner가 다시 판단한다
-git diff --exit-code origin/main origin/dev -- .github/workflows .github/actions .github/scripts
-# 1) 트리거 브랜치 필터: main만 남아 있어야 한다(terraform-validate는 필터가 없다는 것이 기준선이다)
-git grep -n "branches:" origin/main -- .github/workflows
-# 2) 운영 자격 발급 줄과 그 job의 if 조건을 확인한다. 자격 발급은 모두 refs/heads/main 조건 안에 있어야 한다
-git grep -n "role-to-assume" origin/main -- .github/workflows
-git grep -n "refs/heads/main" origin/main -- .github/workflows
-# 3) 실제로 등록된 워크플로와 상태를 확인한다
-gh api repos/ranikun-labs/platform-infra/actions/workflows --jq '.workflows[] | [.name,.path,.state] | @tsv'
-```
-
-- 0번 `git diff --exit-code`의 exit code가 0이 아니면(차이 있음) 3단계 apply를 하지 않는다.
-
-- 재확인 결과가 위 표와 다르면(새 push 트리거, `refs/heads/main` 조건이 없는 자격 발급, 새 워크플로) **3차 apply를 하지 않는다.** 표를 고친 뒤 Owner가 다시 판단한다.
-- 기존 `develop` 브랜치와 protect-develop(28547607) 규칙은 dev 병합의 우회 경로로 쓰지 않는다. 운영 Apply는 main push와 `dev-infra-apply` 승인으로만 일어난다. develop에 대한 병합이나 push가 있는지도 3차 직전에 확인한다.
+3단계 실행 시 precondition이 `data "github_branch" "dev"`로 dev 브랜치가 GitHub에 실제로 있는지 본다. protect-dev는 config 존재만 본다. 효력은 §6 읽기 확인으로 본다.
 
 ## 5. 1단계 보존 속성 검증 (필수)
 
