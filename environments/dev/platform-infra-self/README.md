@@ -51,7 +51,7 @@ terraform plan -var="stage=<단계>" -var="dev_source_sha=<Owner가 확인한 ma
 | --- | --- | --- | --- | --- |
 | 1 | protect-main(28547545) import, include `~DEFAULT_BRANCH` → `refs/heads/main`, 기본 브랜치 import(main) | 이 PR 병합, 실측 JSON 보존(§5 1단계) | **import 2 / change 1 / create 0 / destroy 0** | change는 include 하나만. 나머지 규칙·파라미터는 그대로. |
 | 2 | protect-dev 신규 생성(대상 `refs/heads/dev`, 삭제·force push 금지, PR 필수, 병합 rebase) + dev 브랜치 생성(`source_branch = main`, `source_sha = dev_source_sha` = 실제 main HEAD) | 1단계 apply 후 protect-main 실측 확인, #101 병합, main HEAD 확인(§7) | **create 2 / change 0 / destroy 0** | 생성 직후 §6 효력 확인. dev 브랜치는 protect-dev 뒤에 만들어진다(depends_on). |
-| 3 (현재 실행 불가) | 기본 브랜치를 dev로 변경 | 별도 Owner 승인 + 별도 PR. 이 코드에서는 `stage` validation이 3을 거부하고 `default_branch`는 `"main"` 고정이다 | - | 이 PR에는 기본 브랜치 변경 경로가 없다. |
+| 3 | 기본 브랜치를 dev로 변경(`github_branch_default`, `default_branch = dev`) | RPL-499 Owner 승인(2026-12-21). stage 2 완료, dev 브랜치와 protect-dev가 state·GitHub에 있어야 한다. precondition이 없으면 막는다 | 변경 1(default_branch main → dev) | 적용 후 `gh api repos/ranikun-labs/platform-infra --jq .default_branch`가 dev인지 확인한다. 되돌리기: stage 2로 낮춰 main을 다시 기본으로 한다. |
 | 4 (현재 실행 불가) | protect-develop(28547607) import만 | 별도 Owner 승인 + 별도 PR. `stage` validation이 4를 거부한다 | - | 리소스 정의(주소)는 유지한다. |
 | 4b(별도 PR) | protect-develop 삭제 | 4단계 import 후 Owner 별도 승인 | destroy 1 | 이 PR에는 없다. `removed` 블록으로 따로 한다. |
 

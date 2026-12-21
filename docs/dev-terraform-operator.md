@@ -22,3 +22,12 @@ scripts/dev-terraform apply carelog /private/path/carelog.tfplan REVIEWED_64_CHA
 The CI role that GitHub Actions uses (`DEV_TERRAFORM_CI_ROLE_ARN`) is a separate, Owner-approved bootstrap; its decision record is [docs/decisions/0001-dev-ci-single-admin-role.md](decisions/0001-dev-ci-single-admin-role.md). This local operator path does not use it.
 
 Plan and `.dev-context` files are sensitive: keep them in a private location outside the repository, do not upload or commit them, and delete both after use. The context file binds the intended root, role, account and backend to the digest for accidental mismatch detection; it is not a signature or proof of approval. The apply command checks the supplied reviewed digest against a private copy and applies those exact bytes. Treat the printed digest as a confirmation of the reviewed file, not as approval. Terraform may reject stale plans; generate and review a new plan rather than bypassing that check. Verify the identity, backend and plan contents independently before approval. Do not expose plan output or variable values in shared logs.
+
+## DEV Terraform 실행 기준: dev (RPL-499, 2026-12-21 Owner 승인)
+
+- 기능 브랜치 → `dev` → `main` 순서로 병합한다. 기본 브랜치는 3단계 후 `dev`다.
+- `dev` 병합(push)이 DEV Terraform plan을 자동 실행하고, 같은 승인 게이트(`dev-infra-apply`)를 거쳐 apply한다.
+- `main` push는 DEV apply를 하지 않는다(PROD가 없고 릴리즈 전용이다). `main` 대상 PR은 같은 저장소의 `dev` 브랜치에서만 올 수 있다(`main-source-guard.yml`).
+- 병합 순서: 이 PR은 `dev` 브랜치 생성(platform-infra-self stage 2) 뒤에 `main`에 병합한다. 병합 전에는 `dev`가 없어 DEV apply가 실행되지 않는다. 병합 승인은 Owner가 한다(운영 apply 경로 변경).
+- 되돌리기: 워크플로 트리거 기준을 `main`으로 되돌리는 PR을 연다. 기본 브랜치는 platform-infra-self stage 2로 낮춘다.
+- 주의: 다른 저장소 설정 워크플로(`dev-github-settings-*`)는 environment 배포 정책이 main 전용이라 `main`에 남긴다. 기본 브랜치가 dev가 된 뒤 수동 실행은 `ref=main`을 지정한다. 지정하지 않으면 건너뛴다.
