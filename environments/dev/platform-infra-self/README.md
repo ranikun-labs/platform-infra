@@ -215,7 +215,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 
 ### 5-2. 1단계 실측 기록 (2026-12-21)
 
-- 사전·사후 GET 원본(`_links`만 제거): `evidence/stage1-28547545-before.json`, `evidence/stage1-28547545-after.json`. 사전 기준값(위 JSON 블록)은 수정하지 않고 보존한다.
+- 사전·사후 GET 원본(`_links`만 제거. GET 응답에는 `etag`가 없다): `evidence/stage1-28547545-before.json`, `evidence/stage1-28547545-after.json`. 사전 기준값(위 JSON 블록)은 수정하지 않고 보존한다.
 - 1단계 plan: import 2 / change 1 / create 0 / destroy 0 (main `d4be9b4`). apply 결과 동일.
 - 게이트 B 통과. 원래 게이트 A는 아래 한 필드 때문에 실패했다. 나머지 값은 모두 같았다.
   - `rules[pull_request].parameters.require_extra_approval_for_unattributed_changes`: `false` → `true`
@@ -228,7 +228,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 ### 5-1. 실패 시 복구 (PUT 본문 정규화)
 
 - GitHub REST "Update a repository ruleset"(`PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}`)의 본문 필드는 `name`, `target`, `enforcement`, `conditions`, `rules`, `bypass_actors`다. **이 PR 작성 시점에 GitHub 문서 원문을 이 세션에서 열어 확인하지 못했다. 이 목록은 문서 기준으로 적었지만 실제 PUT 수용 여부는 아직 증명되지 않았다.** 복구 전 문서 원문을 다시 확인한다.
-- `require_extra_approval_for_unattributed_changes`는 공식 PUT body에 없으므로 복구 PUT이 이 값을 보존하는지 UNKNOWN이다. 복구 뒤 게이트 A로 이 값을 다시 확인한다(Apply 전 확인 사항 참조).
+- `require_extra_approval_for_unattributed_changes`는 공식 PUT body에 없으므로 복구 PUT이 이 값을 보존하는지 UNKNOWN이다. 복구 PUT도 1단계 apply처럼 GitHub 기본값 `true`를 넣을 가능성이 높다(추정). 그래서 복구·복구용 import 비교에도 §5 게이트 A의 한정 예외(`CMP_A`와 예외 필드 판정)를 그대로 쓴다. 예외 범위는 넓히지 않는다(`false→true` 또는 무변경만 허용).
 - GET 응답을 그대로 PUT하지 않는다. 읽기 전용 필드(`id`, `source`, `source_type`, `node_id`, `_links`, `created_at`, `updated_at`, `current_user_can_bypass`, `etag` 등)를 뺀 정규화 본문만 보낸다. `rules[].parameters`는 그대로 둔다.
   ```sh
   jq -S '{name, target, enforcement, conditions, rules, bypass_actors}' before-raw.json > restore-body.json
@@ -240,7 +240,11 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 - 복구 뒤 다시 읽고, 정규화한 사전 JSON과 비교한다. 같은 게이트를 적용한다.
   ```sh
   gh api repos/$REPO/rulesets/$RS > restored-raw.json
-  diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" restored-raw.json) >/dev/null \
+  # CMP_A, UA는 §5 게이트 A 정의를 그대로 쓴다
+  [ "$(jq -c "[$UA]" before-raw.json)" = "$(jq -c "[$UA]" restored-raw.json)" ] \
+    || { [ "$(jq -c "[$UA]" before-raw.json)" = "[false]" ] && [ "$(jq -c "[$UA]" restored-raw.json)" = "[true]" ]; } \
+    || { echo "중단: 복구 후 예외 필드가 허용 범위 밖이다"; exit 1; }
+  diff <(jq -S "$CMP_A" before-raw.json) <(jq -S "$CMP_A" restored-raw.json) >/dev/null \
     && echo "복구 비교 통과" || { echo "중단: 복구 후에도 사전 상태와 다르다"; exit 1; }
   jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' restored-raw.json >/dev/null \
     || { echo "중단: 복구 후 include 또는 enforcement가 복구 기준과 다르다"; exit 1; }
@@ -252,7 +256,10 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
   ```sh
   terraform import github_repository_ruleset.protect_main platform-infra:28547545
   gh api repos/$REPO/rulesets/$RS > imported-raw.json
-  diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" imported-raw.json) >/dev/null || { echo "중단: import 후 비교 실패"; exit 1; }
+  [ "$(jq -c "[$UA]" before-raw.json)" = "$(jq -c "[$UA]" imported-raw.json)" ] \
+    || { [ "$(jq -c "[$UA]" before-raw.json)" = "[false]" ] && [ "$(jq -c "[$UA]" imported-raw.json)" = "[true]" ]; } \
+    || { echo "중단: import 후 예외 필드가 허용 범위 밖이다"; exit 1; }
+  diff <(jq -S "$CMP_A" before-raw.json) <(jq -S "$CMP_A" imported-raw.json) >/dev/null || { echo "중단: import 후 비교 실패"; exit 1; }
   jq -e '.conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .enforcement == "active"' imported-raw.json >/dev/null \
     || { echo "중단: import 후 복구 기준 include 또는 enforcement가 다르다"; exit 1; }
   ```
@@ -335,7 +342,7 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 
 | 실패 | 조치 |
 | --- | --- |
-| 1단계 게이트 A(한정 예외 적용 후) 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교 통과 확인 |
+| 1단계 게이트 A(한정 예외 적용 후) 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교(게이트 A와 같은 한정 예외) 통과 확인 |
 | 2단계 효력 확인 실패 | 즉시 중단하고 Owner에게 보고. protect-dev 삭제는 별도 Owner 승인 대상이며 dev 보호는 유지한다 |
 | 2단계 plan이 create 2(protect-dev, dev)가 아님 | apply 금지 |
 | 4단계 change가 0이 아님 | apply 금지, 값 차이를 Jira에 기록 |
