@@ -37,6 +37,9 @@ def run_cli(args, stdin=None, cwd=REPO):
     return proc.returncode, parsed, proc.stderr
 
 
+CLEAN = ["--changed-paths", str(FIXTURES / "changed_env_only.txt")]
+
+
 def fixture(name):
     return str(FIXTURES / name)
 
@@ -51,16 +54,16 @@ class PlanRiskClassifierTest(unittest.TestCase):
         return result
 
     def test_low_update_of_allowlisted_type_is_low(self):
-        result = self.assertTier([fixture("low_update_log_group.json")], EXIT_LOW, "low")
+        result = self.assertTier([fixture("low_update_log_group.json"), *CLEAN], EXIT_LOW, "low")
         self.assertEqual(result["reasons"], [])
         self.assertEqual(result["resources"][0]["tier"], "low")
         self.assertEqual(result["resources"][0]["actions"], ["update"])
 
     def test_create_allowlisted_is_low(self):
-        self.assertTier([fixture("create_allowlisted.json")], EXIT_LOW, "low")
+        self.assertTier([fixture("create_allowlisted.json"), *CLEAN], EXIT_LOW, "low")
 
     def test_noop_of_allowlisted_type_is_low(self):
-        self.assertTier([fixture("noop_log_group.json")], EXIT_LOW, "low")
+        self.assertTier([fixture("noop_log_group.json"), *CLEAN], EXIT_LOW, "low")
 
     def test_delete_is_high(self):
         result = self.assertTier([fixture("delete_log_group.json")], EXIT_HIGH, "high")
@@ -165,12 +168,65 @@ class PlanRiskClassifierTest(unittest.TestCase):
 
     def test_read_from_stdin(self):
         plan_text = Path(fixture("low_update_log_group.json")).read_text(encoding="utf-8")
-        self.assertTier(["-"], EXIT_LOW, "low", stdin=plan_text)
+        self.assertTier(["-", *CLEAN], EXIT_LOW, "low", stdin=plan_text)
 
     def test_unknown_option_is_input_error(self):
         code, result, _ = run_cli([fixture("low_update_log_group.json"), "--bogus"])
         self.assertEqual(code, EXIT_ERROR)
         self.assertEqual(result["tier"], "high")
+
+    # --- 검수 R1 반례 (fail closed 방향) ---
+
+    def test_missing_changed_paths_is_high(self):
+        result = self.assertTier([fixture("low_update_log_group.json")], EXIT_HIGH, "high")
+        self.assertTrue(any("changed-paths 미제공" in r for r in result["reasons"]))
+
+    def test_quoted_changed_path_line_is_input_error(self):
+        code, result, _ = run_cli(
+            [fixture("low_update_log_group.json"), "--changed-paths", fixture("changed_quoted.txt")]
+        )
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertEqual(result["tier"], "high")
+
+    def test_tab_prefixed_protected_path_is_input_error(self):
+        code, result, _ = run_cli(
+            [fixture("low_update_log_group.json"), "--changed-paths", fixture("changed_tab.txt")]
+        )
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertEqual(result["tier"], "high")
+
+    def test_bare_github_directory_name_is_high(self):
+        self.assertTier(
+            [fixture("low_update_log_group.json"), "--changed-paths", fixture("changed_github_bare.txt")],
+            EXIT_HIGH,
+            "high",
+        )
+
+    def test_bare_scripts_directory_name_is_high(self):
+        self.assertTier(
+            [fixture("low_update_log_group.json"), "--changed-paths", fixture("changed_scripts_bare.txt")],
+            EXIT_HIGH,
+            "high",
+        )
+
+    def test_incomplete_plan_is_high(self):
+        result = self.assertTier([fixture("incomplete_plan.json"), *CLEAN], EXIT_HIGH, "high")
+        self.assertTrue(any("complete" in r for r in result["reasons"]))
+        self.assertTrue(any("applyable" in r for r in result["reasons"]))
+        self.assertTrue(any("deferred_changes" in r for r in result["reasons"]))
+
+    def test_sensitive_resource_attribute_is_high(self):
+        result = self.assertTier([fixture("sensitive_resource_attr.json"), *CLEAN], EXIT_HIGH, "high")
+        self.assertEqual(result["resources"][0]["tier"], "high")
+
+    def test_output_changes_wrong_type_is_input_error(self):
+        code, result, _ = run_cli([fixture("output_changes_list.json"), *CLEAN])
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertEqual(result["tier"], "high")
+
+    def test_s3_bucket_policy_create_is_high(self):
+        result = self.assertTier([fixture("s3_bucket_policy_create.json"), *CLEAN], EXIT_HIGH, "high")
+        self.assertIn("aws_s3_bucket_policy", result["resources"][0]["reason"])
 
     def test_default_allowlist_is_small_and_noted(self):
         data = json.loads(ALLOWLIST.read_text(encoding="utf-8"))

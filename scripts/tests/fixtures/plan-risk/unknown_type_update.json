@@ -1,4 +1,4 @@
-{"format_version":"1.2","terraform_version":"1.10.5","errored":false,
+{"format_version":"1.2","terraform_version":"1.10.5","errored":false,"complete":true,"applyable":true,
  "resource_changes":[{"address":"aws_lambda_function.wake","mode":"managed","type":"aws_lambda_function","name":"wake","provider_name":"registry.terraform.io/hashicorp/aws",
    "change":{"actions":["update"],"before":{"function_name":"wake","memory_size":128},"after":{"function_name":"wake","memory_size":256},"before_sensitive":{},"after_sensitive":{}}}],
  "output_changes":{}}

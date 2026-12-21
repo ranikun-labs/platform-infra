@@ -8,6 +8,7 @@ Owner가 승인한 뒤에만 별도 PR로 연결한다. 그 전까지 자동 App
 입력: `terraform show -json <planfile>` 출력 (파일 경로 또는 stdin).
 옵션:
   --changed-paths FILE  마지막 승인 Apply 이후 바뀐 repo 경로 목록(줄 단위).
+                        없으면 high다("changed-paths 미제공").
   --allowlist FILE      허용 목록 JSON. 생략하면 config/auto-apply-allowlist.json.
 
 출력(stdout): {"tier": "low"|"high", "reasons": [...], "resources": [...]}
@@ -47,8 +48,14 @@ HIGH_RISK_PREFIXES = (
     "aws_nat_gateway",
     "aws_lb_listener",
     "aws_apigatewayv2_authorizer",
+    "aws_api_gateway_authorizer",
     "aws_lambda_permission",
+    "aws_lambda_function_url",
     "aws_cognito_",
+    "aws_s3_bucket_policy",
+    "aws_sns_topic_policy",
+    "aws_sqs_queue_policy",
+    "aws_ssoadmin_",
     "github_",
     "cloudflare_",
 )
@@ -59,7 +66,7 @@ SSM_SAFE_VALUE_TYPES = ("String", "StringList")
 # 자원 변경으로 인정하는 action 집합. 그 밖(read, forget, 알 수 없는 값)은 high다.
 CLASSIFIABLE_ACTIONS = {"no-op", "create", "update"}
 
-# 보호 경로: 이 경로 아래(또는 정확히 일치)가 바뀌면 high다.
+# 보호 경로: 끝의 /가 없어도 같은 이름이면(예: ".github", "scripts") 보호 대상이다.
 PROTECTED_PREFIXES = (".github/", "scripts/")
 PROTECTED_EXACT = (SELF_PATH, DEFAULT_ALLOWLIST)
 
@@ -93,16 +100,32 @@ def load_allowlist(path):
 
 
 def load_changed_paths(path):
+    """changed-paths 파일을 읽는다. 인용(") 표기나 제어 문자가 있으면 형식을 판정할 수 없어 입력 오류로 본다."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"changed-paths 읽기 실패: {exc}") from exc
+    for ch in text:
+        if (ord(ch) < 0x20 and ch not in "\n\r") or ord(ch) == 0x7F:
+            raise InputError("changed-paths에 제어 문자(탭 포함)가 있다. 경로 형식을 판정할 수 없다")
     paths = []
-    for line in text.splitlines():
+    for raw_line in text.split("\n"):
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            continue
+        if line.lstrip().startswith('"'):
+            raise InputError(f"changed-paths에 인용 표기 줄이 있다(형식 판정 불가): {line!r}")
         norm = _normalize_path(line)
         if norm:
             paths.append(norm)
     return paths
+
+
+def _is_protected(path, protected_exact):
+    for prefix in PROTECTED_PREFIXES:
+        if path == prefix.rstrip("/") or path.startswith(prefix):
+            return True
+    return path in protected_exact
 
 
 def protected_path_reasons(changed_paths, allowlist_path):
@@ -112,7 +135,7 @@ def protected_path_reasons(changed_paths, allowlist_path):
         protected_exact.add(_normalize_path(allowlist_path))
     reasons = []
     for path in changed_paths:
-        if path.startswith(PROTECTED_PREFIXES) or path in protected_exact:
+        if _is_protected(path, protected_exact):
             reasons.append(f"보호 경로 변경: {path}")
         elif path.startswith("../") or path == "..":
             reasons.append(f"repo 밖 경로 변경: {path}")
@@ -121,6 +144,16 @@ def protected_path_reasons(changed_paths, allowlist_path):
 
 def _is_high_risk_type(rtype):
     return rtype.startswith(HIGH_RISK_PREFIXES)
+
+
+def _has_sensitive_true(node):
+    if node is True:
+        return True
+    if isinstance(node, dict):
+        return any(_has_sensitive_true(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_has_sensitive_true(v) for v in node)
+    return False
 
 
 def classify_resource(entry, allowed_types):
@@ -135,6 +168,8 @@ def classify_resource(entry, allowed_types):
     actions_s = actions if isinstance(actions, list) else []
 
     reasons = []
+    if not isinstance(entry, dict):
+        reasons.append("resource 항목이 객체가 아님")
     if not isinstance(address, str) or not isinstance(rtype, str):
         reasons.append("resource address/type 누락 또는 형식 오류")
     if not isinstance(actions, list) or not actions or not all(isinstance(a, str) for a in actions):
@@ -150,6 +185,9 @@ def classify_resource(entry, allowed_types):
             reasons.append(f"분류 불가 action: {', '.join(unknown_actions)}")
     if isinstance(entry, dict) and "importing" in entry:
         reasons.append("import 대상 (분류 모호)")
+    if isinstance(change, dict):
+        if _has_sensitive_true(change.get("before_sensitive")) or _has_sensitive_true(change.get("after_sensitive")):
+            reasons.append("sensitive 값 포함 변경")
 
     if isinstance(rtype, str):
         if _is_high_risk_type(rtype):
@@ -177,23 +215,22 @@ def classify_resource(entry, allowed_types):
     }
 
 
-def _has_sensitive_true(node):
-    if node is True:
-        return True
-    if isinstance(node, dict):
-        return any(_has_sensitive_true(v) for v in node.values())
-    if isinstance(node, list):
-        return any(_has_sensitive_true(v) for v in node)
-    return False
-
-
 def classify(plan, allowed_types, changed_paths, allowlist_path):
     if not isinstance(plan, dict):
         raise InputError("plan JSON 최상위는 객체여야 한다")
 
     global_reasons = []
-    if plan.get("errored") is True:
+    errored = plan.get("errored")
+    if not isinstance(errored, bool):
+        global_reasons.append("plan errored 값이 bool이 아님")
+    elif errored:
         global_reasons.append("plan errored=true")
+    if plan.get("complete") is not True:
+        global_reasons.append("plan complete가 true가 아님 (불완전 plan)")
+    if plan.get("applyable") is not True:
+        global_reasons.append("plan applyable이 true가 아님")
+    if plan.get("deferred_changes"):
+        global_reasons.append("deferred_changes가 비어 있지 않음")
 
     if "resource_changes" not in plan:
         raise InputError("plan JSON에 resource_changes가 없다")
@@ -201,18 +238,25 @@ def classify(plan, allowed_types, changed_paths, allowlist_path):
     if not isinstance(changes, list):
         raise InputError("resource_changes는 목록이어야 한다")
 
-    for output_name, out in (plan.get("output_changes") or {}).items():
-        if isinstance(out, dict) and (out.get("before_sensitive") is True or out.get("after_sensitive") is True):
+    outputs = plan.get("output_changes")
+    if outputs is None:
+        outputs = {}
+    if not isinstance(outputs, dict):
+        raise InputError("output_changes는 객체여야 한다")
+    for output_name, out in outputs.items():
+        if not isinstance(out, dict):
+            raise InputError(f"output 변경 형식 오류: {output_name}")
+        if _has_sensitive_true(out.get("before_sensitive")) or _has_sensitive_true(out.get("after_sensitive")):
             global_reasons.append(f"sensitive output 변경: {output_name}")
-        elif not isinstance(out, dict):
-            global_reasons.append(f"output 변경 형식 오류: {output_name}")
 
     resources = [classify_resource(entry, allowed_types) for entry in changes]
     for res in resources:
         if res["tier"] == "high":
             global_reasons.append(f"{res['address']}: {res['reason']}")
 
-    if changed_paths is not None:
+    if changed_paths is None:
+        global_reasons.append("changed-paths 미제공 (변경 경로를 확인할 수 없어 high)")
+    else:
         global_reasons.extend(protected_path_reasons(changed_paths, allowlist_path))
 
     tier = "high" if global_reasons else "low"
@@ -270,6 +314,9 @@ def main(argv):
     except InputError as exc:
         sys.stderr.write(f"classify_plan: {exc}\n")
         return _emit(_error_result(str(exc)), EXIT_ERROR)
+    except Exception as exc:  # fail closed: 예상 밖 오류도 high로 보고한다.
+        sys.stderr.write(f"classify_plan: 예상 밖 오류: {type(exc).__name__}\n")
+        return _emit(_error_result(f"예상 밖 오류 {type(exc).__name__}"), EXIT_ERROR)
 
     return _emit(result, EXIT_LOW if result["tier"] == "low" else EXIT_HIGH)
 
