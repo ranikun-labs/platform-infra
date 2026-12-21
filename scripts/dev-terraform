@@ -17,6 +17,7 @@ approval_ref=''
 validate_allow_address() {
   case "$1" in ''|*'*'*) echo 'Allowed delete address must be an exact, non-empty address without wildcards' >&2; exit 2 ;; esac
   [[ $1 != *[[:cntrl:]]* ]] || { echo 'Allowed delete address contains a control character' >&2; exit 2; }
+  [[ $1 =~ ^[A-Za-z_] ]] || { echo 'Allowed delete address must start with a Terraform resource type' >&2; exit 2; }
 }
 case "$operation" in
   plan)
@@ -151,15 +152,16 @@ else
   cp -- "$plan_file" "$work/reviewed.tfplan"
   actual_digest=$(sha256_of "$work/reviewed.tfplan")
   [[ ${actual_digest%% *} == "$digest" ]] || { echo 'Plan digest does not match the reviewed SHA-256' >&2; exit 1; }
+  # Always re-run the destroy gate on the exact reviewed bytes. With no recorded allowance this is the plain block
+  # decision, so removing allowance lines from the context cannot skip the check.
   if ((${#allow_addresses[@]})); then
-    # Re-run the destroy gate on the exact reviewed bytes with the recorded allowance; anything beyond it still blocks.
     echo 'Explicit delete allowance from the plan context:'
     for addr in "${allow_addresses[@]}"; do echo "Allowed delete address: $addr"; done
-    terraform -chdir="$root_dir" show -json -no-color "$work/reviewed.tfplan" > "$work/reviewed.json"
-    if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/reviewed.json" "${allow_addresses[@]}"; then
-      audit rejected "$digest" || true
-      echo 'Reviewed plan does not pass the destroy gate with its recorded allowance' >&2; exit 1
-    fi
+  fi
+  terraform -chdir="$root_dir" show -json -no-color "$work/reviewed.tfplan" > "$work/reviewed.json"
+  if ! DESTROY_POLICY=block NAT_FREE=false bash "$repo/.github/scripts/plan_destroy_gate.sh" "$work/reviewed.json" ${allow_addresses[@]+"${allow_addresses[@]}"}; then
+    audit rejected "$digest" || true
+    echo 'Reviewed plan does not pass the destroy gate with its recorded allowance' >&2; exit 1
   fi
   audit apply-requested "$digest" || { echo 'Audit log write failed; apply not started' >&2; exit 1; }
   if ! terraform -chdir="$root_dir" apply -input=false "$work/reviewed.tfplan"; then

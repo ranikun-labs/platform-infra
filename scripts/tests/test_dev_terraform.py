@@ -231,6 +231,26 @@ class DevTerraformScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertFalse((REPO / "audit-test.jsonl").exists())
 
+    def test_option_like_address_is_rejected_by_the_wrapper_before_terraform(self):
+        for bad in ("-e", "--jsonargs"):
+            with self.subTest(address=bad):
+                result = self.run_script("plan", "identity-lambda", str(self.plans / "x.tfplan"), "--allow-delete-address", bad, "--approval-ref", APPROVAL)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(self.log.exists())
+
+    def test_apply_rejects_a_delete_plan_when_the_allowance_lines_are_removed_from_the_context(self):
+        self.show_json.write_text(json.dumps(ALLOWED_ROUTE_DELETE_PLAN))
+        plan = self.plans / "identity.tfplan"
+        self.assertEqual(self.run_script("plan", "identity-lambda", str(plan), "--allow-delete-address", ROUTE, "--approval-ref", APPROVAL).returncode, 0)
+        context = self.plans / "identity.tfplan.dev-context"
+        base = context.read_text().splitlines()[:6]
+        context.write_text("\n".join(base) + "\n")
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        result = self.run_script("apply", "identity-lambda", str(plan), digest)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Reviewed plan does not pass the destroy gate", result.stderr)
+        self.assertFalse(self.applied())
+
     def applied(self):
         return any(" apply " in f" {line} " for line in self.log.read_text().splitlines())
 

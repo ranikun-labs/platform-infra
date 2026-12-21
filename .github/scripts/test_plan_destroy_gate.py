@@ -1499,5 +1499,40 @@ class ExactAddressDeleteAllowanceTest(unittest.TestCase):
         self.assertNotIn("Allowed delete address", result.stdout)
 
 
+
+class R1RegressionTest(unittest.TestCase):
+    """Review R1: option-like values never reach jq as options, and deposed objects are never covered by an allowance."""
+
+    def test_option_like_addresses_are_rejected_before_jq(self):
+        plan = {"resource_changes": [change(LAMBDA, ["delete"])]}
+        for bad in ("-e", "--jsonargs", "-- x", "-"):
+            with self.subTest(address=bad):
+                result = run_gate_with_allowance(plan, [bad])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("Destructive changes", result.stdout)
+
+    def test_deposed_delete_is_not_covered_by_an_allowance_and_still_blocks(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        plan = {"resource_changes": [change(LAMBDA, ["delete"]), deposed]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Destructive changes (delete or replace): 1", result.stdout)
+
+    def test_deposed_only_delete_fails_the_allowance_check(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        plan = {"resource_changes": [deposed]}
+        result = run_gate_with_allowance(plan, [LAMBDA])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a planned delete-only change", result.stderr)
+
+    def test_deposed_delete_without_allowance_is_blocked(self):
+        deposed = change(LAMBDA, ["delete"])
+        deposed["deposed"] = "9f2c1a7e"
+        result = run_gate_with_allowance({"resource_changes": [deposed]}, [])
+        self.assertEqual(result.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
