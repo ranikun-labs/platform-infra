@@ -232,9 +232,13 @@ data "aws_iam_policy_document" "secrets" {
 
 data "aws_iam_policy_document" "ses" {
   statement {
-    sid       = "SendFromApprovedAddressOnly"
-    actions   = ["ses:SendEmail"]
-    resources = [coalesce(var.ses_identity_arn, "arn:aws:ses:${var.aws_region}:${var.aws_account_id}:identity/unset")]
+    sid     = "SendFromApprovedAddressOnly"
+    actions = ["ses:SendEmail"]
+    # SES also authorizes the default configuration set attached to the identity (RPL-550). Both ARNs exact, no wildcard.
+    resources = [
+      coalesce(var.ses_identity_arn, "arn:aws:ses:${var.aws_region}:${var.aws_account_id}:identity/unset"),
+      coalesce(var.ses_configuration_set_arn, "arn:aws:ses:${var.aws_region}:${var.aws_account_id}:configuration-set/unset"),
+    ]
     condition {
       test     = "StringEquals"
       variable = "ses:FromAddress"

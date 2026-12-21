@@ -307,6 +307,29 @@ variable "ses_identity_arn" {
   }
 }
 
+variable "ses_configuration_set_arn" {
+  description = "ARN of the SES configuration set attached to the DEV notify identity as its default (RPL-550). SES checks ses:SendEmail on this ARN as well as the identity ARN, so it must be granted. Required with ses_identity_arn (same all-or-none rule as the beta operator role). Null grants no SES permission."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.ses_configuration_set_arn == null ? true : can(regex("^arn:aws:ses:[a-z0-9-]+:[0-9]{12}:configuration-set/[^*/ ]+$", var.ses_configuration_set_arn))
+    error_message = "ses_configuration_set_arn must be null or one exact SES configuration-set ARN, without wildcards."
+  }
+  validation {
+    condition     = (var.ses_identity_arn == null) == (var.ses_configuration_set_arn == null)
+    error_message = "Set ses_identity_arn and ses_configuration_set_arn together or leave both null."
+  }
+  validation {
+    condition = var.ses_configuration_set_arn == null || var.ses_identity_arn == null || (
+      try(split(":", var.ses_identity_arn)[3], "") == try(split(":", var.ses_configuration_set_arn)[3], "") &&
+      try(split(":", var.ses_identity_arn)[4], "") == try(split(":", var.ses_configuration_set_arn)[4], "") &&
+      try(split(":", var.ses_identity_arn)[4], "") == var.aws_account_id &&
+      try(split(":", var.ses_identity_arn)[3], "") == var.aws_region
+    )
+    error_message = "The SES identity and configuration set ARNs must share one account and region, equal to aws_account_id and aws_region."
+  }
+}
+
 variable "ses_from_address" {
   description = "The single SES From address. Used by both the ses:FromAddress IAM condition and the app setting PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS. Required when ses_identity_arn is set or dev_ai_auth.sender is ses."
   type        = string
