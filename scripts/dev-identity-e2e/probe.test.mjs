@@ -23,6 +23,12 @@ import {
 import { main } from './probe.mjs';
 
 const HOST = 'https://api.devai.ranikunlabs.com';
+// 정상 preflight 응답 기준(R1 m3: 허용 메서드·헤더 확인 포함).
+const PREFLIGHT_OK = {
+  'Access-Control-Allow-Origin': DEV_FE_ORIGIN,
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'authorization, content-type',
+};
 
 function resp(status, headers = {}) {
   return { status, headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])) };
@@ -179,18 +185,74 @@ test('execute: rate-limit probe 는 기본 꺼짐이고 켜면 21+4 요청을 �
   }
 });
 
-test('preflight: 정확한 Origin과 session 자격 증명은 PASS', () => {
+test('preflight: 정확한 Origin·메서드·헤더와 session 자격 증명은 PASS', () => {
   assert.equal(
-    judgePreflight('session/login', resp(204, {
-      'Access-Control-Allow-Origin': DEV_FE_ORIGIN,
-      'Access-Control-Allow-Credentials': 'true',
-    })).result,
+    judgePreflight('session/login', resp(204, { ...PREFLIGHT_OK, 'Access-Control-Allow-Credentials': 'true' })).result,
     'PASS',
   );
+  assert.equal(judgePreflight('signup', resp(204, PREFLIGHT_OK)).result, 'PASS');
+});
+
+test('preflight: 허용 메서드(POST) 또는 헤더(authorization, content-type) 누락은 FAIL (R1 m3)', () => {
+  const noMethod = { ...PREFLIGHT_OK, 'Access-Control-Allow-Methods': 'OPTIONS' };
+  const noAuthHeader = { ...PREFLIGHT_OK, 'Access-Control-Allow-Headers': 'content-type' };
+  const noHeaderAtAll = { 'Access-Control-Allow-Origin': DEV_FE_ORIGIN };
+  assert.equal(judgePreflight('signup', resp(204, noMethod)).result, 'FAIL');
+  assert.equal(judgePreflight('signup', resp(204, noAuthHeader)).result, 'FAIL');
+  assert.equal(judgePreflight('signup', resp(204, noHeaderAtAll)).result, 'FAIL');
+});
+
+test('preflight 요청은 Access-Control-Request-Headers 에 authorization,content-type 을 보낸다 (R1 m3)', () => {
+  const checks = buildChecks({ baseUrl: HOST, disconnectEnabled: true });
+  const preflights = checks.filter((c) => c.id.startsWith('preflight:'));
+  assert.equal(preflights.length, 9); // 8 POST 경로 + disconnect/handoff(disconnect 활성일 때만)
+  for (const c of preflights) {
+    assert.equal(c.requests[0].headers['Access-Control-Request-Headers'], 'authorization,content-type');
+  }
+});
+
+test('disconnect 활성 시 handoff preflight 추가: credentials 없음, ACAO 정확 일치 (R1 m2)', () => {
+  const off = buildChecks({ baseUrl: HOST, disconnectEnabled: false });
+  assert.ok(!off.some((c) => c.id === 'preflight:disconnect/handoff'));
+  const on = buildChecks({ baseUrl: HOST, disconnectEnabled: true });
+  const handoffPre = on.find((c) => c.id === 'preflight:disconnect/handoff');
+  assert.ok(handoffPre);
+  assert.equal(handoffPre.requests[0].method, 'OPTIONS');
+  assert.equal(handoffPre.requests[0].url, `${HOST}${API_PREFIX}/disconnect/handoff`);
   assert.equal(
-    judgePreflight('signup', resp(204, { 'Access-Control-Allow-Origin': DEV_FE_ORIGIN })).result,
-    'PASS',
+    judgePreflight('disconnect/handoff', resp(204, { ...PREFLIGHT_OK, 'Access-Control-Allow-Credentials': 'true' })).result,
+    'FAIL',
   );
+  assert.equal(judgePreflight('disconnect/handoff', resp(204, PREFLIGHT_OK)).result, 'PASS');
+});
+
+test('handoff: disconnect 활성 가정에서 5xx는 FAIL (R1 m1)', () => {
+  assert.equal(judgeHandoff(resp(500), true).result, 'FAIL');
+  assert.equal(judgeHandoff(resp(503), true).result, 'FAIL');
+  assert.equal(judgeHandoff(resp(401), true).result, 'PASS');
+});
+
+test('정규화 변형은 라우팅되는 OPTIONS+Origin 요청이고 google/callback 변형도 있다 (R1 MAJOR-1)', () => {
+  const checks = buildChecks({ baseUrl: HOST });
+  const norm = checks.filter((c) => c.id.startsWith('normalize:') && !c.id.includes('dot-segment'));
+  assert.ok(norm.length >= 5);
+  const opt = norm.filter((c) => c.id !== 'normalize:callback-trailing-slash');
+  for (const c of opt) {
+    assert.equal(c.requests[0].method, 'OPTIONS');
+    assert.equal(c.requests[0].headers.Origin, DEV_FE_ORIGIN);
+    assert.equal(c.requests[0].headers['Access-Control-Request-Method'], 'POST');
+  }
+  assert.ok(checks.some((c) => c.id === 'normalize:callback-trailing-slash' && c.requests[0].method === 'GET'));
+});
+
+test('정규화 판정: 200은 FAIL, 401·405·500은 WARN(게이트웨이 경유 의심), 404·403은 PASS (R1 MAJOR-1)', () => {
+  assert.equal(judgeNormalization(resp(200)).result, 'FAIL');
+  assert.equal(judgeNormalization(resp(204)).result, 'FAIL');
+  assert.equal(judgeNormalization(resp(401)).result, 'WARN');
+  assert.equal(judgeNormalization(resp(405)).result, 'WARN');
+  assert.equal(judgeNormalization(resp(500)).result, 'WARN');
+  assert.equal(judgeNormalization(resp(404)).result, 'PASS');
+  assert.equal(judgeNormalization(resp(403)).result, 'PASS');
 });
 
 test('preflight: wildcard, Origin 불일치, 404, 정책 위반 credentials 는 FAIL', () => {

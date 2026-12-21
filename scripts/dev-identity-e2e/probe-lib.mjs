@@ -87,6 +87,15 @@ export function expectedCredentials(subpath) {
   return subpath.startsWith('session/');
 }
 
+const PREFLIGHT_REQUEST_HEADERS = Object.freeze(['authorization', 'content-type']);
+
+function splitList(value) {
+  return (value ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 const pass = (detail) => ({ result: 'PASS', detail });
 const fail = (detail) => ({ result: 'FAIL', detail });
 const warn = (detail) => ({ result: 'WARN', detail });
@@ -104,6 +113,18 @@ export function judgePreflight(subpath, response) {
   const acao = headers['access-control-allow-origin'];
   if (acao === '*') return fail('wildcard Origin(*) 응답. 허용되지 않는다.');
   if (acao !== DEV_FE_ORIGIN) return fail(`허용 Origin 불일치: ${acao ?? '(헤더 없음)'}`);
+  // 허용 메서드에 POST가 있어야 한다(OPTIONS는 preflight 자체라 필수로 보지 않는다).
+  const methods = splitList(headers['access-control-allow-methods']);
+  if (!methods.includes('post')) {
+    return fail(`허용 메서드에 POST 없음: ${headers['access-control-allow-methods'] ?? '(헤더 없음)'}`);
+  }
+  // 허용 헤더에 Authorization·Content-Type이 있어야 브라우저 호출이 가능하다.
+  const allowHeaders = splitList(headers['access-control-allow-headers']);
+  for (const required of PREFLIGHT_REQUEST_HEADERS) {
+    if (!allowHeaders.includes(required)) {
+      return fail(`허용 헤더에 ${required} 없음: ${headers['access-control-allow-headers'] ?? '(헤더 없음)'}`);
+    }
+  }
   const acac = headers['access-control-allow-credentials'];
   if (expectedCredentials(subpath)) {
     if (acac !== 'true') return fail('session 경로인데 credentials 허용 헤더가 없다.');
@@ -144,6 +165,7 @@ export function judgeHandoff(response, disconnectEnabled) {
   const { status } = response;
   if (disconnectEnabled) {
     if (status === 404) return fail('disconnect 활성이라고 했는데 handoff 경로가 404');
+    if (status >= 500) return fail(`${status}: handoff Lambda 오류 의심`);
     return pass(`${status}: handoff 경로 응답 확인`);
   }
   if (status === 404) return pass('404: disconnect 비활성 가정에서 handoff 경로 없음');
@@ -151,11 +173,13 @@ export function judgeHandoff(response, disconnectEnabled) {
   return warn(`${status}: Tunnel 경로 존재 의심 (404 아님)`);
 }
 
+// judgeCatchAll과 같은 기준: 2xx=우회 의심 FAIL, 404·403=차단 PASS, 그 밖=게이트웨이 경유 의심 WARN.
 export function judgeNormalization(response) {
   if (response.error) return errorVerdict(response);
   const { status } = response;
   if (status >= 200 && status <= 299) return fail(`정규화 변형 경로가 ${status}로 응답(우회 의심)`);
-  return pass(`${status}: 차단 또는 비허용`);
+  if (status === 404 || status === 403) return pass(`${status}: 변형 경로 차단`);
+  return warn(`${status}: 게이트웨이 경유 의심(404/403 아님). 상태 코드만 기록`);
 }
 
 export function judgeSecurityHeaders(response) {
@@ -203,12 +227,30 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
   const checks = [];
 
   // 1. 계약 경로 preflight (8개 POST 경로, OPTIONS)
+  const preflightRequest = (subpath) => ({
+    method: 'OPTIONS',
+    url: url(`${API_PREFIX}/${subpath}`),
+    headers: {
+      Origin: DEV_FE_ORIGIN,
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': PREFLIGHT_REQUEST_HEADERS.join(','),
+    },
+  });
   for (const p of POST_PATHS) {
     checks.push({
       id: `preflight:${p}`,
       title: `OPTIONS preflight: ${p}`,
-      requests: [{ method: 'OPTIONS', url: url(`${API_PREFIX}/${p}`), headers: { Origin: DEV_FE_ORIGIN, 'Access-Control-Request-Method': 'POST' } }],
+      requests: [preflightRequest(p)],
       evaluate: ([r]) => judgePreflight(p, r),
+    });
+  }
+  // handoff는 disconnect 활성일 때만 계약 경로다. 그때만 preflight도 점검한다(credentials 없음 기대).
+  if (disconnectEnabled) {
+    checks.push({
+      id: `preflight:${HANDOFF_PATH}`,
+      title: `OPTIONS preflight: ${HANDOFF_PATH}`,
+      requests: [preflightRequest(HANDOFF_PATH)],
+      evaluate: ([r]) => judgePreflight(HANDOFF_PATH, r),
     });
   }
   // 1-b. GET 경로: google/start는 리다이렉트 형식만 본다(따라가지 않는다).
@@ -246,7 +288,8 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
     evaluate: ([r]) => judgeHandoff(r, disconnectEnabled),
   });
 
-  // 3. 경로 정규화. fetch는 URL을 정규화하므로 점 세그먼트(%2e, ..)는 보낼 수 없다.
+  // 3. 경로 정규화. 라우팅되는 메서드(OPTIONS+Origin)로 보내야 우회가 실제로 드러난다(R1 MAJOR-1).
+  // fetch는 URL을 정규화하므로 점 세그먼트(%2e, ..)는 보낼 수 없다.
   const normalizationPaths = [
     ['session-encoded-slash', `${API_PREFIX}/session%2Flogin`],
     ['double-slash', `${API_PREFIX}//session/login`],
@@ -256,11 +299,21 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
   for (const [label, path] of normalizationPaths) {
     checks.push({
       id: `normalize:${label}`,
-      title: `경로 정규화: ${label}`,
-      requests: [{ method: 'GET', url: url(path), headers: {} }],
+      title: `경로 정규화(OPTIONS preflight): ${label}`,
+      requests: [{
+        method: 'OPTIONS',
+        url: url(path),
+        headers: { Origin: DEV_FE_ORIGIN, 'Access-Control-Request-Method': 'POST' },
+      }],
       evaluate: ([r]) => judgeNormalization(r),
     });
   }
+  checks.push({
+    id: 'normalize:callback-trailing-slash',
+    title: '경로 정규화(GET): google/callback/ 끝 슬래시',
+    requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback/`), headers: {} }],
+    evaluate: ([r]) => judgeNormalization(r),
+  });
   for (const label of ['dot-segment-%2e', 'dot-segment-dotdot']) {
     checks.push({
       id: `normalize:${label}`,
