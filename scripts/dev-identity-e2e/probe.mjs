@@ -20,8 +20,9 @@ const USAGE = `사용법: node scripts/dev-identity-e2e/probe.mjs --base-url <ht
 옵션:
   --base-url <url>        대상 호스트(허용 목록만). 필수.
   --execute               실제 DEV 요청을 보낸다. 환경변수 ${CONFIRM_ENV}=${CONFIRM_VALUE} 도 필요하다.
-  --rate-limit-probe      login 한도 probe를 켠다(기본 꺼짐). 이 IP가 60초 로그인 제한될 수 있다.
+  --rate-limit-probe      login 한도 probe를 켠다(기본 꺼짐). 이 IP가 60초 로그인 제한될 수 있다. 고정 egress IP에서 실행한다.
   --disconnect-enabled    handoff 경로가 켜진 상태라고 가정한다(기본: 꺼짐).
+  --google-enabled        Google 로그인 라우트가 켜진 상태라고 가정한다(기본: 꺼짐). 꺼지면 google/* 항목은 NOT_RUN이다.
   --help                  이 도움말.
 
 결과: stdout 에 JSON, stderr 에 한국어 요약. 실패(FAIL)가 있으면 종료 코드 1, 설정 오류는 2.`;
@@ -38,6 +39,7 @@ export async function main(argv, env = process.env, io = {}) {
         execute: { type: 'boolean', default: false },
         'rate-limit-probe': { type: 'boolean', default: false },
         'disconnect-enabled': { type: 'boolean', default: false },
+        'google-enabled': { type: 'boolean', default: false },
         help: { type: 'boolean', default: false },
       },
     });
@@ -58,6 +60,7 @@ export async function main(argv, env = process.env, io = {}) {
       mode,
       rateLimitProbe: values['rate-limit-probe'],
       disconnectEnabled: values['disconnect-enabled'],
+      googleEnabled: values['google-enabled'],
       fetchImpl: io.fetchImpl ?? globalThis.fetch,
       timeoutMs: io.timeoutMs,
     });
