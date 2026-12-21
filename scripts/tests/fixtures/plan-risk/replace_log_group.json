@@ -1,0 +1,4 @@
+{"format_version":"1.2","terraform_version":"1.10.5","errored":false,
+ "resource_changes":[{"address":"aws_cloudwatch_log_group.app","mode":"managed","type":"aws_cloudwatch_log_group","name":"app","provider_name":"registry.terraform.io/hashicorp/aws",
+   "change":{"actions":["delete","create"],"before":{"name":"/dev/app"},"after":{"name":"/dev/app2"},"before_sensitive":{},"after_sensitive":{}}}],
+ "output_changes":{}}

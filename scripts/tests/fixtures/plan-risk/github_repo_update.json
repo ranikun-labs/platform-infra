@@ -1,0 +1,4 @@
+{"format_version":"1.2","terraform_version":"1.10.5","errored":false,
+ "resource_changes":[{"address":"github_repository.sample","mode":"managed","type":"github_repository","name":"sample","provider_name":"registry.terraform.io/integrations/github",
+   "change":{"actions":["update"],"before":{"name":"sample","description":"a"},"after":{"name":"sample","description":"b"},"before_sensitive":{},"after_sensitive":{}}}],
+ "output_changes":{}}

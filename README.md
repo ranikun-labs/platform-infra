@@ -105,3 +105,13 @@ Git은 `main` 하나를 정본으로 두고 작업별 짧은 브랜치/PR을 사
 - [ADR-0022 — AWS V1 인프라 목표](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0022-aws-v1-mvp-primary-runtime.md)
 - [ADR-0020 — PostgreSQL 스키마 소유권](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/adr/ADR-0020-shared-platform-postgresql-schema-ownership.md)
 - [AWS V1 배포 설계](https://github.com/ranikun-labs/harness-foundation-docs/blob/main/docs/architecture/backend-service-foundation/aws-v1-mvp-deployment-plan.md)
+
+## 8. Terraform plan 위험 분류기 (RPL-473) — 실행 연결 없음
+
+- 위치: `scripts/plan-risk/classify_plan.py`. 허용 목록: `config/auto-apply-allowlist.json`.
+- 하는 일: `terraform show -json` 결과를 읽어 `low`(종류가 허용 목록 안이고 생성·수정·no-op만 있을 때) 또는 `high`(그 밖 전부)로 판정한다. 삭제·교체, IAM·GitHub·Cloudflare 등 고위험 계열, 허용 목록 밖 타입, sensitive 출력, 분류 불가 항목, 보호 경로(`.github/`, `scripts/`, 분류기, 허용 목록) 변경은 모두 `high`다.
+- 종료 코드: 0 = low, 10 = high, 2 = 입력·파싱 오류(출력도 `high`, fail closed).
+- 실행 연결 없음(NOT WIRED): 어떤 workflow도 이 도구를 호출하지 않는다. `scripts/dev-terraform`의 동작도 바꾸지 않는다.
+- 자동 Apply 활성화 조건: 결정 `docs/decisions/0003-terraform-execution-tiers.md`의 단계 1(서버 강제 게이트)·단계 2(자동 Apply 전용 IAM 역할 분리)가 끝나고 Owner가 승인한 뒤에만 별도 PR로 연결한다. 그 전까지 자동 Apply는 꺼져 있다.
+- 허용 목록 파일을 바꾸는 변경은 항상 고위험이며 Owner 확인 뒤에만 병합한다.
+- 테스트: `python3 -m unittest discover -s scripts/tests -p 'test_plan_risk_classifier.py' -v`
