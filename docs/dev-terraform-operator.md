@@ -55,11 +55,18 @@ Plan and `.dev-context` files are sensitive: keep them in a private location out
 
 - 동결 구간(3번과 정책 변경 전까지): DEV 인프라 변경을 하지 않는다. 필요한 DEV 변경은 정책 변경 뒤로 미룬다.
 - "main push에서 DEV Apply가 도는 구조의 종료"는 **승격 PR 병합 시점**이다. #116 병합 시점이 아니다.
-- 2번 시점에 신 워크플로가 실행되어도 `dev` 배포 정책이 main만이면 environment 게이트에서 거부되어 apply가 실행되지 않는다. 이 거부가 이중 apply를 막는 장치다. 이 가정은 운영 세션이 environment 정책을 확인해야 성립한다(선행 조건 1).
+- 2번 시점에 신 워크플로가 실행되어도 `dev` 배포 정책이 main만이면 environment 게이트에서 거부되어 apply가 실행되지 않는다. 이 거부가 이중 apply를 막는 장치다. 이 가정은 승격 병합 전까지 environment 정책이 `main`만 허용한 상태로 유지될 때만 성립한다(5단계 전에는 바꾸지 않는다).
 
-### 선행 조건 (PR 병합 전, 운영 세션)
+### 배포 브랜치 정책 원칙 (운영 세션)
 
-1. 운영 세션이 `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책을 `main`→`dev`로 바꾼다(DEC-085, 티켓 요청). 이 PR은 environment 설정을 바꾸지 않는다.
+- `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책은 **언제나 한 브랜치만 허용한다.** `main`과 `dev`를 동시에 허용하지 않는다(두 브랜치가 모두 apply 경로가 되는 창을 만들지 않는다).
+- 변경은 추가가 아니라 **교체**다: `main`을 빼고 `dev`를 넣는 한 번의 변경으로 한다.
+- 교체 시점은 승격 병합 뒤(아래 5단계)다. 그 전에 바꾸면 구 `main` 경로가 거부되어 DEV apply가 끊긴다.
+- 이 PR은 environment 설정을 바꾸지 않는다.
+
+### 선행 조건
+
+1. (5단계, 승격 병합 뒤) 운영 세션이 `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책을 `main`→`dev`로 교체한다(DEC-085, 티켓 요청). 위 원칙대로 한 번에 교체한다.
 2. `dev-github-settings`는 main 유지. 근거: 이 environment의 배포 브랜치 정책은 `main` 전용이고, `.github/scripts/check_dev_github_settings_environment.sh`가 `[{"name":"main","type":"branch"}]`만 허용한다. `dev-github-settings-*` 워크플로를 `dev`로 옮기려면 이 정책을 먼저 바꾸고 check 스크립트와 테스트를 함께 고치는 별도 변경이 필요하다.
 3. OIDC: IAM 변경은 필요 없다. trust는 environment 기준이며 `sub`에 ref 조건이 없다(`environments/dev/github-terraform-apply/main.tf` 23-33, 174, 281). `dev` 전환으로 IAM 정책은 바뀌지 않는다.
 

@@ -77,7 +77,11 @@ gh api repos/ranikun-labs/platform-infra/branches/dev --jq .name
 2. 배포 브랜치 정책이 dev다. 운영 세션이 `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책을 `dev`로 바꿨다(DEC-085, 티켓 요청. 이 저장소 코드는 바꾸지 않는다). 확인은 운영 세션에서 한다.
 3. 기존 main push 경로가 끝났다. 승격(dev → main) 이후 `main` push는 DEV Apply를 일으키지 않는다.
 
-3단계 실행 시 precondition이 `data "github_branch" "dev"`로 dev 브랜치가 GitHub에 실제로 있는지 본다. protect-dev는 config 존재만 본다. 효력은 §6 읽기 확인으로 본다.
+3단계 plan은 `data "github_branch" "dev"`의 sha를 읽는다. provider 6.13.0은 없는 브랜치를 오류 없이 빈 sha로 줄 수 있다(추정, 실측 전). 그래서 객체 존재가 아니라 sha 값으로 판정한다. sha가 비면 `github_branch.dev` 생성과 기본 브랜치 전환을 모두 막는다.
+
+- 안전장치(판정 실패 시 수동 중단): plan 출력에 `github_branch.dev`의 create가 보이면 apply하지 않고 중단한다. 2단계가 끝났는지 먼저 확인한다.
+- protect-dev는 config 존재만 본다. 효력은 §6 읽기 확인으로 본다.
+- 1→3 직접 전환은 precondition으로 막지 못한다(state를 읽지 못함). 문서 절차로만 막는다.
 
 ## 5. 1단계 보존 속성 검증 (필수)
 

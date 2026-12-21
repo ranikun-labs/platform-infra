@@ -86,7 +86,8 @@ data "github_branch" "main" {
   branch     = "main"
 }
 
-# 3단계 실제 존재 확인: dev 브랜치가 GitHub에 없으면 이 data 조회가 plan을 실패시킨다(config만 보는 검사가 아니다).
+# 3단계 실제 존재 확인. provider 6.13.0은 없는 브랜치를 오류 없이 빈 값으로 돌려줄 수 있다(추정, 실측 전).
+# 그래서 data 객체 존재(length)가 아니라 sha 값이 비었는지로 판정한다. 값이 없으면 github_branch.dev 생성과 3단계 전환을 모두 막는다.
 data "github_branch" "dev" {
   count = var.stage >= 3 ? 1 : 0
 
@@ -125,6 +126,13 @@ resource "github_branch" "dev" {
       condition     = var.stage >= 3 || var.dev_source_sha == data.github_branch.main[0].sha
       error_message = "dev_source_sha가 현재 main HEAD와 다르다. #101 병합 후 Owner가 확인한 main HEAD SHA를 넣는다."
     }
+
+    # 3단계에서 dev가 GitHub에 없으면 이 리소스를 새로 만들지 않는다(검증 없는 생성 회귀 차단).
+    # stage 3에서는 dev 존재 확인이 이 precondition의 역할이다. main 이동은 막지 않는다(위 줄).
+    precondition {
+      condition     = var.stage < 3 || try(length(data.github_branch.dev[0].sha), 0) > 0
+      error_message = "stage 3인데 GitHub에서 dev 브랜치 sha를 읽지 못했다. dev가 없거나 조회가 빈 값이다. plan에 github_branch.dev create가 보이면 중단한다. 2단계를 먼저 완료한다."
+    }
   }
 }
 
@@ -140,11 +148,11 @@ resource "github_branch_default" "this" {
   lifecycle {
     prevent_destroy = true
 
-    # 3단계는 dev 브랜치가 GitHub에 실제로 있을 때만 허용한다(data 조회 성공이 실제 존재 확인이다).
+    # 3단계는 dev 브랜치의 sha를 GitHub에서 실제로 읽었을 때만 허용한다(data 객체 존재가 아니라 sha 값으로 판정).
     # protect-dev는 config 존재만 본다(stage 2에서 같이 만들어진다). 실제 보호 효력은 README §6 읽기 확인으로 본다.
     # 한계: state가 아니라 GitHub 상태로 1단계 직후 3단계 실행을 막을 수 없다. 단계 순서는 README와 Owner 실행 절차가 지킨다.
     precondition {
-      condition     = var.stage < 3 || (length(data.github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1)
+      condition     = var.stage < 3 || (try(length(data.github_branch.dev[0].sha), 0) > 0 && length(github_repository_ruleset.protect_dev) == 1)
       error_message = "stage 3은 dev 브랜치(stage 2 생성)와 protect-dev가 먼저 있어야 한다. README 3단계 선행 조건을 확인한다."
     }
   }
