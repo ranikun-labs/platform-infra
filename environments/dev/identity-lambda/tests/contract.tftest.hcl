@@ -111,6 +111,7 @@ run "identity_table_and_ses" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_configuration_set_arn         = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/notify-example-test"
     ses_from_address                  = "no-reply@notify.example.test"
   }
 
@@ -182,10 +183,11 @@ run "iam_least_privilege" {
   command = plan
 
   variables {
-    create_identity_table = true
-    identity_table_name   = "identity-test-table"
-    ses_identity_arn      = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
-    ses_from_address      = "no-reply@notify.example.test"
+    create_identity_table     = true
+    identity_table_name       = "identity-test-table"
+    ses_identity_arn          = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_configuration_set_arn = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/notify-example-test"
+    ses_from_address          = "no-reply@notify.example.test"
   }
 
   assert {
@@ -545,6 +547,7 @@ run "devai_ses_requires_from_address" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_configuration_set_arn         = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/notify-example-test"
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -975,4 +978,55 @@ run "rejects_reserved_concurrency_over_50" {
     lambda_reserved_concurrency = 51
   }
   expect_failures = [var.lambda_reserved_concurrency]
+}
+
+run "ses_identity_requires_configuration_set" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_from_address                  = "no-reply@notify.example.test"
+  }
+  expect_failures = [var.ses_configuration_set_arn]
+}
+
+run "ses_configuration_set_rejects_wildcard" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_configuration_set_arn         = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/*"
+    ses_from_address                  = "no-reply@notify.example.test"
+  }
+  expect_failures = [var.ses_configuration_set_arn]
+}
+
+run "ses_policy_grants_identity_and_configuration_set" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
+    ses_configuration_set_arn         = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/notify-example-test"
+    ses_from_address                  = "no-reply@notify.example.test"
+  }
+
+  assert {
+    condition     = toset(one(data.aws_iam_policy_document.ses.statement).resources) == toset([var.ses_identity_arn, var.ses_configuration_set_arn]) && !anytrue([for r in one(data.aws_iam_policy_document.ses.statement).resources : strcontains(r, "*")])
+    error_message = "SES policy must list exactly the identity and configuration-set ARNs, no wildcard."
+  }
 }
