@@ -228,6 +228,78 @@ class PlanRiskClassifierTest(unittest.TestCase):
         result = self.assertTier([fixture("s3_bucket_policy_create.json"), *CLEAN], EXIT_HIGH, "high")
         self.assertIn("aws_s3_bucket_policy", result["resources"][0]["reason"])
 
+    # --- 실물 terraform 1.10.5 출력 fixture (scripts/tests/fixtures/plan-risk/real/) ---
+
+    def test_real_noop_plan_is_low_with_applyable_false(self):
+        result = self.assertTier([fixture("real/real_noop_log_group.json"), *CLEAN], EXIT_LOW, "low")
+        self.assertTrue(any("무변경 plan" in r for r in result["reasons"]))
+
+    def test_real_create_log_group_is_low(self):
+        plan = json.loads(Path(fixture("real/real_create_log_group.json")).read_text(encoding="utf-8"))
+        # 실물에서 arn 등은 apply 뒤에 정해진다. 분류기는 after_unknown을 보지 않으므로 low가 맞아야 한다.
+        self.assertTrue(plan["resource_changes"][0]["change"]["after_unknown"].get("arn"))
+        self.assertTier([fixture("real/real_create_log_group.json"), *CLEAN], EXIT_LOW, "low")
+
+    def test_real_update_log_group_is_low(self):
+        self.assertTier([fixture("real/real_update_log_group.json"), *CLEAN], EXIT_LOW, "low")
+
+    def test_real_delete_log_group_is_high(self):
+        self.assertTier([fixture("real/real_delete_log_group.json"), *CLEAN], EXIT_HIGH, "high")
+
+    def test_real_replace_log_group_is_high(self):
+        self.assertTier([fixture("real/real_replace_log_group.json"), *CLEAN], EXIT_HIGH, "high")
+
+    def test_real_iam_role_create_is_high(self):
+        self.assertTier([fixture("real/real_iam_role_create.json"), *CLEAN], EXIT_HIGH, "high")
+
+    # --- 무변경 예외의 반례: applyable=false여도 아래 중 하나라도 어기면 high ---
+
+    def _run_mutated(self, base, mutate, extra=CLEAN):
+        plan = json.loads(Path(fixture(base)).read_text(encoding="utf-8"))
+        mutate(plan)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            path.write_text(json.dumps(plan), encoding="utf-8")
+            return run_cli([str(path), *extra])
+
+    def test_applyable_false_with_create_is_high(self):
+        def mutate(plan):
+            plan["resource_changes"][0]["change"]["actions"] = ["create"]
+        code, result, _ = self._run_mutated("real/real_noop_log_group.json", mutate)
+        self.assertEqual(code, EXIT_HIGH)
+        self.assertEqual(result["tier"], "high")
+
+    def test_applyable_false_noop_but_errored_is_high(self):
+        code, result, _ = self._run_mutated("real/real_noop_log_group.json", lambda p: p.update(errored=True))
+        self.assertEqual(code, EXIT_HIGH)
+        self.assertEqual(result["tier"], "high")
+
+    def test_applyable_false_noop_but_incomplete_is_high(self):
+        code, result, _ = self._run_mutated("real/real_noop_log_group.json", lambda p: p.update(complete=False))
+        self.assertEqual(code, EXIT_HIGH)
+        self.assertEqual(result["tier"], "high")
+
+    def test_applyable_false_noop_with_deferred_changes_is_high(self):
+        code, result, _ = self._run_mutated(
+            "real/real_noop_log_group.json", lambda p: p.update(deferred_changes=[{"address": "x"}])
+        )
+        self.assertEqual(code, EXIT_HIGH)
+
+    def test_applyable_false_noop_with_output_update_is_high(self):
+        def mutate(plan):
+            plan["output_changes"] = {"x": {"actions": ["update"], "before_sensitive": False, "after_sensitive": False}}
+        code, result, _ = self._run_mutated("real/real_noop_log_group.json", mutate)
+        self.assertEqual(code, EXIT_HIGH)
+
+    def test_applyable_false_noop_with_protected_path_is_high(self):
+        code, result, _ = self._run_mutated(
+            "real/real_noop_log_group.json",
+            lambda p: None,
+            extra=["--changed-paths", fixture("changed_github.txt")],
+        )
+        self.assertEqual(code, EXIT_HIGH)
+        self.assertTrue(any(".github/" in r for r in result["reasons"]))
+
     def test_default_allowlist_is_small_and_noted(self):
         data = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
         self.assertIn("_note", data)

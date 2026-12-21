@@ -227,8 +227,13 @@ def classify(plan, allowed_types, changed_paths, allowlist_path):
         global_reasons.append("plan errored=true")
     if plan.get("complete") is not True:
         global_reasons.append("plan complete가 true가 아님 (불완전 plan)")
+    # terraform은 변경이 없는 plan을 applyable=false로 낸다(실물 1.10.5 확인). 그 경우만 무변경으로 허용한다.
+    noop_plan = False
     if plan.get("applyable") is not True:
-        global_reasons.append("plan applyable이 true가 아님")
+        if _is_noop_plan(plan):
+            noop_plan = True
+        else:
+            global_reasons.append("plan applyable이 true가 아님")
     if plan.get("deferred_changes"):
         global_reasons.append("deferred_changes가 비어 있지 않음")
 
@@ -259,8 +264,39 @@ def classify(plan, allowed_types, changed_paths, allowlist_path):
     else:
         global_reasons.extend(protected_path_reasons(changed_paths, allowlist_path))
 
-    tier = "high" if global_reasons else "low"
-    return {"tier": tier, "reasons": global_reasons, "resources": resources}
+    if global_reasons:
+        return {"tier": "high", "reasons": global_reasons, "resources": resources}
+    reasons = []
+    if noop_plan:
+        reasons.append("무변경 plan: applyable=false이지만 모든 변경이 no-op이고 complete·errored·deferred 조건을 만족")
+    return {"tier": "low", "reasons": reasons, "resources": resources}
+
+
+def _all_noop(entries):
+    """entries의 모든 항목 actions가 정확히 ["no-op"]인지 본다. 빈 목록은 True다."""
+    for entry in entries:
+        change = entry.get("change") if isinstance(entry, dict) else None
+        if not isinstance(change, dict) or change.get("actions") != ["no-op"]:
+            return False
+    return True
+
+
+def _is_noop_plan(plan):
+    """applyable이 false여도 무변경인 plan만 True다. 하나라도 애매하면 False(high 유지)."""
+    if plan.get("complete") is not True or plan.get("errored") is not False:
+        return False
+    if plan.get("deferred_changes"):
+        return False
+    changes = plan.get("resource_changes")
+    if not isinstance(changes, list) or not _all_noop(changes):
+        return False
+    outputs = plan.get("output_changes")
+    if outputs is None:
+        return True
+    if not isinstance(outputs, dict):
+        return False
+    # output 변경 항목은 change 래퍼 없이 actions를 바로 가진다.
+    return all(isinstance(o, dict) and o.get("actions") == ["no-op"] for o in outputs.values())
 
 
 def _emit(result, code):
