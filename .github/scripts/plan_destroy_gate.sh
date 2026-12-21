@@ -27,8 +27,15 @@ allowed=("${@:2}")
 for addr in ${allowed[@]+"${allowed[@]}"}; do
   case "$addr" in ''|*'*'*) echo 'Allowed delete address must be an exact, non-empty address without wildcards' >&2; exit 2 ;; esac
   [[ $addr != *[[:cntrl:]]* ]] || { echo 'Allowed delete address contains a control character' >&2; exit 2; }
+  # Terraform resource addresses start with a letter or underscore. This also keeps values such as -e out of jq options.
+  [[ $addr =~ ^[A-Za-z_] ]] || { echo 'Allowed delete address must start with a Terraform resource type' >&2; exit 2; }
 done
-allow_json=$(jq -cn --args '$ARGS.positional' ${allowed[@]+"${allowed[@]}"})
+# Addresses go to jq on NUL-delimited stdin, never as command-line arguments, so no value can be read as a jq option.
+if ((${#allowed[@]})); then
+  allow_json=$(printf '%s\0' "${allowed[@]}" | jq -Rs 'split("\u0000")[:-1]')
+else
+  allow_json='[]'
+fi
 
 # Narrow exemption (one jq definition, shared by every query below): a task-definition replace, i.e. exactly the
 # actions {create, delete}, with skip_destroy strictly true on BOTH before and after, deletes nothing in AWS
@@ -40,8 +47,9 @@ td_exempt_def='
     and (((.change.before // {}).skip_destroy) == true)
     and (((.change.after // {}).skip_destroy) == true);
   # Explicit allowance: exactly one address from $allow, with the action list exactly ["delete"]. Never a replace.
+  # A deposed object (deposed != null) is never covered: only the current object of an exact address may be deleted.
   def allowed_delete_address:
-    . as $r | (.change.actions == ["delete"]) and any($allow[]; . == $r.address);
+    . as $r | (.deposed == null) and (.change.actions == ["delete"]) and any($allow[]; . == $r.address);
 '
 
 # One line per changed resource: address, action, and the NAMES of attributes whose value differs.
@@ -83,7 +91,7 @@ if ((${#allowed[@]})); then
   # Every allowed address must be a planned delete-only change, or the allowance is stale or mistyped.
   missing=$(jq -r --argjson allow "$allow_json" '
     $allow[] as $a
-    | select(([.resource_changes[]? | select(.address == $a and (.change.actions == ["delete"]))] | length) != 1)
+    | select(([.resource_changes[]? | select(.address == $a and .deposed == null and (.change.actions == ["delete"]))] | length) != 1)
     | $a
   ' "$plan_json")
   if [[ -n $missing ]]; then
