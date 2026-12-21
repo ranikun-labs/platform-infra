@@ -17,6 +17,16 @@ export const SPOOF_HEADERS = Object.freeze({
   'CF-Connecting-IP': '198.51.100.26',
 });
 export const LOGIN_LIMIT_WARNING = '주의: 이 IP가 60초 동안 로그인 제한됨 (session/login 한도 초과 상태가 60초간 유지될 수 있다)';
+// 한도 probe 본문: 형식이 맞는 JSON, 존재하지 않는 loginId. 실제 계정이 아니므로 잠금 대상이 없다.
+// ID를 7개로 나눠 돌려 한 계정에 10회 이상 쌓이지 않게 한다(25회 / 7 = 최대 4회).
+export const LOGIN_PROBE_LOGIN_IDS = Object.freeze(
+  Array.from({ length: 7 }, (_, i) => `probe-nonexistent-${i + 1}@example.invalid`),
+);
+export const LOGIN_PROBE_PASSWORD = 'not-a-real-password';
+export const GOOGLE_DISABLED_NOTE =
+  'Google 비활성(PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED=false 가정): 컨트롤러 Bean이 없어 Spring 404가 정상이다. Google을 켠 환경에서 --google-enabled 로 다시 본다';
+// 정규화 변형 중 중복 슬래시 한 건만 별도 기준을 쓴다(아래 judgeDoubleSlash 주석 참고).
+const DOUBLE_SLASH_LABEL = 'double-slash';
 
 // Contract 경로(platform-services 구현 기준, variables.tf api_route_keys 기본값과 같다).
 const POST_PATHS = Object.freeze([
@@ -99,6 +109,7 @@ function splitList(value) {
 const pass = (detail) => ({ result: 'PASS', detail });
 const fail = (detail) => ({ result: 'FAIL', detail });
 const warn = (detail) => ({ result: 'WARN', detail });
+const notRunVerdict = (detail) => ({ result: 'NOT_RUN', detail });
 
 function errorVerdict(response) {
   return fail(`요청 실패(전송 오류): ${response.error}`);
@@ -182,8 +193,22 @@ export function judgeNormalization(response) {
   return warn(`${status}: 게이트웨이 경유 의심(404/403 아님). 상태 코드만 기록`);
 }
 
+// 중복 슬래시(//)는 API Gateway가 접어 정확 라우트로 넘긴다(DEV 관측: POST //session/login 이 일반 401 응답,
+// Spring 방화벽은 //를 403으로 거부하므로 Lambda는 정규화된 경로를 받는다). 그래서 2xx는 우회가 아니라
+// 게이트웨이 정규화로 본다. 우회 여부를 가르는 근거는 정확 라우트와 같은 필터 체인을 타는지뿐이다.
+export function judgeDoubleSlash(response) {
+  if (response.error) return errorVerdict(response);
+  const { status } = response;
+  if (status >= 200 && status <= 299) {
+    return warn(`중복 슬래시 경로가 ${status}로 응답. 게이트웨이 정규화, 정확 라우트와 같은 필터 체인으로 본다(우회 아님, 근거는 README 한계 절)`);
+  }
+  return judgeNormalization(response);
+}
+
 export function judgeSecurityHeaders(response) {
   if (response.error) return errorVerdict(response);
+  // callback 경로가 404면 Google 라우트 자체가 없어 헤더를 판정할 대상이 없다.
+  if (response.status === 404) return notRunVerdict('callback 404: 응답 본문이 없는 라우트라 보안 헤더 판정 해당 없음');
   const cache = response.headers['cache-control'] ?? '';
   const referrer = response.headers['referrer-policy'];
   const missing = [];
@@ -198,8 +223,13 @@ export function judgeLoginLimit(responses) {
   const codes = responses.map((r) => r.status);
   const last = codes[codes.length - 1];
   const earlyLimited = codes.slice(0, -1).includes(429);
+  // 실행 환경의 egress IP가 바뀌면 같은 IP 버킷이 쪼개져 429가 나오지 않는다(DEV DynamoDB RL#login# 버킷 15개 분산 관측).
+  const egressHint = 'egress IP 고정 여부 확인 필요(고정 IP 환경에서 다시 실행)';
+  if (!codes.includes(429)) {
+    return warn(`21회 중 429 미관측(상태 ${codes.join(',')}). 60초 제한 여부는 확인 불가. ${egressHint}`);
+  }
   if (last !== 429) {
-    return warn(`21번째 요청 ${last}: 한도 제한(429) 미관측. 60초 제한 여부는 확인 불가. 상태 목록 ${codes.join(',')}`);
+    return warn(`21번째 요청 ${last}: 한도 제한(429) 미관측. 상태 목록 ${codes.join(',')}. ${egressHint}`);
   }
   if (earlyLimited) {
     return warn(`기존 트래픽으로 앞선 요청이 이미 429. 한도 판정이 불확실하다. ${LOGIN_LIMIT_WARNING}`);
@@ -220,9 +250,15 @@ function postLogin(baseUrl, headers, body) {
   return { method: 'POST', url: `${baseUrl}${API_PREFIX}/session/login`, headers, body };
 }
 
+// i번째 요청 본문. loginId를 순서대로 돌려 쓴다.
+function loginProbeBody(i) {
+  const loginId = LOGIN_PROBE_LOGIN_IDS[i % LOGIN_PROBE_LOGIN_IDS.length];
+  return JSON.stringify({ loginId, password: LOGIN_PROBE_PASSWORD });
+}
+
 // 점검 목록을 만든다. 각 check는 requests와 evaluate(responses)를 가진다.
 // notRun이 있으면 요청을 보내지 않고 그 사유를 NOT_RUN으로 기록한다.
-export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled = false }) {
+export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled = false, googleEnabled = false }) {
   const url = (path) => `${baseUrl}${path}`;
   const checks = [];
 
@@ -253,16 +289,21 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
       evaluate: ([r]) => judgePreflight(HANDOFF_PATH, r),
     });
   }
+  // Google 비활성이면 컨트롤러 Bean이 없어 google/* 는 Spring 404가 정상이다. 그래서 판정하지 않고 NOT_RUN으로 둔다.
+  // 요청 목록(requests)은 남겨 두어 무엇을 켜면 보내지는지 보이게 한다. 실제 전송은 runProbe가 notRun이면 건너뛴다.
+  const googleNotRun = googleEnabled ? undefined : GOOGLE_DISABLED_NOTE;
   // 1-b. GET 경로: google/start는 리다이렉트 형식만 본다(따라가지 않는다).
   checks.push({
     id: 'route:google/start',
     title: 'GET google/start: 리다이렉트 형식',
+    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/start`), headers: {} }],
     evaluate: ([r]) => judgeRedirect(r),
   });
   checks.push({
     id: 'route:google/callback',
     title: 'GET google/callback: 경로 존재',
+    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback`), headers: {} }],
     evaluate: ([r]) => judgeRoutePresence(r),
   });
@@ -305,12 +346,14 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
         url: url(path),
         headers: { Origin: DEV_FE_ORIGIN, 'Access-Control-Request-Method': 'POST' },
       }],
-      evaluate: ([r]) => judgeNormalization(r),
+      evaluate: ([r]) => (label === DOUBLE_SLASH_LABEL ? judgeDoubleSlash(r) : judgeNormalization(r)),
     });
   }
   checks.push({
     id: 'normalize:callback-trailing-slash',
     title: '경로 정규화(GET): google/callback/ 끝 슬래시',
+    // Google 비활성이면 404가 "차단"으로 잘못 PASS되므로 google/callback과 함께 NOT_RUN으로 둔다.
+    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback/`), headers: {} }],
     evaluate: ([r]) => judgeNormalization(r),
   });
@@ -327,27 +370,31 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
   checks.push({
     id: 'security-headers:callback',
     title: 'callback 응답 보안 헤더',
+    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback`), headers: {} }],
     evaluate: ([r]) => judgeSecurityHeaders(r),
   });
 
-  // 5. 로그인 한도 probe (기본 꺼짐). 잘못된 본문이라 비밀번호를 쓰지 않는다. 60초 제한을 유발할 수 있다.
+  // 5. 로그인 한도 probe (기본 꺼짐). 존재하지 않는 loginId라 계정 잠금 대상이 없다. 60초 제한을 유발할 수 있다.
+  // 같은 egress IP에서 보내야 의미가 있다. 고정 IP 환경에서 실행한다(README 전제).
   if (!rateLimitProbe) {
     const notRun = '--rate-limit-probe 미지정(기본 꺼짐). 이 probe는 이 IP를 60초 로그인 제한할 수 있다';
     checks.push({ id: 'rate-limit:login-21', title: 'login 한도 21번째 요청 429', notRun, requests: [] });
     checks.push({ id: 'rate-limit:spoof-headers', title: '위조 헤더 4종에서도 429 유지', notRun, requests: [] });
   } else {
-    const badBody = '{"email":';
     const loginHeaders = { 'Content-Type': 'application/json', Origin: DEV_FE_ORIGIN };
-    const twentyOne = Array.from({ length: LOGIN_LIMIT_PER_60S + 1 }, () => postLogin(baseUrl, loginHeaders, badBody));
+    const twentyOne = Array.from({ length: LOGIN_LIMIT_PER_60S + 1 }, (_, i) =>
+      postLogin(baseUrl, loginHeaders, loginProbeBody(i)),
+    );
     checks.push({
       id: 'rate-limit:login-21',
       title: `login 한도(${LOGIN_LIMIT_PER_60S}/60s) +1회 후 429`,
       requests: twentyOne,
       evaluate: (rs) => judgeLoginLimit(rs),
     });
-    const spoofed = Object.entries(SPOOF_HEADERS).map(([name, value]) =>
-      postLogin(baseUrl, { ...loginHeaders, [name]: value }, badBody),
+    // 위조 헤더 요청도 이어서 ID를 돌린다(21 + 4 = 25회, ID당 최대 4회).
+    const spoofed = Object.entries(SPOOF_HEADERS).map(([name, value], i) =>
+      postLogin(baseUrl, { ...loginHeaders, [name]: value }, loginProbeBody(LOGIN_LIMIT_PER_60S + 1 + i)),
     );
     checks.push({
       id: 'rate-limit:spoof-headers',
@@ -384,12 +431,13 @@ export async function runProbe({
   mode,
   rateLimitProbe = false,
   disconnectEnabled = false,
+  googleEnabled = false,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   const host = validateBaseUrl(baseUrl);
   if (mode !== 'dry-run' && mode !== 'execute') throw new ProbeConfigError(`알 수 없는 모드: ${mode}`);
-  const checks = buildChecks({ baseUrl: host, rateLimitProbe, disconnectEnabled });
+  const checks = buildChecks({ baseUrl: host, rateLimitProbe, disconnectEnabled, googleEnabled });
   const startedAt = new Date().toISOString();
   const results = [];
 

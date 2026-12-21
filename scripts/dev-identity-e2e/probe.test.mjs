@@ -7,14 +7,18 @@ import {
   CONFIRM_VALUE,
   CONTRACT_ROUTE_KEYS,
   DEV_FE_ORIGIN,
+  GOOGLE_DISABLED_NOTE,
+  LOGIN_PROBE_LOGIN_IDS,
   ProbeConfigError,
   buildChecks,
   judgeCatchAll,
+  judgeDoubleSlash,
   judgeHandoff,
   judgeLoginLimit,
   judgeNormalization,
   judgePreflight,
   judgeRedirect,
+  judgeSecurityHeaders,
   judgeSpoof,
   resolveMode,
   runProbe,
@@ -333,4 +337,112 @@ test('정규화 점 세그먼트 두 건은 fetch가 보낼 수 없으므로 NOT
     assert.equal(d.result, 'NOT_RUN');
     assert.match(d.detail, /curl --path-as-is/);
   }
+});
+
+// --- RPL-450 판정 보정: Google 비활성, 중복 슬래시, 보안 헤더 404, login 본문·egress 안내 ---
+
+const GOOGLE_PATHS = [`${API_PREFIX}/google/start`, `${API_PREFIX}/google/callback`, `${API_PREFIX}/google/callback/`];
+
+test('Google 기본 꺼짐: google/* 항목과 callback 보안 헤더는 NOT_RUN(사유 포함)이고 요청 목록은 남는다', () => {
+  const checks = buildChecks({ baseUrl: HOST });
+  const google = checks.filter((c) => GOOGLE_PATHS.some((p) => c.requests.some((r) => r.url === `${HOST}${p}`)));
+  assert.equal(google.length, 4); // start, callback, callback 끝 슬래시, 보안 헤더(callback)
+  for (const c of google) {
+    assert.equal(c.notRun, GOOGLE_DISABLED_NOTE, `${c.id} 사유 누락`);
+    assert.ok(c.requests.length > 0, `${c.id} 요청 목록이 비면 안 된다`);
+  }
+  assert.ok(checks.find((c) => c.id === 'security-headers:callback').notRun);
+});
+
+test('Google 켜짐: google/* 항목은 notRun 없이 판정 대상이다', () => {
+  const checks = buildChecks({ baseUrl: HOST, googleEnabled: true });
+  for (const id of ['route:google/start', 'route:google/callback', 'normalize:callback-trailing-slash', 'security-headers:callback']) {
+    const c = checks.find((x) => x.id === id);
+    assert.equal(c.notRun, undefined, `${id} 는 켜짐이면 실행해야 한다`);
+  }
+});
+
+test('Google 기본 꺼짐 execute: google 경로에 요청을 보내지 않는다', async () => {
+  const fetchImpl = fakeFetch(() => ({ status: 404 }));
+  const report = await runProbe({ baseUrl: HOST, mode: 'execute', fetchImpl });
+  assert.equal(fetchImpl.calls.some((c) => c.url.includes('/google/')), false);
+  const start = report.checks.find((c) => c.id === 'route:google/start');
+  assert.equal(start.result, 'NOT_RUN');
+  assert.equal(report.checks.find((c) => c.id === 'security-headers:callback').result, 'NOT_RUN');
+});
+
+test('main --google-enabled: 켜면 google 경로를 실제로 보낸다(404면 FAIL)', async () => {
+  const fetchImpl = fakeFetch(() => ({ status: 404 }));
+  const io = captureIo();
+  const env = { [CONFIRM_ENV]: CONFIRM_VALUE };
+  await main(['--base-url', HOST, '--execute', '--google-enabled'], env, { ...io, fetchImpl });
+  assert.ok(fetchImpl.calls.some((c) => c.url === `${HOST}${API_PREFIX}/google/start`));
+  const report = JSON.parse(io.out.join(''));
+  assert.equal(report.checks.find((c) => c.id === 'route:google/callback').result, 'FAIL');
+  // 404 callback은 보안 헤더 해당 없음(NOT_RUN)이다.
+  assert.equal(report.checks.find((c) => c.id === 'security-headers:callback').result, 'NOT_RUN');
+});
+
+test('callback 보안 헤더: 404는 NOT_RUN, 헤더 있으면 PASS, 없으면 WARN', () => {
+  assert.equal(judgeSecurityHeaders(resp(404)).result, 'NOT_RUN');
+  const ok = resp(200, { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  assert.equal(judgeSecurityHeaders(ok).result, 'PASS');
+  assert.equal(judgeSecurityHeaders(resp(302, { Location: 'https://accounts.example/o' })).result, 'WARN');
+  assert.equal(judgeSecurityHeaders(resp(200, { 'Cache-Control': 'no-store' })).result, 'WARN');
+});
+
+test('중복 슬래시: 2xx는 FAIL이 아니라 WARN(게이트웨이 정규화), 404·403은 PASS, 그 밖은 WARN', () => {
+  assert.equal(judgeDoubleSlash(resp(200)).result, 'WARN');
+  assert.equal(judgeDoubleSlash(resp(204)).result, 'WARN');
+  assert.match(judgeDoubleSlash(resp(401)).detail, /게이트웨이 경유 의심|404\/403 아님/);
+  assert.equal(judgeDoubleSlash(resp(401)).result, 'WARN');
+  assert.equal(judgeDoubleSlash(resp(404)).result, 'PASS');
+  assert.equal(judgeDoubleSlash(resp(403)).result, 'PASS');
+});
+
+test('중복 슬래시 외 변형은 2xx를 계속 FAIL로 둔다(우회 판정 유지)', () => {
+  const checks = buildChecks({ baseUrl: HOST });
+  const byId = (id) => checks.find((c) => c.id === id);
+  assert.equal(byId('normalize:session-encoded-slash').evaluate([resp(200)]).result, 'FAIL');
+  assert.equal(byId('normalize:trailing-slash').evaluate([resp(200)]).result, 'FAIL');
+  assert.equal(byId('normalize:uppercase').evaluate([resp(200)]).result, 'FAIL');
+  assert.equal(byId('normalize:double-slash').evaluate([resp(200)]).result, 'WARN');
+});
+
+test('login 본문: 형식이 맞는 JSON이고 존재하지 않는 loginId만 쓰며 ID당 최대 4회다(25회 기준)', () => {
+  const checks = buildChecks({ baseUrl: HOST, rateLimitProbe: true });
+  const all = [
+    ...checks.find((c) => c.id === 'rate-limit:login-21').requests,
+    ...checks.find((c) => c.id === 'rate-limit:spoof-headers').requests,
+  ];
+  assert.equal(all.length, 25);
+  const counts = new Map();
+  for (const r of all) {
+    const body = JSON.parse(r.body); // 형식이 깨지면 여기서 실패한다
+    assert.ok(LOGIN_PROBE_LOGIN_IDS.includes(body.loginId), `알 수 없는 loginId: ${body.loginId}`);
+    assert.equal(typeof body.password, 'string');
+    assert.equal(r.headers.Origin, DEV_FE_ORIGIN);
+    assert.equal(r.headers['Content-Type'], 'application/json');
+    counts.set(body.loginId, (counts.get(body.loginId) ?? 0) + 1);
+  }
+  assert.ok(Math.max(...counts.values()) <= 4, '한 계정에 4회를 넘기면 잠금 위험');
+  assert.equal(counts.size, LOGIN_PROBE_LOGIN_IDS.length);
+});
+
+test('login 한도: 429가 하나도 없으면 egress IP 고정 여부 확인 문구를 포함한다', () => {
+  const none = judgeLoginLimit(Array.from({ length: 21 }, () => resp(400)));
+  assert.equal(none.result, 'WARN');
+  assert.match(none.detail, /egress IP 고정 여부 확인 필요/);
+});
+
+test('login 한도: 앞선 요청만 429이고 마지막이 아니면 WARN이며 egress 문구를 포함한다', () => {
+  const codes = [...Array(10).fill(resp(429)), ...Array(10).fill(resp(400)), resp(400)];
+  const v = judgeLoginLimit(codes);
+  assert.equal(v.result, 'WARN');
+  assert.match(v.detail, /egress IP 고정 여부 확인 필요/);
+});
+
+test('login 한도 probe 실행 중 전송 오류는 FAIL로 남는다(판정 추가 후에도)', () => {
+  const v = judgeLoginLimit([...Array(20).fill(resp(400)), { error: 'TimeoutError' }]);
+  assert.equal(v.result, 'FAIL');
 });
