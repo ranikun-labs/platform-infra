@@ -10,6 +10,8 @@ export const CONFIRM_VALUE = 'I_UNDERSTAND_DEV_ONLY';
 export const API_PREFIX = '/api/v1/auth/dev-ai';
 export const LOGIN_LIMIT_PER_60S = 20;
 export const DEFAULT_TIMEOUT_MS = 10000;
+// 60초 로그인 창이 지나도록 기다리는 시간. 창을 나눠 쓰는 check 앞에서만 기다린다(추정값, DEV 확인 필요).
+export const LOGIN_WINDOW_WAIT_MS = 61000;
 export const SPOOF_HEADERS = Object.freeze({
   'X-Forwarded-For': '198.51.100.23',
   Forwarded: 'for=198.51.100.24',
@@ -18,15 +20,13 @@ export const SPOOF_HEADERS = Object.freeze({
 });
 export const LOGIN_LIMIT_WARNING = '주의: 이 IP가 60초 동안 로그인 제한됨 (session/login 한도 초과 상태가 60초간 유지될 수 있다)';
 // 한도 probe 본문: 형식이 맞는 JSON, 존재하지 않는 loginId. 실제 계정이 아니므로 잠금 대상이 없다.
-// ID를 7개로 나눠 돌려 한 계정에 10회 이상 쌓이지 않게 한다(25회 / 7 = 최대 4회).
+// ID를 7개로 나눠 돌려 한 계정에 한 창(window) 안에서 4회를 넘기지 않게 한다.
 export const LOGIN_PROBE_LOGIN_IDS = Object.freeze(
   Array.from({ length: 7 }, (_, i) => `probe-nonexistent-${i + 1}@example.invalid`),
 );
 export const LOGIN_PROBE_PASSWORD = 'not-a-real-password';
 export const GOOGLE_DISABLED_NOTE =
   'Google 비활성(PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED=false 가정): 컨트롤러 Bean이 없어 Spring 404가 정상이다. Google을 켠 환경에서 --google-enabled 로 다시 본다';
-// 정규화 변형 중 중복 슬래시 한 건만 별도 기준을 쓴다(아래 judgeDoubleSlash 주석 참고).
-const DOUBLE_SLASH_LABEL = 'double-slash';
 
 // Contract 경로(platform-services 구현 기준, variables.tf api_route_keys 기본값과 같다).
 const POST_PATHS = Object.freeze([
@@ -41,6 +41,8 @@ const POST_PATHS = Object.freeze([
 ]);
 const GET_PATHS = Object.freeze(['google/start', 'google/callback']);
 const HANDOFF_PATH = 'disconnect/handoff';
+const DOUBLE_SLASH_LABEL = 'double-slash';
+const BOUNDARY_IDS = Object.freeze(['boundary:double-slash-csrf', 'boundary:double-slash-login']);
 
 export const CONTRACT_ROUTE_KEYS = Object.freeze([
   ...POST_PATHS.flatMap((p) => [`POST ${API_PREFIX}/${p}`, `OPTIONS ${API_PREFIX}/${p}`]),
@@ -163,6 +165,18 @@ export function judgeRoutePresence(response) {
   return pass(`${status}: 경로 응답 확인`);
 }
 
+// Google 비활성 가정의 google/* 판정. 404면 설정 때문이라는 근거(상태·본문 일부)를 남기고 NOT_RUN으로 둔다.
+// 404가 아니면(500 포함, 2xx·3xx 포함) 설정과 실제가 어긋나므로 FAIL이다.
+export function judgeGoogleOff(response) {
+  if (response.error) return errorVerdict(response);
+  const { status, bodyPreview = '' } = response;
+  const body = bodyPreview || '(본문 없음)';
+  if (status === 404) {
+    return notRunVerdict(`Google 비활성 근거: ${status} 응답, 본문 ${body}. ${GOOGLE_DISABLED_NOTE}`);
+  }
+  return fail(`Google 비활성 가정인데 ${status} 응답, 본문 ${body}. 404가 아니므로 설정 불일치 또는 장애 의심`);
+}
+
 export function judgeCatchAll(response) {
   if (response.error) return errorVerdict(response);
   const { status } = response;
@@ -193,14 +207,36 @@ export function judgeNormalization(response) {
   return warn(`${status}: 게이트웨이 경유 의심(404/403 아님). 상태 코드만 기록`);
 }
 
-// 중복 슬래시(//)는 API Gateway가 접어 정확 라우트로 넘긴다(DEV 관측: POST //session/login 이 일반 401 응답,
-// Spring 방화벽은 //를 403으로 거부하므로 Lambda는 정규화된 경로를 받는다). 그래서 2xx는 우회가 아니라
-// 게이트웨이 정규화로 본다. 우회 여부를 가르는 근거는 정확 라우트와 같은 필터 체인을 타는지뿐이다.
-export function judgeDoubleSlash(response) {
+// 경계 검증 1: Origin 없는 POST //session/login 은 CSRF 검사에서 403이어야 한다.
+export function judgeDoubleSlashCsrf(response) {
+  if (response.error) return errorVerdict(response);
+  const { status } = response;
+  if (status === 403) return pass('403: Origin 없는 POST //session/login 차단(CSRF 경계 유지)');
+  if (status >= 200 && status <= 299) return fail(`Origin 없는 POST //session/login이 ${status}로 통과. CSRF 경계 우회 의심`);
+  return warn(`${status}: Origin 없는 // 요청이 403이 아니다. 경계 판정 불확실`);
+}
+
+// 경계 검증 2: Origin 있는 POST //session/login + 존재하지 않는 loginId 는 인증 단계에서 401이어야 한다.
+export function judgeDoubleSlashLogin(response) {
+  if (response.error) return errorVerdict(response);
+  const { status } = response;
+  if (status === 401) return pass('401: 존재하지 않는 loginId는 인증 실패(정확 경로와 같은 인증 체인)');
+  if (status >= 200 && status <= 299) return fail(`존재하지 않는 loginId가 ${status}로 통과. 인증 경계 우회 의심`);
+  return warn(`${status}: 401 기대와 다름. 인증 경계 판정 불확실`);
+}
+
+// 중복 슬래시 OPTIONS 판정. 2xx는 경계 검증 두 건이 모두 PASS일 때만 WARN(게이트웨이 정규화)이고,
+// 그 밖에는 FAIL이다. 경계 근거 없이 2xx만 보고 넘기지 않는다. 그 밖의 상태는 judgeNormalization과 같다.
+export function judgeDoubleSlash(response, boundary) {
   if (response.error) return errorVerdict(response);
   const { status } = response;
   if (status >= 200 && status <= 299) {
-    return warn(`중복 슬래시 경로가 ${status}로 응답. 게이트웨이 정규화, 정확 라우트와 같은 필터 체인으로 본다(우회 아님, 근거는 README 한계 절)`);
+    const list = Array.isArray(boundary) ? boundary : [];
+    const summary = list.length ? list.map((v) => v?.result ?? 'UNKNOWN').join(',') : '없음';
+    if (list.length === BOUNDARY_IDS.length && list.every((v) => v?.result === 'PASS')) {
+      return warn(`중복 슬래시 ${status}: 경계 검증(CSRF 403·login 401) 모두 PASS라 게이트웨이 정규화, 정확 라우트와 같은 필터 체인으로 본다`);
+    }
+    return fail(`중복 슬래시 ${status}인데 경계 검증이 모두 PASS가 아니다(${summary}). 우회 가능성을 배제할 수 없다`);
   }
   return judgeNormalization(response);
 }
@@ -223,7 +259,7 @@ export function judgeLoginLimit(responses) {
   const codes = responses.map((r) => r.status);
   const last = codes[codes.length - 1];
   const earlyLimited = codes.slice(0, -1).includes(429);
-  // 실행 환경의 egress IP가 바뀌면 같은 IP 버킷이 쪼개져 429가 나오지 않는다(DEV DynamoDB RL#login# 버킷 15개 분산 관측).
+  // 실행 환경의 egress IP가 바뀌면 같은 IP 버킷이 쪼개져 429가 나오지 않는다(DEV DynamoDB RL#login# 버킷 분산 관측).
   const egressHint = 'egress IP 고정 여부 확인 필요(고정 IP 환경에서 다시 실행)';
   if (!codes.includes(429)) {
     return warn(`21회 중 429 미관측(상태 ${codes.join(',')}). 60초 제한 여부는 확인 불가. ${egressHint}`);
@@ -235,6 +271,22 @@ export function judgeLoginLimit(responses) {
     return warn(`기존 트래픽으로 앞선 요청이 이미 429. 한도 판정이 불확실하다. ${LOGIN_LIMIT_WARNING}`);
   }
   return pass(`21번째 요청 429. ${LOGIN_LIMIT_WARNING}`);
+}
+
+// 공유 버킷 판정: 정확 경로와 // 경로를 번갈아 21회 보냈을 때 21번째(정확 경로)에서 429가 나와야 한다.
+// 그렇다면 두 경로가 같은 IP 버킷을 쓴다. 429가 전혀 없으면 FAIL이 아니라 NOT_VERIFIED(WARN)다.
+export function judgeSharedBucket(responses) {
+  if (responses.some((r) => r.error)) return errorVerdict(responses.find((r) => r.error));
+  const codes = responses.map((r) => r.status);
+  const egressHint = 'egress IP 고정 여부 확인 필요';
+  if (!codes.includes(429)) {
+    return warn(`NOT_VERIFIED: 정확·// 교차 ${codes.length}회에서 429 미관측(상태 ${codes.join(',')}). 같은 버킷 공유 여부를 판정할 수 없다. ${egressHint}`);
+  }
+  const first = codes.indexOf(429);
+  if (codes.length - 1 === first && codes[codes.length - 1] === 429) {
+    return pass(`교차 ${codes.length}번째(정확 경로)에서 429. 정확 경로와 // 경로가 같은 버킷을 공유한다`);
+  }
+  return warn(`429가 ${first + 1}번째에서 먼저 관측(상태 ${codes.join(',')}). 창이 이미 차 있었을 수 있어 공유 판정이 불확실하다. ${egressHint}`);
 }
 
 export function judgeSpoof(responses) {
@@ -256,11 +308,19 @@ function loginProbeBody(i) {
   return JSON.stringify({ loginId, password: LOGIN_PROBE_PASSWORD });
 }
 
-// 점검 목록을 만든다. 각 check는 requests와 evaluate(responses)를 가진다.
+// 점검 목록을 만든다. 각 check는 requests와 evaluate(responses, dependsOnVerdicts)를 가진다.
 // notRun이 있으면 요청을 보내지 않고 그 사유를 NOT_RUN으로 기록한다.
+// dependsOn은 먼저 판정된 check id 목록이다. 그 판정 결과가 evaluate의 두 번째 인자로 온다.
+// waitMsBefore는 실행 전 대기(로그인 60초 창을 나눠 쓰기 위함, execute에서만 적용).
 export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled = false, googleEnabled = false }) {
   const url = (path) => `${baseUrl}${path}`;
   const checks = [];
+  const googleOff = !googleEnabled;
+  // Google 비활성이면 google/* 응답은 404가 정상이다(판정은 judgeGoogleOff). 켜졌으면 기존 판정을 쓴다.
+  const googleEval = (normal) => (googleOff ? ([r]) => judgeGoogleOff(r) : normal);
+  const loginHeaders = { 'Content-Type': 'application/json', Origin: DEV_FE_ORIGIN };
+  const exactLoginUrl = url(`${API_PREFIX}/session/login`);
+  const doubleSlashLoginUrl = url(`${API_PREFIX}//session/login`);
 
   // 1. 계약 경로 preflight (8개 POST 경로, OPTIONS)
   const preflightRequest = (subpath) => ({
@@ -289,23 +349,18 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
       evaluate: ([r]) => judgePreflight(HANDOFF_PATH, r),
     });
   }
-  // Google 비활성이면 컨트롤러 Bean이 없어 google/* 는 Spring 404가 정상이다. 그래서 판정하지 않고 NOT_RUN으로 둔다.
-  // 요청 목록(requests)은 남겨 두어 무엇을 켜면 보내지는지 보이게 한다. 실제 전송은 runProbe가 notRun이면 건너뛴다.
-  const googleNotRun = googleEnabled ? undefined : GOOGLE_DISABLED_NOTE;
-  // 1-b. GET 경로: google/start는 리다이렉트 형식만 본다(따라가지 않는다).
+  // 1-b. GET 경로: google/start는 리다이렉트 형식만 본다(따라가지 않는다). 꺼짐이면 404 근거를 남긴다.
   checks.push({
     id: 'route:google/start',
     title: 'GET google/start: 리다이렉트 형식',
-    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/start`), headers: {} }],
-    evaluate: ([r]) => judgeRedirect(r),
+    evaluate: googleEval(([r]) => judgeRedirect(r)),
   });
   checks.push({
     id: 'route:google/callback',
     title: 'GET google/callback: 경로 존재',
-    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback`), headers: {} }],
-    evaluate: ([r]) => judgeRoutePresence(r),
+    evaluate: googleEval(([r]) => judgeRoutePresence(r)),
   });
 
   // 2. catch-all 제거 확인 (비변경 GET 요청만 보낸다)
@@ -329,6 +384,21 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
     evaluate: ([r]) => judgeHandoff(r, disconnectEnabled),
   });
 
+  // 2-b. 중복 슬래시 경계 검증(실제 판정). 아래 OPTIONS //의 WARN 조건이 이 두 결과에 달려 있다.
+  // 두 건 모두 로그인 창을 한 번 쓴다(요청 2회). 한도 probe는 이 뒤에 60초 대기 후 실행한다.
+  checks.push({
+    id: BOUNDARY_IDS[0],
+    title: 'POST //session/login, Origin 없음 → 403 기대(CSRF 경계)',
+    requests: [{ method: 'POST', url: doubleSlashLoginUrl, headers: { 'Content-Type': 'application/json' }, body: loginProbeBody(0) }],
+    evaluate: ([r]) => judgeDoubleSlashCsrf(r),
+  });
+  checks.push({
+    id: BOUNDARY_IDS[1],
+    title: 'POST //session/login, Origin 있음 + 존재하지 않는 loginId → 401 기대(인증 경계)',
+    requests: [{ method: 'POST', url: doubleSlashLoginUrl, headers: loginHeaders, body: loginProbeBody(1) }],
+    evaluate: ([r]) => judgeDoubleSlashLogin(r),
+  });
+
   // 3. 경로 정규화. 라우팅되는 메서드(OPTIONS+Origin)로 보내야 우회가 실제로 드러난다(R1 MAJOR-1).
   // fetch는 URL을 정규화하므로 점 세그먼트(%2e, ..)는 보낼 수 없다.
   const normalizationPaths = [
@@ -338,24 +408,24 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
     ['uppercase', `${API_PREFIX}/SESSION/LOGIN`],
   ];
   for (const [label, path] of normalizationPaths) {
+    const isDouble = label === DOUBLE_SLASH_LABEL;
     checks.push({
       id: `normalize:${label}`,
       title: `경로 정규화(OPTIONS preflight): ${label}`,
+      dependsOn: isDouble ? BOUNDARY_IDS : [],
       requests: [{
         method: 'OPTIONS',
         url: url(path),
         headers: { Origin: DEV_FE_ORIGIN, 'Access-Control-Request-Method': 'POST' },
       }],
-      evaluate: ([r]) => (label === DOUBLE_SLASH_LABEL ? judgeDoubleSlash(r) : judgeNormalization(r)),
+      evaluate: ([r], deps) => (isDouble ? judgeDoubleSlash(r, deps) : judgeNormalization(r)),
     });
   }
   checks.push({
     id: 'normalize:callback-trailing-slash',
     title: '경로 정규화(GET): google/callback/ 끝 슬래시',
-    // Google 비활성이면 404가 "차단"으로 잘못 PASS되므로 google/callback과 함께 NOT_RUN으로 둔다.
-    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback/`), headers: {} }],
-    evaluate: ([r]) => judgeNormalization(r),
+    evaluate: googleEval(([r]) => judgeNormalization(r)),
   });
   for (const label of ['dot-segment-%2e', 'dot-segment-dotdot']) {
     checks.push({
@@ -370,29 +440,29 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
   checks.push({
     id: 'security-headers:callback',
     title: 'callback 응답 보안 헤더',
-    notRun: googleNotRun,
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback`), headers: {} }],
-    evaluate: ([r]) => judgeSecurityHeaders(r),
+    evaluate: googleEval(([r]) => judgeSecurityHeaders(r)),
   });
 
   // 5. 로그인 한도 probe (기본 꺼짐). 존재하지 않는 loginId라 계정 잠금 대상이 없다. 60초 제한을 유발할 수 있다.
-  // 같은 egress IP에서 보내야 의미가 있다. 고정 IP 환경에서 실행한다(README 전제).
+  // 같은 egress IP·같은 연결로 보내야 의미가 있다. execute에서 전송기가 소켓 1개로 고정한다(README 전제).
   if (!rateLimitProbe) {
     const notRun = '--rate-limit-probe 미지정(기본 꺼짐). 이 probe는 이 IP를 60초 로그인 제한할 수 있다';
     checks.push({ id: 'rate-limit:login-21', title: 'login 한도 21번째 요청 429', notRun, requests: [] });
     checks.push({ id: 'rate-limit:spoof-headers', title: '위조 헤더 4종에서도 429 유지', notRun, requests: [] });
+    checks.push({ id: 'rate-limit:shared-bucket', title: '정확 경로·// 경로 공유 버킷(21번째 429)', notRun, requests: [] });
   } else {
-    const loginHeaders = { 'Content-Type': 'application/json', Origin: DEV_FE_ORIGIN };
+    // 창 1: 정확 경로 21회 + 위조 헤더 4회(같은 창). 본문은 존재하지 않는 loginId 순환.
     const twentyOne = Array.from({ length: LOGIN_LIMIT_PER_60S + 1 }, (_, i) =>
       postLogin(baseUrl, loginHeaders, loginProbeBody(i)),
     );
     checks.push({
       id: 'rate-limit:login-21',
       title: `login 한도(${LOGIN_LIMIT_PER_60S}/60s) +1회 후 429`,
+      waitMsBefore: LOGIN_WINDOW_WAIT_MS,
       requests: twentyOne,
       evaluate: (rs) => judgeLoginLimit(rs),
     });
-    // 위조 헤더 요청도 이어서 ID를 돌린다(21 + 4 = 25회, ID당 최대 4회).
     const spoofed = Object.entries(SPOOF_HEADERS).map(([name, value], i) =>
       postLogin(baseUrl, { ...loginHeaders, [name]: value }, loginProbeBody(LOGIN_LIMIT_PER_60S + 1 + i)),
     );
@@ -401,6 +471,18 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
       title: '위조 헤더 4종(XFF·Forwarded·X-Real-IP·CF-Connecting-IP)에서도 429 유지',
       requests: spoofed,
       evaluate: (rs) => judgeSpoof(rs),
+    });
+    // 창 2: 정확 경로와 // 경로를 번갈아 21회. 짝수 인덱스는 정확 경로이므로 마지막(20)은 정확 경로다.
+    const mixed = Array.from({ length: LOGIN_LIMIT_PER_60S + 1 }, (_, i) => ({
+      ...postLogin(baseUrl, loginHeaders, loginProbeBody(i)),
+      url: i % 2 === 0 ? exactLoginUrl : doubleSlashLoginUrl,
+    }));
+    checks.push({
+      id: 'rate-limit:shared-bucket',
+      title: '정확 경로·// 경로 번갈아 21회: 21번째에서 429면 같은 버킷 공유',
+      waitMsBefore: LOGIN_WINDOW_WAIT_MS,
+      requests: mixed,
+      evaluate: (rs) => judgeSharedBucket(rs),
     });
   }
 
@@ -418,12 +500,15 @@ async function sendOne(fetchImpl, request, timeoutMs) {
     });
     const headers = {};
     for (const [name, value] of response.headers) headers[name.toLowerCase()] = value;
-    await response.arrayBuffer().catch(() => {});
-    return { status: response.status, headers };
+    const text = await response.text().catch(() => '');
+    // 본문은 앞 120자만 남긴다. 판정 근거(Google 404 등)에만 쓴다.
+    return { status: response.status, headers, bodyPreview: text.slice(0, 120) };
   } catch (error) {
     return { error: error?.name ?? 'FetchError' };
   }
 }
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 점검을 실행한다. mode가 'execute'가 아니면 fetchImpl을 한 번도 호출하지 않는다.
 export async function runProbe({
@@ -434,30 +519,31 @@ export async function runProbe({
   googleEnabled = false,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  sleepImpl = defaultSleep,
 }) {
   const host = validateBaseUrl(baseUrl);
   if (mode !== 'dry-run' && mode !== 'execute') throw new ProbeConfigError(`알 수 없는 모드: ${mode}`);
   const checks = buildChecks({ baseUrl: host, rateLimitProbe, disconnectEnabled, googleEnabled });
   const startedAt = new Date().toISOString();
   const results = [];
+  const verdicts = new Map();
 
   for (const check of checks) {
     const plannedRequests = check.requests.map((r) => ({ method: r.method, url: r.url, status: null }));
     if (mode !== 'execute' || check.notRun) {
-      results.push({
-        id: check.id,
-        title: check.title,
-        result: 'NOT_RUN',
-        detail: check.notRun ?? 'dry-run: 요청을 보내지 않음',
-        requests: plannedRequests,
-      });
+      const verdict = { result: 'NOT_RUN', detail: check.notRun ?? 'dry-run: 요청을 보내지 않음' };
+      verdicts.set(check.id, verdict);
+      results.push({ id: check.id, title: check.title, ...verdict, requests: plannedRequests });
       continue;
     }
+    if (check.waitMsBefore) await sleepImpl(check.waitMsBefore);
     const responses = [];
     for (const request of check.requests) {
       responses.push(await sendOne(fetchImpl, request, timeoutMs));
     }
-    const verdict = check.evaluate(responses);
+    const deps = (check.dependsOn ?? []).map((id) => verdicts.get(id));
+    const verdict = check.evaluate(responses, deps);
+    verdicts.set(check.id, verdict);
     results.push({
       id: check.id,
       title: check.title,
