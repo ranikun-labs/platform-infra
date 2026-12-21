@@ -19,7 +19,7 @@ permissions: {}
 jobs:
   plan:
     name: Plan reviewed GitHub repo settings
-    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: dev-github-settings
@@ -219,7 +219,7 @@ jobs:
   apply:
     name: Apply reviewed GitHub repo settings
     needs: plan
-    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 승인 environment. Owner가 required reviewer다. 승인은 plan job의 Job Summary를 본 뒤에 한다.

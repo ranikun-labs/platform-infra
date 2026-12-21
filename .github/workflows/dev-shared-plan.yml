@@ -27,7 +27,7 @@ permissions: {}
 
 jobs:
   diagnostics:
-    if: ${{ github.repository == 'ranikun-labs/platform-infra' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ranikun-labs/platform-infra' }}
     runs-on: ubuntu-latest
     environment: dev-plan
     permissions:
