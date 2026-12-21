@@ -1,8 +1,8 @@
 # platform-infra 자신의 보호 규칙과 기본 브랜치만 관리한다. CI(워크플로)는 이 root를 plan·apply하지 않는다.
-# 기본 브랜치는 main으로 고정한다. 기본 브랜치 전환(구 stage 3)은 별도 Owner 승인 전에는 이 코드로 실행할 수 없다.
+# 기본 브랜치는 stage 3 전까지 main, stage 3부터 dev다(RPL-499, 2026-12-21 Owner 승인). stage 3 적용은 README 선행 조건을 먼저 확인한다.
 locals {
   repository     = "platform-infra"
-  default_branch = "main"
+  default_branch = var.stage >= 3 ? "dev" : "main"
 }
 
 # ---- protect-main (실측 ID 28547545): include만 ~DEFAULT_BRANCH에서 refs/heads/main으로 바꾼다. 나머지는 실측과 같다. ----
@@ -116,7 +116,9 @@ resource "github_branch" "dev" {
   }
 }
 
-# ---- 기본 브랜치 (1단계 import, main 고정. dev 전환은 별도 Owner 승인 후 별도 PR) ----------------------------------------------
+# ---- 기본 브랜치 (1단계 import: main. 3단계: dev로 전환) ----------------------------------------------
+# 기본 브랜치 전환의 효과: workflow_dispatch 기본 ref와 저장소 기본 화면이 dev가 된다. main 전용 job은 기본 ref에서 건너뛴다.
+# 되돌리기: stage를 2로 낮추면 default_branch가 main으로 돌아간다(이 리소스는 prevent_destroy).
 resource "github_branch_default" "this" {
   repository = local.repository
   branch     = local.default_branch
@@ -125,6 +127,12 @@ resource "github_branch_default" "this" {
 
   lifecycle {
     prevent_destroy = true
+
+    # 3단계는 dev 브랜치와 protect-dev가 이미 state·GitHub에 있을 때만 허용한다(없는 브랜치를 기본으로 지정하면 안 된다).
+    precondition {
+      condition     = var.stage < 3 || (length(github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1)
+      error_message = "stage 3은 dev 브랜치(stage 2 생성)와 protect-dev가 먼저 있어야 한다. README 3단계 선행 조건을 확인한다."
+    }
   }
 }
 

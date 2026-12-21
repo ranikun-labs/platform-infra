@@ -1,11 +1,11 @@
 variable "stage" {
-  description = "단계 스위치. 1: protect-main import + 기본 브랜치 import, 2: protect-dev 생성 + dev 브랜치 생성(main에서), 3·4(기본 브랜치 전환, protect-develop import)는 별도 Owner 승인 전에는 허용하지 않는다. README 참고."
+  description = "단계 스위치. 1: protect-main import + 기본 브랜치 import, 2: protect-dev 생성 + dev 브랜치 생성(main에서), 3: 기본 브랜치를 dev로 전환(dev 브랜치·protect-dev 존재가 선행 조건), 4(protect-develop import)는 별도 Owner 승인 전에는 허용하지 않는다. README 참고."
   type        = number
   default     = 1
 
   validation {
-    condition     = contains([1, 2], var.stage)
-    error_message = "stage는 1 또는 2만 허용한다. 3·4는 별도 Owner 승인 후 별도 PR로 연다."
+    condition     = contains([1, 2, 3], var.stage)
+    error_message = "stage는 1, 2, 3만 허용한다. 4는 별도 Owner 승인 후 별도 PR로 연다."
   }
 }
 

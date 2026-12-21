@@ -27,7 +27,7 @@ CALLERS = {
     "platform": WORKFLOWS / "dev-platform-plan.yml",
 }
 SECRET_FOR_ROOT = {"shared": "DEV_SHARED_TFVARS_JSON", "platform": "DEV_PLATFORM_TFVARS_JSON"}
-MAIN_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main'"
+DEV_PUSH = "github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/dev'"
 ROLE_VAR = "vars.DEV_TERRAFORM_CI_ROLE_ARN"
 PLAN_ROLE_VAR = "vars.DEV_PLAN_ROLE_ARN"
 
@@ -279,10 +279,10 @@ class TaskDefinitionSkipDestroyExemptionTest(unittest.TestCase):
 class CallerPlanJobTest(unittest.TestCase):
     """The plan job lives in each caller, runs in environment dev-plan, and is the only job that reads the tfvars secret."""
 
-    def test_plan_job_is_gated_to_a_main_push_in_dev_plan(self):
+    def test_plan_job_is_gated_to_a_dev_push_in_dev_plan(self):
         for root, path in CALLERS.items():
             plan = jobs(read(path))["plan"]
-            self.assertIn(MAIN_PUSH, plan, root)
+            self.assertIn(DEV_PUSH, plan, root)
             self.assertIn("\n    environment: dev-plan\n", plan, root)
             self.assertIn("permissions:\n      contents: read\n      id-token: write", plan, root)
 
@@ -323,11 +323,11 @@ class CallerPlanJobTest(unittest.TestCase):
         for block in (shared, platform):
             self.assertIn("allow_destroy: 'false'", block)
 
-    def test_apply_job_calls_the_reusable_apply_after_plan_and_only_on_main_push(self):
+    def test_apply_job_calls_the_reusable_apply_after_plan_and_only_on_dev_push(self):
         for root, path in CALLERS.items():
             apply = jobs(read(path))["apply"]
             self.assertIn("needs: plan", apply, root)
-            self.assertIn(MAIN_PUSH, apply, root)
+            self.assertIn(DEV_PUSH, apply, root)
             self.assertIn("uses: ./.github/workflows/dev-terraform-apply.yml", apply, root)
             self.assertIn("plan_key: ${{ needs.plan.outputs.plan_key }}", apply, root)
             self.assertIn("plan_sha256: ${{ needs.plan.outputs.plan_sha256 }}", apply, root)
@@ -354,7 +354,7 @@ class ReusableApplyTest(unittest.TestCase):
     def test_apply_is_the_only_job_and_uses_the_approval_environment(self):
         self.assertEqual(list(jobs(self.text)), ["apply"])
         self.assertIn("\n    environment: dev-infra-apply\n", self.job)
-        self.assertIn(MAIN_PUSH.replace(" && github.repository == 'ranikun-labs/platform-infra'", ""), self.job)
+        self.assertIn(DEV_PUSH.replace(" && github.repository == 'ranikun-labs/platform-infra'", ""), self.job)
 
     def test_inputs_are_the_plan_reference_not_secrets(self):
         self.assertIn("      plan_key:\n", self.text)
@@ -559,7 +559,7 @@ class CallerChangeGateTest(unittest.TestCase):
             self.assertIn("has_changes: ${{ steps.plan.outputs.has_changes }}", plan, root)
             apply = jobs(text)["apply"]
             self.assertIn("needs.plan.outputs.has_changes == 'true'", apply, root)
-            self.assertIn(MAIN_PUSH, apply, root)
+            self.assertIn(DEV_PUSH, apply, root)
 
     def test_callers_rerun_the_plan_paths_when_the_decision_script_changes(self):
         for root, path in CALLERS.items():

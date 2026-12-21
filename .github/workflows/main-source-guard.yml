@@ -1,0 +1,34 @@
+name: main source guard
+
+# RPL-499: main은 릴리즈 전용이다. 기능 브랜치에서 main으로 직접 가는 PR을 막고, 같은 저장소의 dev 브랜치만 main 대상 PR의 소스로 허용한다.
+# pull_request_target은 base 저장소 기준 워크플로를 실행한다. 이 job은 PR 코드를 checkout하지 않고 PR 메타데이터(head 저장소·head 브랜치)만 읽는다.
+# 권한은 비운다(permissions: {}). GitHub API 호출이 없어서 토큰이 필요 없다.
+# job 이름(main-source)은 나중에 protect-main ruleset의 required status check로 지정하기 위해 고정한다.
+# 이 PR에서는 ruleset을 바꾸지 않는다. 필수 체크 지정은 Owner 승인 후 별도 변경이다.
+# 미정(Owner 질문): 긴급 릴리즈 hotfix 브랜치(예: release/*, hotfix/*)를 main 대상으로 허용할지. 지금은 dev만 허용한다.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  main-source:
+    name: main-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: main 대상 PR의 소스는 같은 저장소의 dev 브랜치여야 한다
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [ "$HEAD_REPO" = "$BASE_REPO" ] && [ "$HEAD_REF" = "dev" ]; then
+            echo "통과: main 대상 PR의 소스가 같은 저장소의 dev 브랜치다."
+            exit 0
+          fi
+          echo "실패: main으로 직접 병합할 수 없다. 기능 브랜치는 dev를 대상으로 PR을 연다. dev → main은 릴리즈 승격 PR로만 한다."
+          exit 1

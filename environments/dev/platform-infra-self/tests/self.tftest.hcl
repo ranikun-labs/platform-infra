@@ -251,7 +251,7 @@ run "invalid_source_sha_rejected" {
   ]
 }
 
-run "stage3_rejected_without_owner_approval" {
+run "stage3_default_branch_is_dev" {
   command = plan
 
   variables {
@@ -274,9 +274,20 @@ run "stage3_rejected_without_owner_approval" {
     target = github_branch_default.this
   }
 
-  expect_failures = [
-    var.stage,
-  ]
+  assert {
+    condition     = github_branch_default.this.branch == "dev"
+    error_message = "stage 3 기본 브랜치는 dev여야 한다(RPL-499 Owner 승인)."
+  }
+
+  assert {
+    condition     = length(github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1
+    error_message = "stage 3은 dev 브랜치와 protect-dev가 관리 대상이어야 한다(선행 조건)."
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.legacy_develop) == 0
+    error_message = "stage 3에서도 protect-develop은 관리되지 않아야 한다(4단계 전)."
+  }
 }
 
 run "stage4_rejected_without_owner_approval" {

@@ -2,12 +2,12 @@ name: DEV platform Terraform plan and gated apply
 # tfvars secret rule: DEV_PLATFORM_TFVARS_JSON holds configuration values only. Never put passwords, tokens, or keys in it.
 # Role: the plan job uses DEV_PLAN_ROLE_ARN (read-only plan role, RPL-499). The apply job uses its own role in dev-terraform-apply.yml.
 # The plan job runs in dev-plan and reads the tfvars secret in that job only.
-# Apply runs only after approval in dev-infra-apply (main only). No pull_request trigger: pull requests get no AWS
+# Apply runs only after approval in dev-infra-apply (dev push only). No pull_request trigger: pull requests get no AWS
 # credentials (2026-12-08 C안). PR validation (fmt, validate, tests) is terraform-validate.yml.
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
     paths:
       - '.github/workflows/dev-platform-plan.yml'
       - '.github/workflows/dev-terraform-apply.yml'
@@ -23,8 +23,8 @@ permissions: {}
 
 jobs:
   plan:
-    # Main push only (2026-12-08 C안).
-    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' }}
+    # Dev push only (2026-12-08 C안).
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     environment: dev-plan
     permissions:
@@ -56,8 +56,8 @@ jobs:
 
   apply:
     needs: plan
-    # Main push only. The reusable apply job also sits in environment dev-infra-apply (approval gate).
-    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/main' && needs.plan.outputs.has_changes == 'true' }}
+    # Dev push only. The reusable apply job also sits in environment dev-infra-apply (approval gate).
+    if: ${{ github.event_name == 'push' && github.repository == 'ranikun-labs/platform-infra' && github.ref == 'refs/heads/dev' && needs.plan.outputs.has_changes == 'true' }}
     permissions:
       contents: read
       id-token: write
