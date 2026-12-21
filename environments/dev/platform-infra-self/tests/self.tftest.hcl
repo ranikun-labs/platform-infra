@@ -290,6 +290,71 @@ run "stage3_default_branch_is_dev" {
   }
 }
 
+run "stage3_main_moved_after_dev_created_still_plans" {
+  command = plan
+
+  variables {
+    stage          = 3
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  # main이 생성 시점 SHA에서 움직였다(음성 조건). stage 3은 main 이동으로 막지 않는다. dev는 이미 생성됐다.
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "1111111111111111111111111111111111111111"
+    }
+  }
+
+  override_data {
+    target = data.github_branch.dev
+    values = {
+      sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  assert {
+    condition     = github_branch_default.this.branch == "dev"
+    error_message = "main이 움직여도 stage 3 기본 브랜치는 dev여야 한다."
+  }
+}
+
+run "stage2_main_moved_is_rejected" {
+  command = plan
+
+  variables {
+    stage          = 2
+    dev_source_sha = "8676047c33e479b84749fa39d384a1ef13e39540"
+  }
+
+  override_data {
+    target = data.github_branch.main
+    values = {
+      sha = "1111111111111111111111111111111111111111"
+    }
+  }
+
+  override_resource {
+    target = github_repository_ruleset.protect_main
+  }
+
+  override_resource {
+    target = github_branch_default.this
+  }
+
+  expect_failures = [
+    github_branch.dev,
+  ]
+}
+
 run "stage4_rejected_without_owner_approval" {
   command = plan
 

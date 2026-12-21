@@ -86,6 +86,14 @@ data "github_branch" "main" {
   branch     = "main"
 }
 
+# 3단계 실제 존재 확인: dev 브랜치가 GitHub에 없으면 이 data 조회가 plan을 실패시킨다(config만 보는 검사가 아니다).
+data "github_branch" "dev" {
+  count = var.stage >= 3 ? 1 : 0
+
+  repository = local.repository
+  branch     = "dev"
+}
+
 # ---- dev 브랜치 (2단계 생성, main의 고정 SHA에서) -----------------------------------------------------
 # 순서: protect-dev가 먼저 생겨야 dev가 보호 없이 존재하는 창이 없다(depends_on). 시작점은 main의 dev_source_sha 커밋이다.
 # 기본 브랜치는 3단계 전까지 main이므로 이 리소스는 default_branch를 바꾸지 않는다.
@@ -103,14 +111,18 @@ resource "github_branch" "dev" {
   lifecycle {
     prevent_destroy = true
 
+    # source_sha는 생성 시점 값이다. 3단계에서 입력을 비우거나 main이 움직여도 dev를 교체(prevent_destroy로 실패)하지 않게 무시한다.
+    ignore_changes = [source_sha]
+
     precondition {
-      condition     = var.dev_source_sha != null
+      condition     = var.stage >= 3 || var.dev_source_sha != null
       error_message = "stage 2는 dev_source_sha(main의 40자리 커밋 SHA)가 필요하다. Owner가 확정한 승인 SHA를 넣는다."
     }
 
-    # 형식 검사만으로는 임의 커밋을 막지 못한다. plan 시점에 실제 main HEAD를 읽어 입력값과 같아야 한다.
+    # 형식 검사만으로는 임의 커밋을 막지 못한다. 2단계 생성 시점에 실제 main HEAD와 입력값이 같아야 한다.
+    # 3단계부터는 main이 움직여도 막지 않는다(생성은 이미 끝났다. main 이동은 dev 기준 실행을 막는 사유가 아니다).
     precondition {
-      condition     = var.dev_source_sha == data.github_branch.main[0].sha
+      condition     = var.stage >= 3 || var.dev_source_sha == data.github_branch.main[0].sha
       error_message = "dev_source_sha가 현재 main HEAD와 다르다. #101 병합 후 Owner가 확인한 main HEAD SHA를 넣는다."
     }
   }
@@ -128,9 +140,11 @@ resource "github_branch_default" "this" {
   lifecycle {
     prevent_destroy = true
 
-    # 3단계는 dev 브랜치와 protect-dev가 이미 state·GitHub에 있을 때만 허용한다(없는 브랜치를 기본으로 지정하면 안 된다).
+    # 3단계는 dev 브랜치가 GitHub에 실제로 있을 때만 허용한다(data 조회 성공이 실제 존재 확인이다).
+    # protect-dev는 config 존재만 본다(stage 2에서 같이 만들어진다). 실제 보호 효력은 README §6 읽기 확인으로 본다.
+    # 한계: state가 아니라 GitHub 상태로 1단계 직후 3단계 실행을 막을 수 없다. 단계 순서는 README와 Owner 실행 절차가 지킨다.
     precondition {
-      condition     = var.stage < 3 || (length(github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1)
+      condition     = var.stage < 3 || (length(data.github_branch.dev) == 1 && length(github_repository_ruleset.protect_dev) == 1)
       error_message = "stage 3은 dev 브랜치(stage 2 생성)와 protect-dev가 먼저 있어야 한다. README 3단계 선행 조건을 확인한다."
     }
   }

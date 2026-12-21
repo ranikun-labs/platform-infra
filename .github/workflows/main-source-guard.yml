@@ -4,7 +4,8 @@ name: main source guard
 # pull_request_target은 base 저장소 기준 워크플로를 실행한다. 이 job은 PR 코드를 checkout하지 않고 PR 메타데이터(head 저장소·head 브랜치)만 읽는다.
 # 권한은 비운다(permissions: {}). GitHub API 호출이 없어서 토큰이 필요 없다.
 # job 이름(main-source)은 나중에 protect-main ruleset의 required status check로 지정하기 위해 고정한다.
-# 이 PR에서는 ruleset을 바꾸지 않는다. 필수 체크 지정은 Owner 승인 후 별도 변경이다.
+# 권고용이다. protect-main의 Required Check로 지정되기 전에는 main 직접 병합을 막지 않는다("직접 병합 차단 완료"가 아니다).
+# 이 PR에서는 ruleset을 바꾸지 않는다. Required 지정은 protect-main ruleset 변경이라 별도 Owner 승인과 platform-infra-self 후속 변경으로 한다.
 # 미정(Owner 질문): 긴급 릴리즈 hotfix 브랜치(예: release/*, hotfix/*)를 main 대상으로 허용할지. 지금은 dev만 허용한다.
 
 on:

@@ -25,9 +25,60 @@ Plan and `.dev-context` files are sensitive: keep them in a private location out
 
 ## DEV Terraform 실행 기준: dev (RPL-499, 2026-12-21 Owner 승인)
 
-- 기능 브랜치 → `dev` → `main` 순서로 병합한다. 기본 브랜치는 3단계 후 `dev`다.
-- `dev` 병합(push)이 DEV Terraform plan을 자동 실행하고, 같은 승인 게이트(`dev-infra-apply`)를 거쳐 apply한다.
-- `main` push는 DEV apply를 하지 않는다(PROD가 없고 릴리즈 전용이다). `main` 대상 PR은 같은 저장소의 `dev` 브랜치에서만 올 수 있다(`main-source-guard.yml`).
-- 병합 순서: 이 PR은 `dev` 브랜치 생성(platform-infra-self stage 2) 뒤에 `main`에 병합한다. 병합 전에는 `dev`가 없어 DEV apply가 실행되지 않는다. 병합 승인은 Owner가 한다(운영 apply 경로 변경).
-- 되돌리기: 워크플로 트리거 기준을 `main`으로 되돌리는 PR을 연다. 기본 브랜치는 platform-infra-self stage 2로 낮춘다.
-- 주의: 다른 저장소 설정 워크플로(`dev-github-settings-*`)는 environment 배포 정책이 main 전용이라 `main`에 남긴다. 기본 브랜치가 dev가 된 뒤 수동 실행은 `ref=main`을 지정한다. 지정하지 않으면 건너뛴다.
+목표 흐름: 기능 브랜치 → `dev` → `main`. `main`은 정식 릴리즈 전용이며 DEV apply 경로가 아니다.
+이 문서는 PR #116(워크플로 트리거 전환)을 병합하는 순서와, 병합 시점마다 어느 브랜치가 DEV Apply를 일으키는지 적는다.
+
+### 원칙
+
+- DEV Terraform apply는 어느 시점에도 한 브랜치 경로만 쓴다. 두 경로가 동시에 apply하지 않는다.
+- 기존 main push 경로(`main` 트리거 DEV plan·apply)는 **승격 PR(dev → main) 병합 시점**에 끊긴다. 그 전까지는 구 경로가 유지된다.
+- `dev` 신 경로는 운영 세션이 environment 배포 브랜치 정책(`dev-plan`, `dev-infra-apply`)을 `dev`로 바꾼 뒤에만 실제로 apply한다.
+
+### 병합 경로 (부트스트랩 예외 없음)
+
+기존 Governance에 이 PR만을 위한 한정 예외는 없다(#101 1회 예외는 재사용 불가, `environments/dev/platform-infra-self/README.md` §7). 그래서 다음 순서로 간다.
+
+1. `dev` 브랜치를 만든다(platform-infra-self stage 2 apply, Owner). dev 생성은 Owner 단독 창에서 한다.
+2. #116의 base를 `main`에서 `dev`로 바꾼다(PR base 변경. 재지정은 Owner 확인 뒤 한다).
+3. #116을 `dev`에 병합한다(rebase merge, Owner 확인). `dev` push는 신 워크플로 트리거를 켜지만, 배포 브랜치 정책이 `main`만 허용하면 environment에서 거부된다(아래 표).
+4. dev → main 승격 PR을 연다(merge commit, Owner 확인). 이 병합으로 `main` push 트리거가 사라진다.
+5. 운영 세션이 `dev-plan`, `dev-infra-apply` 배포 브랜치 정책을 `dev`로 바꾼다(DEC-085, 티켓 요청). 이후 `dev`만 DEV apply한다.
+
+### 시점별 apply 경로
+
+| 시점 | `main` push | `dev` push | DEV apply 결과 |
+| --- | --- | --- | --- |
+| 1. #116 병합 전 | 구 워크플로: plan·apply 실행(기존 동작) | dev 브랜치 없음 | 구 경로만 |
+| 2. #116을 dev에 병합 후, 승격 전 | 구 워크플로가 실행된다(main 트리거 유지) | 신 워크플로 실행. environment 정책이 main만이면 거부 | 구 경로만(이중 apply 없음) |
+| 3. 승격 PR 병합 후, 정책 변경 전 | `main` 트리거 없음(동결) | 신 워크플로 실행, environment 정책이 main만이면 거부 | **apply 0 (동결 구간)** |
+| 4. 운영 세션이 정책을 dev로 바꾼 뒤 | 트리거 없음 | 신 워크플로만 실행 | dev만 |
+
+- 동결 구간(3번과 정책 변경 전까지): DEV 인프라 변경을 하지 않는다. 필요한 DEV 변경은 정책 변경 뒤로 미룬다.
+- "main push에서 DEV Apply가 도는 구조의 종료"는 **승격 PR 병합 시점**이다. #116 병합 시점이 아니다.
+- 2번 시점에 신 워크플로가 실행되어도 `dev` 배포 정책이 main만이면 environment 게이트에서 거부되어 apply가 실행되지 않는다. 이 거부가 이중 apply를 막는 장치다. 이 가정은 운영 세션이 environment 정책을 확인해야 성립한다(선행 조건 1).
+
+### 선행 조건 (PR 병합 전, 운영 세션)
+
+1. 운영 세션이 `dev-plan`, `dev-infra-apply` environment의 배포 브랜치 정책을 `main`→`dev`로 바꾼다(DEC-085, 티켓 요청). 이 PR은 environment 설정을 바꾸지 않는다.
+2. `dev-github-settings`는 main 유지. 근거: 이 environment의 배포 브랜치 정책은 `main` 전용이고, `.github/scripts/check_dev_github_settings_environment.sh`가 `[{"name":"main","type":"branch"}]`만 허용한다. `dev-github-settings-*` 워크플로를 `dev`로 옮기려면 이 정책을 먼저 바꾸고 check 스크립트와 테스트를 함께 고치는 별도 변경이 필요하다.
+3. OIDC: IAM 변경은 필요 없다. trust는 environment 기준이며 `sub`에 ref 조건이 없다(`environments/dev/github-terraform-apply/main.tf` 23-33, 174, 281). `dev` 전환으로 IAM 정책은 바뀌지 않는다.
+
+### 오래된 문구 갱신 대상
+
+- `environments/dev/github-terraform-apply/README.md` 5, 13, 14, 25, 26행: 실행 기준(`main`)과 environment 정책 문구는 승격 후 `dev` 기준으로 바뀐다. 이 PR에서는 "후속 변경" 주석으로 표시만 한다.
+- `docs/decisions/0001-dev-ci-single-admin-role.md` 13-14행: 결정 본문은 바꾸지 않는다. "후속 변경(RPL-499): 트리거 기준이 dev로 바뀐다" 주석 1줄만 추가한다.
+
+### main-source-guard의 현재 효력
+
+- `main-source-guard`는 **권고용**이다. Required Check로 지정되기 전에는 `main` 직접 병합을 막지 않는다. "직접 병합 차단 완료"로 보고하지 않는다.
+- Required 지정은 `protect-main` ruleset 변경이다. 별도 Owner 승인과 platform-infra-self 후속 변경(stage 4 이후 또는 별도 PR)으로 한다.
+
+### 되돌리기
+
+- 워크플로 트리거를 `main`으로 되돌리는 PR을 연다. 되돌리는 동안에도 동결 구간 규칙을 지킨다.
+- 기본 브랜치는 platform-infra-self stage 2로 낮춘다(`default_branch`가 main으로 돌아간다).
+- `dev` 브랜치 삭제와 protect-dev 삭제는 이 PR 범위 밖이다. Owner 별도 승인 후 실행한다.
+
+### 주의
+
+- `dev-github-settings-*` 수동 실행은 `ref=main`을 지정한다. 기본 브랜치가 dev가 된 뒤 기본 ref로 실행하면 main 전용 job이 건너뛰어진다(실패가 아니라 skip).
