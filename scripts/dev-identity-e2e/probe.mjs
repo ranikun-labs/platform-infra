@@ -4,6 +4,7 @@
 // 사용법은 README.md 를 본다.
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { createPinnedFetch } from './probe-transport.mjs';
 import {
   CONFIRM_ENV,
   CONFIRM_VALUE,
@@ -61,8 +62,10 @@ export async function main(argv, env = process.env, io = {}) {
       rateLimitProbe: values['rate-limit-probe'],
       disconnectEnabled: values['disconnect-enabled'],
       googleEnabled: values['google-enabled'],
-      fetchImpl: io.fetchImpl ?? globalThis.fetch,
+      // execute는 소켓 1개로 고정한 전송기를 쓴다(한도 probe의 egress 고정). dry-run은 전송하지 않는다.
+      fetchImpl: io.fetchImpl ?? (mode === 'execute' ? createPinnedFetch({ env }) : globalThis.fetch),
       timeoutMs: io.timeoutMs,
+      sleepImpl: io.sleepImpl,
     });
     stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     stderr.write(`${formatSummaryKo(report)}\n`);
