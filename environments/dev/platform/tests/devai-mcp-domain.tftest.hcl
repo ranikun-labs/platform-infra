@@ -239,3 +239,23 @@ run "mcp_rejects_host_equal_to_devai_api_host" {
     aws_acm_certificate.devai_mcp[0],
   ]
 }
+
+# RPL-521: the route switch builds the approved MCP ARN from aws_region and aws_account_id (no ARN in the repo).
+run "mcp_route_switch_builds_approved_arn" {
+  command = plan
+
+  variables {
+    devai_mcp_domains_enabled = true
+    devai_mcp_route_enabled   = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_mcp) == 1 && length(aws_apigatewayv2_route.devai_mcp) == 1 && length(aws_lambda_permission.devai_mcp) == 1
+    error_message = "Switch on: one MCP integration, one ANY /mcp route, one Lambda permission."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_mcp[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource" && aws_apigatewayv2_route.devai_mcp[0].route_key == "ANY /mcp"
+    error_message = "Switch on: the permission names the approved <env>-platform-mcp-resource ARN built from aws_region and aws_account_id."
+  }
+}
