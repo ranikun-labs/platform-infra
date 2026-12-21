@@ -623,3 +623,23 @@ run "disabled_creates_no_options_routes" {
     error_message = "Master switch off: nothing."
   }
 }
+
+# RPL-523: the route switch builds the approved OAuth ARN from aws_region and aws_account_id (no ARN in the repo).
+run "oauth_route_switch_builds_approved_arn" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_oauth_route_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_integration.devai_oauth) == 1 && length(aws_apigatewayv2_route.devai_oauth) == 1 && length(aws_lambda_permission.devai_oauth) == 1
+    error_message = "Switch on: one OAuth integration, one $default route, one Lambda permission."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_oauth[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth" && aws_apigatewayv2_route.devai_oauth[0].route_key == "$default"
+    error_message = "Switch on: the permission names the approved <env>-platform-oauth ARN built from aws_region and aws_account_id."
+  }
+}

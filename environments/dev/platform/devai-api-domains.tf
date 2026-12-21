@@ -91,8 +91,14 @@ variable "devai_owner_principal_arn" {
   }
 }
 
+variable "devai_oauth_route_enabled" {
+  description = "Switch for the OAuth route (RPL-523). true builds the approved <env>-platform-oauth ARN from aws_region and aws_account_id (no account ID in the repo) and creates the OAuth integration, route and permission. Needs devai_api_domains_enabled. Default false: no OAuth route."
+  type        = bool
+  default     = false
+}
+
 variable "devai_oauth_function_arn" {
-  description = "Lambda function ARN of the OAuth function (DEV name <env>-platform-oauth). Empty creates no OAuth route."
+  description = "Optional explicit OAuth function ARN (DEV name <env>-platform-oauth). Empty means: use the approved ARN built from aws_region and aws_account_id when devai_oauth_route_enabled is true. When set, it must equal the approved ARN (checked by precondition)."
   type        = string
   default     = ""
   validation {
@@ -134,7 +140,7 @@ variable "devai_throttle_rate_limit" {
 locals {
   devai_on                = var.devai_api_domains_enabled ? 1 : 0
   devai_gateway_route_on  = var.devai_api_domains_enabled && var.devai_gateway_origin_host != "" ? 1 : 0
-  devai_oauth_route_on    = var.devai_api_domains_enabled && var.devai_oauth_function_arn != "" ? 1 : 0
+  devai_oauth_route_on    = var.devai_api_domains_enabled && (var.devai_oauth_route_enabled || var.devai_oauth_function_arn != "") ? 1 : 0
   devai_domains_on        = var.devai_api_domains_enabled && var.devai_certificate_issued ? 1 : 0
   devai_operator_grant_on = var.devai_api_domains_enabled && var.devai_operator_function_arn != "" && var.devai_owner_principal_arn != "" ? 1 : 0
   devai_lambda_invoke_uri = "arn:aws:apigateway:${var.aws_region}:lambda:path/2015-03-31/functions/%s/invocations"
@@ -158,6 +164,8 @@ locals {
     k => "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-devai-beta-${n}"
   }
   devai_oauth_allowed_arn = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.u10_lambda_functions.oauth}"
+  # The ARN used by the route. An explicit input wins; the precondition below still requires it to equal the approved ARN.
+  devai_oauth_fn_arn = var.devai_oauth_function_arn != "" ? var.devai_oauth_function_arn : local.devai_oauth_allowed_arn
 }
 
 # Certificate: one ACM certificate for both names, DNS validation. The validation records are an output only.
@@ -300,17 +308,17 @@ resource "aws_apigatewayv2_integration" "devai_oauth" {
   count                  = local.devai_oauth_route_on
   api_id                 = aws_apigatewayv2_api.devai_oauth[0].id
   integration_type       = "AWS_PROXY"
-  integration_uri        = format(local.devai_lambda_invoke_uri, var.devai_oauth_function_arn)
+  integration_uri        = format(local.devai_lambda_invoke_uri, local.devai_oauth_fn_arn)
   payload_format_version = "2.0"
   timeout_milliseconds   = 29000
 
   lifecycle {
     precondition {
-      condition     = var.devai_oauth_function_arn != var.devai_operator_function_arn
+      condition     = local.devai_oauth_fn_arn != var.devai_operator_function_arn
       error_message = "devai_oauth_function_arn must not be the beta operator function. Operator has no API Gateway route."
     }
     precondition {
-      condition     = var.devai_oauth_function_arn == local.devai_oauth_allowed_arn
+      condition     = local.devai_oauth_fn_arn == local.devai_oauth_allowed_arn
       error_message = "devai_oauth_function_arn must exactly match the approved OAuth function (<env>-platform-oauth). The operator is never allowed."
     }
   }
@@ -327,7 +335,7 @@ resource "aws_lambda_permission" "devai_oauth" {
   count         = local.devai_oauth_route_on
   statement_id  = "AllowDevaiOauthApi"
   action        = "lambda:InvokeFunction"
-  function_name = var.devai_oauth_function_arn
+  function_name = local.devai_oauth_fn_arn
   principal     = "apigateway.amazonaws.com"
   # Scoped to the OAuth API only, not the api host's API.
   source_arn = "${aws_apigatewayv2_api.devai_oauth[0].execution_arn}/*/*"

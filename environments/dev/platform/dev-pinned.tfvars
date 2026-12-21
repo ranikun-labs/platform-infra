@@ -17,3 +17,7 @@ u10_lambda_roles_enabled = {
   oauth        = true
   mcp_resource = true
 }
+# RPL-523 / RPL-521: OAuth and MCP routes on the approved DEV functions. Booleans only: the function ARNs are built in
+# Terraform from aws_region and aws_account_id, so no account ID is committed. Needs the entry-point masters above.
+devai_oauth_route_enabled = true
+devai_mcp_route_enabled   = true
