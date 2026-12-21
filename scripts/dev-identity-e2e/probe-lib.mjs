@@ -169,12 +169,22 @@ export function judgeRoutePresence(response) {
 
 // Google 비활성 가정의 google/* 판정. 404면 설정 때문이라는 근거(상태·본문 일부)를 남기고 NOT_RUN으로 둔다.
 // 404가 아니면(500 포함, 2xx·3xx 포함) 설정과 실제가 어긋나므로 FAIL이다.
+// 404의 출처를 본문으로 나눈다. DEV 실측: google/start·callback은 본문 없음(Spring 404),
+// 끝 슬래시 callback/은 {"message":"Not Found"}(API Gateway 404). Gateway 404는 라우트 누락 의심이라 FAIL이다.
+const GATEWAY_404_BODY = /"message"\s*:\s*"Not Found"/;
+const SPRING_404_BODY = /"status"\s*:\s*404/;
 export function judgeGoogleOff(response) {
   if (response.error) return errorVerdict(response);
   const { status, bodyPreview = '' } = response;
   const body = bodyPreview || '(본문 없음)';
   if (status === 404) {
-    return notRunVerdict(`Google 비활성 근거: ${status} 응답, 본문 ${body}. ${GOOGLE_DISABLED_NOTE}`);
+    if (GATEWAY_404_BODY.test(bodyPreview)) {
+      return fail(`Google 비활성 가정인데 API Gateway 404 본문(${body}). 라우트 누락 의심(Spring 404가 아님)`);
+    }
+    if (bodyPreview === '' || SPRING_404_BODY.test(bodyPreview)) {
+      return notRunVerdict(`Google 비활성 근거: Spring 404 형식(본문 ${body}). ${GOOGLE_DISABLED_NOTE}`);
+    }
+    return fail(`Google 비활성 가정인데 출처를 판별할 수 없는 404 본문(${body}). 수동 확인 필요`);
   }
   return fail(`Google 비활성 가정인데 ${status} 응답, 본문 ${body}. 404가 아니므로 설정 불일치 또는 장애 의심`);
 }
@@ -277,12 +287,17 @@ export function judgeLoginLimit(responses) {
 
 // 공유 버킷 판정: 정확 경로와 // 경로를 번갈아 21회 보냈을 때 21번째(정확 경로)에서 429가 나와야 한다.
 // 그렇다면 두 경로가 같은 IP 버킷을 쓴다. 429가 전혀 없으면 FAIL이 아니라 NOT_VERIFIED(WARN)다.
-export function judgeSharedBucket(responses) {
+// login1Verdict: 창 1(정확 경로 한도) 판정. 창 1이 PASS(정확 경로 21번째 429)였는데 창 2 교차 21회에 429가
+// 없으면 // 경로가 별도 버킷을 쓰는 우회 의심이라 FAIL이다. 창 1 자체가 PASS가 아니었을 때만 egress 사유 WARN이다.
+export function judgeSharedBucket(responses, login1Verdict) {
   if (responses.some((r) => r.error)) return errorVerdict(responses.find((r) => r.error));
   const codes = responses.map((r) => r.status);
   const egressHint = 'egress IP 고정 여부 확인 필요';
   if (!codes.includes(429)) {
-    return warn(`NOT_VERIFIED: 정확·// 교차 ${codes.length}회에서 429 미관측(상태 ${codes.join(',')}). 같은 버킷 공유 여부를 판정할 수 없다. ${egressHint}`);
+    if (login1Verdict?.result === 'PASS') {
+      return fail(`창 1에서 정확 경로 429 PASS인데 창 2 정확·// 교차 ${codes.length}회에 429가 없다(상태 ${codes.join(',')}). // 경로가 별도 버킷을 쓰는 우회 의심`);
+    }
+    return warn(`NOT_VERIFIED: 정확·// 교차 ${codes.length}회에서 429 미관측(상태 ${codes.join(',')}). 창 1이 PASS가 아니라 판정 근거가 부족하다. ${egressHint}`);
   }
   const first = codes.indexOf(429);
   if (codes.length - 1 === first && codes[codes.length - 1] === 429) {
@@ -426,8 +441,9 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
   checks.push({
     id: 'normalize:callback-trailing-slash',
     title: '경로 정규화(GET): google/callback/ 끝 슬래시',
+    // Google 설정과 무관하게 정규화 기준을 쓴다. 끝 슬래시 404는 API Gateway 404가 정상이라 차단 PASS다.
     requests: [{ method: 'GET', url: url(`${API_PREFIX}/google/callback/`), headers: {} }],
-    evaluate: googleEval(([r]) => judgeNormalization(r)),
+    evaluate: ([r]) => judgeNormalization(r),
   });
   for (const label of ['dot-segment-%2e', 'dot-segment-dotdot']) {
     checks.push({
@@ -483,8 +499,9 @@ export function buildChecks({ baseUrl, rateLimitProbe = false, disconnectEnabled
       id: 'rate-limit:shared-bucket',
       title: '정확 경로·// 경로 번갈아 21회: 21번째에서 429면 같은 버킷 공유',
       waitMsBefore: LOGIN_WINDOW_WAIT_MS,
+      dependsOn: ['rate-limit:login-21'],
       requests: mixed,
-      evaluate: (rs) => judgeSharedBucket(rs),
+      evaluate: (rs, deps) => judgeSharedBucket(rs, deps[0]),
     });
   }
 
@@ -562,11 +579,14 @@ export async function runProbe({
 
   const summary = { PASS: 0, FAIL: 0, WARN: 0, NOT_RUN: 0 };
   for (const r of results) summary[r.result] += 1;
+  // 요청이 쓴 서로 다른 소켓 수. 1이면 연결이 고정됐고, 2 이상이면 유휴 뒤 재연결이 있었다(전송기가 알려 줄 때만 기록).
+  const socketsCreated = typeof fetchImpl.socketCount === 'function' ? fetchImpl.socketCount() : null;
   return {
     mode,
     baseUrl: host,
     startedAt,
     finishedAt: new Date().toISOString(),
+    transport: { socketsCreated },
     summary,
     ok: summary.FAIL === 0,
     checks: results,

@@ -31,7 +31,7 @@ DEV_E2E_CONFIRM=I_UNDERSTAND_DEV_ONLY node scripts/dev-identity-e2e/probe.mjs \
 ## 전제 (실행 환경)
 
 - `--rate-limit-probe`는 같은 egress IP에서 보내야 의미가 있다. 실행 환경의 egress IP가 바뀌면 DEV DynamoDB 카운터가 `RL#login#` 버킷으로 여러 개로 나뉘어(관측: 15개, 최대 13) 429가 관측되지 않는다.
-- execute 모드의 전송기(`probe-transport.mjs`)는 연결 1개(keep-alive, maxSockets 1)로 모든 요청을 보낸다. `HTTPS_PROXY`가 있으면 그 프록시로 CONNECT 터널을 열고 그 위에 TLS를 올린다. undici 의존성은 쓰지 않는다.
+- execute 모드의 전송기(`probe-transport.mjs`)는 소켓을 동시에 1개만 쓴다(keep-alive, maxSockets 1). 유휴 상태 뒤에는 재연결될 수 있다. 결과 JSON의 `transport.socketsCreated`가 요청이 쓴 서로 다른 소켓 수다. 1이면 연결이 고정된 것이고, 2 이상이면 재연결이 있었으니 429 판정을 그대로 믿지 않는다. `HTTPS_PROXY`가 있으면 그 프록시로 CONNECT 터널을 열고 그 위에 TLS를 올린다. undici 의존성은 쓰지 않는다.
 - 그래도 egress가 바뀌면 429가 없다. 그 경우 결과 메시지에 "egress IP 고정 여부 확인 필요"가 붙고 한도 판정은 확인 불가(WARN)다. 고정 IP 환경에서 다시 실행한다.
 - 로그인 창이 두 번 쓰이므로(창 1: 정확 경로 한도·위조 헤더, 창 2: 정확·`//` 공유 버킷) execute에서는 각 창 앞에 60초(`LOGIN_WINDOW_WAIT_MS`, 추정값) 대기한다. 전체 실행이 약 2분 더 걸린다.
 - 한도 probe 실행 중에는 같은 IP로 다른 DEV 로그인 점검을 하지 않는다.
@@ -50,16 +50,16 @@ DEV_E2E_CONFIRM=I_UNDERSTAND_DEV_ONLY node scripts/dev-identity-e2e/probe.mjs \
 |---|---|---|
 | preflight 8개 POST 경로 (`--disconnect-enabled`면 handoff 포함 9개) | OPTIONS, Origin 정확 일치, `Access-Control-Request-Headers: authorization,content-type` | 2xx + ACAO가 `https://devai.ranikunlabs.com`과 정확히 같음 + wildcard 없음 + Allow-Methods에 POST + Allow-Headers에 authorization·content-type. session/* 만 credentials `true`, 나머지는 헤더 없음 |
 | 중복 슬래시 경계 (항상) | POST `//session/login`, Origin 없음 / Origin 있음 + 존재하지 않는 loginId | Origin 없음: 403 PASS, 2xx FAIL, 그 밖 WARN. Origin 있음: 401 PASS, 2xx FAIL, 그 밖 WARN |
-| google/start | GET, 따라가지 않음 | 꺼짐: 404면 NOT_RUN(근거 기록), 그 밖 FAIL. 켜짐: 3xx + Location PASS |
-| google/callback | GET | 꺼짐: 404면 NOT_RUN, 그 밖 FAIL. 켜짐: 404·5xx는 FAIL, 403은 WARN, 그 밖 PASS |
+| google/start | GET, 따라가지 않음 | 꺼짐: 404 본문이 없거나 Spring 형식이면 NOT_RUN(근거 기록). API Gateway 형식(`{"message":"Not Found"}`)이면 FAIL(라우트 누락 의심). 그 밖 상태도 FAIL. 켜짐: 3xx + Location PASS |
+| google/callback | GET | 꺼짐: 404의 출처 판정은 google/start와 같다. 켜짐: 404·5xx는 FAIL, 403은 WARN, 그 밖 PASS |
 | catch-all | GET unknown, GET signup | 404·403 PASS, 2xx FAIL, 그 밖은 "Tunnel 경로 존재 의심" WARN |
 | handoff | POST, 본문·자격 없음 | disconnect 꺼짐 가정에서 404 PASS. 켜짐 가정에서 404·5xx는 FAIL |
 | 경로 정규화 | OPTIONS + Origin으로 `session%2Flogin`, `//`, 끝 슬래시, 대문자 / GET `google/callback/` | 2xx FAIL, 404·403 PASS, 그 밖 WARN. 단 `//`의 2xx는 위 경계 두 건이 모두 PASS일 때만 WARN, 아니면 FAIL |
 | 경로 정규화(점 세그먼트) | `%2e`, `..` | NOT_RUN (아래 한계 참고) |
-| 보안 헤더 | callback 응답 | 꺼짐: 404면 NOT_RUN, 그 밖 FAIL. 켜짐: 404면 NOT_RUN, 아니면 `Cache-Control: no-store`, `Referrer-Policy: no-referrer` 확인, 없으면 WARN |
+| 보안 헤더 | callback 응답 | 꺼짐: 404 출처 판정은 google/start와 같다(Spring 형식이면 NOT_RUN, Gateway 형식이면 FAIL), 그 밖 FAIL. 켜짐: 404면 NOT_RUN, 아니면 `Cache-Control: no-store`, `Referrer-Policy: no-referrer` 확인, 없으면 WARN |
 | login 한도(선택) | POST session/login 정확 경로, 존재하지 않는 loginId JSON 21회 (창 1) | 21번째 429면 PASS. 429가 하나도 없으면 WARN + "egress IP 고정 여부 확인 필요" |
 | 위조 헤더(선택) | 같은 창 1에서 XFF·Forwarded·X-Real-IP·CF-Connecting-IP | 4개 모두 429면 PASS, 아니면 WARN |
-| 공유 버킷(선택) | 정확 경로와 `//` 경로를 번갈아 21회 (창 2) | 21번째(정확 경로)에서 429면 PASS(두 경로가 같은 버킷). 429가 전혀 없으면 NOT_VERIFIED(WARN, egress 사유). 더 일찍 429면 WARN |
+| 공유 버킷(선택) | 정확 경로와 `//` 경로를 번갈아 21회 (창 2) | 21번째(정확 경로)에서 429면 PASS(두 경로가 같은 버킷). 창 1(login-21)이 PASS인데 429가 전혀 없으면 FAIL("`//`가 별도 버킷을 쓰는 우회 의심"). 창 1이 PASS가 아니면 NOT_VERIFIED(WARN, egress 사유). 더 일찍 429면 WARN |
 
 ## CORS Owner Gate 전 기대 결과
 

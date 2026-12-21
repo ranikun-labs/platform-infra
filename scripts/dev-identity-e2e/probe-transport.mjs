@@ -64,6 +64,8 @@ export function createPinnedFetch({ env = process.env } = {}) {
   const proxyRaw = env.HTTPS_PROXY || env.https_proxy || '';
   const proxy = proxyRaw ? new URL(proxyRaw) : null;
   const agent = new https.Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
+  const seenSockets = new WeakSet();
+  let socketCount = 0;
   if (proxy) {
     agent.createConnection = (options, oncreate) => {
       openTunnel(proxy, options.host, options.port ?? 443, (err, socket) => oncreate(err, socket));
@@ -92,6 +94,13 @@ export function createPinnedFetch({ env = process.env } = {}) {
           res.on('error', reject);
         },
       );
+      // 요청이 배정받은 소켓을 센다. 같은 소켓 재사용은 한 번만 센다.
+      req.on('socket', (s) => {
+        if (!seenSockets.has(s)) {
+          seenSockets.add(s);
+          socketCount += 1;
+        }
+      });
       req.on('error', reject);
       if (init.signal) {
         init.signal.addEventListener('abort', () => {
@@ -101,5 +110,6 @@ export function createPinnedFetch({ env = process.env } = {}) {
       req.end(body);
     });
   pinnedFetch.agent = agent;
+  pinnedFetch.socketCount = () => socketCount;
   return pinnedFetch;
 }

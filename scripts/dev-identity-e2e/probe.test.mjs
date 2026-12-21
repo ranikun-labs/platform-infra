@@ -447,13 +447,77 @@ test('Google 기본 꺼짐: 404면 NOT_RUN이고 근거(상태·본문)를 남�
   const off = buildChecks({ baseUrl: HOST });
   const start = off.find((c) => c.id === 'route:google/start');
   assert.equal(start.notRun, undefined); // 요청을 보내 근거를 본다
-  const v404 = start.evaluate([{ status: 404, headers: {}, bodyPreview: '{"message":"Not Found"}' }]);
+  const v404 = start.evaluate([{ status: 404, headers: {}, bodyPreview: '' }]);
   assert.equal(v404.result, 'NOT_RUN');
   assert.match(v404.detail, /404/);
-  assert.match(v404.detail, /Not Found/);
+  assert.match(v404.detail, /본문 \(본문 없음\)/);
   assert.ok(v404.detail.includes(GOOGLE_DISABLED_NOTE));
   assert.equal(start.evaluate([{ status: 500, headers: {}, bodyPreview: 'boom' }]).result, 'FAIL');
   assert.equal(judgeGoogleOff(resp(302, { Location: 'https://accounts.example/o' })).result, 'FAIL');
+});
+
+test('Google 404 출처: API Gateway 본문은 FAIL(라우트 누락 의심), Spring 형식·본문 없음은 NOT_RUN, 판별 불가는 FAIL', () => {
+  const gateway = judgeGoogleOff({ status: 404, headers: {}, bodyPreview: '{"message":"Not Found"}' });
+  assert.equal(gateway.result, 'FAIL');
+  assert.match(gateway.detail, /API Gateway 404/);
+  const spring = judgeGoogleOff({
+    status: 404,
+    headers: {},
+    bodyPreview: '{"timestamp":"2026-12-21T00:00:00Z","status":404,"error":"Not Found","path":"/x"}',
+  });
+  assert.equal(spring.result, 'NOT_RUN');
+  assert.equal(judgeGoogleOff({ status: 404, headers: {}, bodyPreview: '' }).result, 'NOT_RUN');
+  assert.equal(judgeGoogleOff({ status: 404, headers: {}, bodyPreview: 'alien page' }).result, 'FAIL');
+});
+
+test('m3: normalize:callback-trailing-slash는 Google 설정과 무관하게 정규화 기준이다(API Gateway 404는 차단 PASS)', () => {
+  for (const googleEnabled of [false, true]) {
+    const c = buildChecks({ baseUrl: HOST, googleEnabled }).find((x) => x.id === 'normalize:callback-trailing-slash');
+    assert.equal(c.evaluate([{ status: 404, headers: {}, bodyPreview: '{"message":"Not Found"}' }]).result, 'PASS');
+    assert.equal(c.evaluate([{ status: 200, headers: {}, bodyPreview: '' }]).result, 'FAIL');
+  }
+});
+
+test('m1: 창 1이 PASS인데 창 2 교차 21회에 429가 없으면 FAIL(우회 의심), 창 1이 PASS가 아니면 egress WARN', () => {
+  const none = Array.from({ length: 21 }, () => resp(401));
+  assert.equal(judgeSharedBucket(none, PASS).result, 'FAIL');
+  assert.match(judgeSharedBucket(none, PASS).detail, /별도 버킷/);
+  assert.equal(judgeSharedBucket(none, { result: 'WARN', detail: 'x' }).result, 'WARN');
+  assert.match(judgeSharedBucket(none, FAIL_V).detail, /egress IP 고정 여부 확인 필요/);
+  assert.equal(judgeSharedBucket(none).result, 'WARN'); // 창 1 판정이 없으면 근거 부족으로 WARN
+});
+
+test('m1 실행: 창 1 PASS 후 창 2에 429가 없으면 shared-bucket은 FAIL', async () => {
+  let count = 0;
+  let windowIdx = 0;
+  const fetchImpl = fakeFetch((url) => {
+    if (url.includes('/session/login')) {
+      count += 1;
+      return { status: windowIdx === 1 && count >= 21 ? 429 : 400 };
+    }
+    return { status: 404 };
+  });
+  const report = await runProbe({
+    baseUrl: HOST,
+    mode: 'execute',
+    rateLimitProbe: true,
+    fetchImpl,
+    sleepImpl: async () => {
+      windowIdx += 1;
+      count = 0;
+    },
+  });
+  assert.equal(report.checks.find((c) => c.id === 'rate-limit:login-21').result, 'PASS');
+  assert.equal(report.checks.find((c) => c.id === 'rate-limit:shared-bucket').result, 'FAIL');
+});
+
+test('m4: 전송기는 소켓 수를 0에서 시작해 세고, 가짜 fetch 실행 결과에는 socketsCreated가 null이다', async () => {
+  const pinned = createPinnedFetch({ env: {} });
+  assert.equal(pinned.socketCount(), 0);
+  const report = await runProbe({ baseUrl: HOST, mode: 'dry-run' });
+  assert.equal(report.transport.socketsCreated, null);
+  const fake = await runProbe({ baseUrl: HOST, mode: 'execute', fetchImpl: fakeFetch(() => ({ status: 404 })) });
+  assert.equal(fake.transport.socketsCreated, null);
 });
 
 test('Google 켜짐: google/* 항목은 404 근거 없이 기존 판정(리다이렉트 PASS)을 쓴다', () => {
@@ -471,7 +535,7 @@ test('execute Google 꺼짐: google 경로를 보내고, 404는 NOT_RUN, 500은 
   assert.ok(f404.calls.some((c) => c.url === `${HOST}${API_PREFIX}/google/start`));
   assert.equal(r1.checks.find((c) => c.id === 'route:google/start').result, 'NOT_RUN');
   assert.equal(r1.checks.find((c) => c.id === 'security-headers:callback').result, 'NOT_RUN');
-  assert.equal(r1.checks.find((c) => c.id === 'normalize:callback-trailing-slash').result, 'NOT_RUN');
+  assert.equal(r1.checks.find((c) => c.id === 'normalize:callback-trailing-slash').result, 'PASS'); // m3: 정규화 기준
 
   const f500 = fakeFetch((url) => (url.includes('/google/') ? { status: 500 } : { status: 404 }));
   const r2 = await runProbe({ baseUrl: HOST, mode: 'execute', fetchImpl: f500 });
