@@ -117,7 +117,7 @@ provider 6.13.0은 `require_extra_approval_for_unattributed_changes`와 `dismiss
 ### Apply 전 확인 사항
 
 - **사전 기준값 비교(필수).** apply 전 GET 결과를 PR 작성 시점에 승인된 기준값 전체와 비교한다. 기준값은 아래 정규화 JSON이다(비밀값 없음). 비교에서 빼는 것은 `updated_at`, `etag`, `_links` 같은 변동 필드뿐이다. 하나라도 다르면 **apply하지 않는다.**
-- **`require_extra_approval_for_unattributed_changes`: UNKNOWN.** GET 응답에는 이 필드가 있지만(실측 false), GitHub "Update a repository ruleset" 공식 문서 body에는 없다. 그래서 PUT이 이 값을 받아들이거나 보존하는지는 확인되지 않았다(UNKNOWN). 1차 apply 뒤 게이트 A가 이 값의 변화를 잡는다. 게이트 A가 실패하면 §5-1의 정규화 PUT으로 사전 JSON을 복구하고, 복구 후 게이트 A가 통과할 때까지 중단한다.
+- **`require_extra_approval_for_unattributed_changes`: 1단계 apply에서 `false → true`로 바뀌었다(2026-12-21 실측, §5-2).** provider 6.13.0이 이 필드를 보내지 않자 GitHub가 기본값 `true`를 넣은 것으로 추정한다. 이 한 필드의 이 방향 변경만 Owner가 예외로 승인했다(RPL-499, 2026-12-21). 게이트 A의 다른 비교는 완화하지 않는다.
 
 기준값(정규화 JSON, 2026-12-16 실측 · 변동 필드 제거). 이 블록을 `baseline-28547545.json`으로 저장해 사용한다:
 
@@ -194,10 +194,16 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
    ```sh
    gh api repos/$REPO/rulesets/$RS > after-raw.json
    ```
-4. **게이트 A: 나머지 전부 동일.** include를 뺀 나머지 전체(exclude, bypass_actors, enforcement, rules, dismissal_restriction, require_extra_approval_for_unattributed_changes 포함)가 사전과 같아야 한다.
+4. **게이트 A: 나머지 전부 동일 (한정 예외 1건).** include와 아래 예외 필드 한 개를 뺀 나머지 전체(exclude, bypass_actors, enforcement, rules, dismissal_restriction 포함)가 사전과 같아야 한다.
+   - 예외: `pull_request` 규칙의 `require_extra_approval_for_unattributed_changes`. 허용하는 결과는 사전 `false` → 사후 `true`, 또는 사전·사후 같은 값뿐이다. 그 밖(예: `true → false`, 필드 소실)은 실패다.
    ```sh
-   diff <(jq -S "$CMP" before-raw.json) <(jq -S "$CMP" after-raw.json) >/dev/null \
-     && echo "게이트 A 통과" || { echo "중단: include 외 필드가 바뀌었다"; exit 1; }
+   UA='(.rules[] | select(.type=="pull_request") | .parameters.require_extra_approval_for_unattributed_changes)'
+   CMP_A="$CMP | del($UA)"
+   diff <(jq -S "$CMP_A" before-raw.json) <(jq -S "$CMP_A" after-raw.json) >/dev/null \
+     || { echo "중단: include·예외 필드 외 값이 바뀌었다"; exit 1; }
+   B_UA=$(jq -c "[$UA]" before-raw.json); A_UA=$(jq -c "[$UA]" after-raw.json)
+   { [ "$B_UA" = "$A_UA" ] || { [ "$B_UA" = "[false]" ] && [ "$A_UA" = "[true]" ]; }; } \
+     && echo "게이트 A 통과 (예외 필드: $B_UA -> $A_UA)" || { echo "중단: 예외 필드 변경이 허용 범위 밖이다"; exit 1; }
    ```
 5. **게이트 B: 목표 상태 직접 확인.** include가 정확히 `["refs/heads/main"]`이고 enforcement가 `active`여야 한다. 게이트 A와 별도로 본다.
    ```sh
@@ -206,6 +212,18 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
    ```
 6. 게이트 A와 B가 모두 통과해야 다음 단계(2단계)로 간다. 하나라도 실패하면 다음 단계로 넘어가지 않는다.
 7. 기본 브랜치도 확인한다: `gh api repos/$REPO --jq .default_branch` 결과가 main이어야 한다.
+
+### 5-2. 1단계 실측 기록 (2026-12-21)
+
+- 사전·사후 GET 원본(`_links`만 제거): `evidence/stage1-28547545-before.json`, `evidence/stage1-28547545-after.json`. 사전 기준값(위 JSON 블록)은 수정하지 않고 보존한다.
+- 1단계 plan: import 2 / change 1 / create 0 / destroy 0 (main `d4be9b4`). apply 결과 동일.
+- 게이트 B 통과. 원래 게이트 A는 아래 한 필드 때문에 실패했다. 나머지 값은 모두 같았다.
+  - `rules[pull_request].parameters.require_extra_approval_for_unattributed_changes`: `false` → `true`
+- GitHub 공식 문서 근거(2026-12-21 확인):
+  - REST "Create a repository ruleset" 본문에 이 boolean이 있다: "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required." 기본값은 REST 문서에 적혀 있지 않다. (https://docs.github.com/en/rest/repos/rules)
+  - "Available rules for rulesets": 이 설정은 새 ruleset과 기존 ruleset 모두 기본으로 켜져 있다. 또 "This setting has no effect if the ruleset requires zero approvals"라고 적혀 있다. public preview 기능이다. (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+- 영향 판단: protect-main의 `required_approving_review_count`는 0이므로 문서 기준으로 효과가 없다. 값이 바뀐 방향도 승인 요구를 더하는 쪽이다. 보호 약화가 없고 main 병합 흐름도 바뀌지 않는다. 다만 앞으로 승인 수를 1 이상으로 올리면 사람이 참여하지 않은 Copilot PR은 승인이 1건 더 필요해진다.
+- 복구 PUT과 재apply는 하지 않는다(Owner 결정).
 
 ### 5-1. 실패 시 복구 (PUT 본문 정규화)
 
@@ -306,16 +324,18 @@ CMP='del(.conditions.ref_name.include, .updated_at, .etag, ._links)'
 ## 12. 도구 한계
 
 - provider 6.13.0 github ruleset 스키마 기준. 표현하지 못하는 속성:
-  - `require_extra_approval_for_unattributed_changes` (실측 false)
-  - `dismissal_restriction` (실측 disabled, allowed_actors 없음)
-- 이 두 속성은 provider가 보내지 않는다. GitHub가 기본값으로 되돌릴 가능성이 있다. 실측 기본값이 둘 다 같아서 약화 위험은 낮지만, 확인은 §5의 diff가 한다.
+  - `require_extra_approval_for_unattributed_changes` (1단계 전 false, 1단계 apply 후 true. GitHub 기본값은 켜짐. §5-2)
+  - `dismissal_restriction` (실측 disabled, allowed_actors 없음. 1단계 후에도 같음)
+- 이 두 속성은 provider가 보내지 않는다. provider가 ruleset을 PUT하거나 create할 때마다 GitHub 기본값이 들어갈 수 있다. 확인은 §5 게이트 A가 한다.
+- protect-dev(2단계 create)도 같은 이유로 `require_extra_approval_for_unattributed_changes = true`로 생성될 가능성이 높다(추정). §6 확인 때 실제 값을 기록한다. 승인 수가 0이면 효과가 없다.
+- `terraform plan`은 이 필드의 차이를 보여 주지 않는다. 따라서 drift 점검(§10)의 exit 0만으로 이 값이 그대로라고 볼 수 없다. 분기 점검 때 gh api로 함께 읽는다.
 - `github_repository_ruleset` data source가 6.13.0에 없어 선행 조건 확인은 읽기 명령(gh api)으로 한다.
 
 ## 13. 실패 복구 요약
 
 | 실패 | 조치 |
 | --- | --- |
-| 1단계 게이트 A 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교 통과 확인 |
+| 1단계 게이트 A(한정 예외 적용 후) 또는 B 실패 | 즉시 중단. §5-1의 정규화 PUT 복구, 복구 후 비교 통과 확인 |
 | 2단계 효력 확인 실패 | 즉시 중단하고 Owner에게 보고. protect-dev 삭제는 별도 Owner 승인 대상이며 dev 보호는 유지한다 |
 | 2단계 plan이 create 2(protect-dev, dev)가 아님 | apply 금지 |
 | 4단계 change가 0이 아님 | apply 금지, 값 차이를 Jira에 기록 |
