@@ -93,7 +93,7 @@ run "on_creates_role_policy_and_eight_parameters" {
 
   # Allowed actions of all statements, sorted, duplicates kept: a new statement or action changes this list.
   assert {
-    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
+    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:ConditionCheckItem", "dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
     error_message = "Allowed actions must be exactly the CLI set: SSM read, account-status Get/Update/ConditionCheck, identity Get/Put/Update/ConditionCheck and one secret read (no rds-db, no Query, Scan or DeleteItem)."
   }
 
@@ -103,9 +103,9 @@ run "on_creates_role_policy_and_eight_parameters" {
       s.Sid == "AccountStatusGetUpdate" ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
       s.Sid == "AccountStatusRevokeCheck" ? s.Action == ["dynamodb:ConditionCheckItem"] && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
       s.Sid == "EmailIndexKeyRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"] :
-      contains(["IdentityAuditWrite", "IdentityRevokePendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+      contains(["IdentityAuditWrite", "IdentityRevokePendingCheck", "IdentityProfileExistsCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
     )])
-    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), the identity table only for the four identity statements, and the one email HMAC secret ARN."
+    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), the identity table only for the five identity statements, and the one email HMAC secret ARN."
   }
 
   assert {
@@ -170,7 +170,7 @@ run "off_policy_output_has_no_identity_statement" {
   command = plan
 
   assert {
-    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|IdentityAuditWrite|IdentityRevokePendingCheck|identity-table|AccountStatusRevokeCheck|IdentityEmailIndexRead|IdentityRevokePendingClose|secretsmanager", jsonencode(output.devai_grant_operator_policy_json))) == 0
+    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|IdentityAuditWrite|IdentityRevokePendingCheck|IdentityProfileExistsCheck|identity-table|AccountStatusRevokeCheck|IdentityEmailIndexRead|IdentityRevokePendingClose|secretsmanager", jsonencode(output.devai_grant_operator_policy_json))) == 0
     error_message = "With no identity table name, the policy output and parameter set must match the pre-RPL-446 shape."
   }
 }
