@@ -1,0 +1,102 @@
+# DEV DevAI 오류·요청·비용 경보 운영 (RPL-450)
+
+일반 공개 뒤 서버 오류, 요청 폭주, 메일 평판 하락, 비용 증가를 운영자가 메일로 바로 알게 한다.
+코드는 `environments/dev/devai-alarms`에 있다. 기본은 꺼짐이며, `dev`에 병합해도 AWS 자원은 생기지 않는다.
+경보는 알리기만 한다. 요청을 막거나 비용을 멈추지는 않는다.
+
+## 무엇을 알리나
+
+| 경보 | 개수 | 울리는 조건(기본값) | 값의 근거 | 데이터가 없을 때 |
+|---|---|---|---|---|
+| Lambda `Errors` (identity, oauth, mcp-resource) | 3 | 5분에 3건 이상 | 단발 실패는 넘기고 깨진 배포는 몇 요청 안에 잡는다 | 정상으로 본다 |
+| Lambda `Throttles` (같은 함수) | 3 | 5분에 5건 이상 | 사용자가 겪는 거부라서 낮게 둔다 | 정상으로 본다 |
+| HTTP API `5xx` (oauth, api, mcp) | 3 | 5분에 5건 이상 | 한 사람의 재시도 몇 번은 넘긴다 | 정상으로 본다 |
+| HTTP API `Count` (같은 API) | 3 | 5분에 1,500건 이상이 두 번 연속 | 기본 요청 제한(초당 10건, 5분 3,000건)의 절반 | 정상으로 본다 |
+| SES 반송 비율 | 1 | 2% 이상 | SES 안내서의 경보 값 | 이전 상태 유지(SES 안내서 권장) |
+| SES 불만 비율 | 1 | 0.1% 이상 | SES 안내서의 경보 값 | 이전 상태 유지(SES 안내서 권장) |
+| 월 예산 | 1 | 실제 80%, 실제 100%, 예상 100% 초과 | 금액은 켤 때 정한다(기본값 없음) | 해당 없음 |
+
+CloudWatch 경보는 모두 14개다. 값은 실측이 아니라 시작값이다. 2주 동안 본 뒤 변수로 조정한다.
+
+알아 둘 한계:
+
+- Lambda `Errors`는 함수가 죽거나 시간을 넘긴 경우만 센다. 함수가 정상 종료하며 돌려준 500 응답은 세 API의 `5xx`로만 잡힌다. 세 API를 거치지 않는 Identity 호출의 500 응답은 이 구성으로 잡히지 않는다.
+- 4xx 전용 경보는 없다. 로그인 전 MCP 호출은 401이 정상이기 때문이다. 4xx가 몰리는 경우는 요청 수 경보로 본다.
+- SES 비율은 계정 전체 값이다. 어느 기능이 보낸 메일인지는 나누지 못한다.
+- 예산은 DEV 계정 전체 비용이다. 비용 데이터는 늦게 반영되므로 폭주는 요청 수 경보가 먼저 알린다.
+
+## 비용
+
+공식 요금표(서울, 2026-12-22 확인) 기준이다.
+
+- 표준 경보는 1개에 월 0.10달러, 계정 전체에서 10개까지 무료다. 14개면 월 0.40~1.40달러다. 계정의 다른 경보가 무료분을 얼마나 쓰는지에 따라 달라진다.
+- 예산 알림은 무료다(자동 조치를 붙이지 않는다).
+- SNS 메일은 월 1,000건까지 무료, 이후 10만 건에 2달러다.
+
+## 별도 루트에 둔 이유
+
+`platform` 루트는 `dev` 병합마다 자동 plan이 돌고, 그 루트에는 SNS를 두지 않는다는 시험이 있다.
+별도 루트는 병합의 영향이 없고, 경보를 잘못 바꿔도 서비스 자원을 건드리지 않는다.
+대신 자동 적용이 없어 운영자가 `scripts/dev-terraform`으로 직접 적용한다.
+
+## 켜는 순서
+
+실제 적용은 Owner의 별도 승인이 필요하다.
+
+1. `platform` 루트의 세 도메인 API와 세 Lambda가 이미 있는지 확인한다. API가 없으면 plan이 멈춘다. Lambda 이름은 plan이 확인하지 않는다.
+2. 적용할 역할에 이 루트의 state 키(`dev/devai-alarms/terraform.tfstate`)와 잠금 파일, CloudWatch 경보, SNS 주제, Budgets, API Gateway 조회 권한이 있는지 확인한다. 없으면 멈추고 운영 세션에 요청한다.
+3. 저장소 밖에서 값을 정한다. 아래 금액은 예시다. 최근 월 비용을 보고 정한다.
+
+   ```bash
+   export TF_VAR_aws_region=ap-northeast-2
+   export TF_VAR_name_prefix='platform 루트와 같은 값'
+   export TF_VAR_devai_alarms_enabled=true
+   export TF_VAR_monthly_budget_usd=30
+   scripts/dev-terraform plan devai-alarms /private/path/alarms.tfplan
+   ```
+
+4. plan이 생성 17개(경보 14, 주제 1, 주제 정책 1, 예산 1), 변경 0, 삭제 0인지 확인한다.
+5. 승인된 해시로 적용한다. 방법은 [DEV Terraform 운영 문서](../dev-terraform-operator.md)를 따른다.
+6. SNS 콘솔에서 `dev-devai-alerts` 주제에 이메일 구독을 직접 만들고, 받은 확인 메일의 링크를 누른다. 확인 전에는 아무 메일도 오지 않는다.
+7. 시험 알림을 한 번 보낸다. 상태만 잠깐 바꾸며 서비스에는 영향이 없다.
+
+   ```bash
+   aws cloudwatch set-alarm-state --alarm-name dev-devai-api-mcp-5xx --state-value ALARM --state-reason 'notification test'
+   ```
+
+8. 정상 요청을 몇 건 보낸 뒤 CloudWatch에서 각 API의 `Count`와 각 함수의 `Invocations`에 데이터가 보이는지 확인한다. 보이지 않으면 이름이 틀린 것이고 경보는 울리지 않는다.
+
+### 메일 주소를 Terraform에 넣지 않는 이유
+
+`alert_email`을 쓰면 구독까지 자동으로 만들지만, 주소가 state와 저장된 plan에 평문으로 남는다.
+그래서 기본은 콘솔에서 직접 구독하는 것이다. 어느 쪽이든 실제 주소를 저장소, PR, Jira에 적지 않는다.
+한 번 `alert_email`로 적용한 주소는 값을 지운 뒤에도 state의 이전 버전에 남을 수 있다.
+
+## 울리면 할 일
+
+| 경보 | 먼저 볼 것 | 할 일 |
+|---|---|---|
+| Lambda `Errors`, API `5xx` | 같은 시각의 배포 여부와 함수 로그 | 직전 배포가 원인이면 이전 버전으로 되돌린다 |
+| Lambda `Throttles` | 동시 실행 수와 요청 수 | 요청 폭주면 아래 줄을 따른다. 정상 증가면 동시 실행 한도 조정을 요청한다 |
+| API `Count` | 어느 API인지, 4xx 비율, 가입 수 | 공격이면 `platform` 루트의 요청 제한을 낮추거나 신규 가입을 닫는다([Identity 문서](dev-identity-lambda-e2e.md)) |
+| SES 반송·불만 | SES 평판 화면, 최근 가입 주소 | 메일을 보내는 신규 가입을 먼저 닫고 원인을 찾는다. 비율이 더 오르면 AWS가 발송을 멈출 수 있다 |
+| 월 예산 | Cost Explorer에서 서비스별 비용 | 원인 서비스를 찾아 줄인다. 예상 초과 알림은 월초에 부정확할 수 있다 |
+
+회복되면 CloudWatch 경보는 "OK" 메일을 한 번 더 보낸다. 로그를 공유할 때 토큰, 인증 코드, 메일 주소를 붙이지 않는다.
+
+## 끄는 방법
+
+- 잠깐 조용히: `TF_VAR_alarm_notifications_enabled=false`로 plan·apply 한다. 경보는 남고 메일만 멈춘다. 예산 메일은 계속 온다.
+- 바로 멈추기: SNS 콘솔에서 구독을 지운다. 예산 메일도 함께 멈춘다. `alert_email`로 만든 구독이면 다음 적용 때 다시 생긴다.
+- 완전히 없애기: `devai_alarms_enabled=false`로 plan 하면 삭제 차단 검사에 걸린다. 정상이다. Owner 승인을 받아 삭제할 주소를 하나씩 `--allow-delete-address`로 넘긴다.
+
+켠 뒤에는 plan마다 위 변수를 똑같이 넣는다. 빠뜨리면 전부 삭제하는 plan이 되고, 삭제 차단 검사가 막는다.
+
+## 근거
+
+- [HTTP API 지표와 차원](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-metrics.html)
+- [Lambda 지표](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html)
+- [SES 평판 경보](https://docs.aws.amazon.com/ses/latest/dg/reputationdashboard-cloudwatch-alarm.html)
+- [경보의 누락 데이터 처리](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)
+- [예산 알림용 SNS 정책](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-sns-policy.html)
+- 요금: [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/), [Budgets](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/), [SNS](https://aws.amazon.com/sns/pricing/)
