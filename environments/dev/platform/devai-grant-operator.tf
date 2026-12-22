@@ -131,15 +131,32 @@ locals {
   local.devai_grant_identity_table_name == null ? [] : ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/identity-table"])
 
   # DynamoDB mode of the CLI. Added only when the identity table name is set, so the default policy output stays unchanged.
-  # LeadingKeys keeps the identity read and update on the row types the CLI uses. The Null check denies a request without the key.
+  # LeadingKeys keeps every identity action on the row types the CLI uses. The Null check denies a request without the key.
   # A for with a filter (not a conditional) keeps statements of different shapes, with or without Condition.
   devai_grant_identity_statements = [for s in [
     {
-      # grant and revoke: audit row. grant: revoke-pending check.
-      Sid      = "IdentityGrantAuditAndPendingCheck"
+      # grant and revoke: audit row. Attributes are the ones DynamoAccountStatusStoreAdapter writes (actor and reason on revoke);
+      # its condition expression names pk only.
+      Sid      = "IdentityAuditWrite"
       Effect   = "Allow"
-      Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+      Action   = ["dynamodb:PutItem"]
       Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "action", "at", "actor", "reason"] }
+        Null                        = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # grant: revoke-pending marker check only.
+      Sid      = "IdentityRevokePendingCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
     },
     {
       # revoke: account-status check in the transaction that closes a revoke-pending marker.

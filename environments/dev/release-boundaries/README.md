@@ -57,6 +57,13 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 - `prevent_destroy = true`다. 출력 `identity_lambda_boundary_arn`을 identity root의 `permissions_boundary_arn`에 넣는 단계는 관리자 apply 뒤 별도 Owner 게이트다.
 - 적용 시 1 추가(`aws_iam_policy.identity_lambda`), 기존 정책 변경 0이다. 관리자 로컬 apply 전용이며 CI는 적용하지 않는다.
 
+## Dev AI 운영자 권한 경계 (RPL-537)
+
+`dev-platform-devai-grant-operator`(`/dev-boundary/`)는 운영자 CLI 역할만의 상한이다. 명령별 권한 표와 전체 적용 순서는 `environments/dev/platform/README.md`에 있다.
+
+- 적용 순서: ① 이 root(`identity_lambda_identity_table_name` 입력 포함) → ② identity-lambda → ③ platform.
+- 이 root의 plan에는 정책 변경과 별도로 출력 추가 1건(`devai_grant_operator_boundary_policy_json`)이 나온다. 리소스 변경이 아니다.
+
 ## 적용 방법 (관리자 로컬 전용)
 
 관리자 계정, 이 root 디렉터리에서 실행한다. plan 파일은 레포 밖 scratch 경로에 둔다.

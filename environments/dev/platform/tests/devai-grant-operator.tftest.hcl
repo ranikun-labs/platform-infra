@@ -103,9 +103,9 @@ run "on_creates_role_policy_and_eight_parameters" {
       s.Sid == "AccountStatusGetUpdate" ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
       s.Sid == "AccountStatusRevokeCheck" ? s.Action == ["dynamodb:ConditionCheckItem"] && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
       s.Sid == "EmailIndexKeyRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"] :
-      contains(["IdentityGrantAuditAndPendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+      contains(["IdentityAuditWrite", "IdentityRevokePendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
     )])
-    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), the identity table only for the three identity statements, and the one email HMAC secret ARN."
+    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), the identity table only for the four identity statements, and the one email HMAC secret ARN."
   }
 
   assert {
@@ -170,7 +170,7 @@ run "off_policy_output_has_no_identity_statement" {
   command = plan
 
   assert {
-    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|identity-table|AccountStatusRevokeCheck|IdentityEmailIndexRead|IdentityRevokePendingClose|secretsmanager", jsonencode(output.devai_grant_operator_policy_json))) == 0
+    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|IdentityAuditWrite|IdentityRevokePendingCheck|identity-table|AccountStatusRevokeCheck|IdentityEmailIndexRead|IdentityRevokePendingClose|secretsmanager", jsonencode(output.devai_grant_operator_policy_json))) == 0
     error_message = "With no identity table name, the policy output and parameter set must match the pre-RPL-446 shape."
   }
 }
@@ -275,6 +275,23 @@ run "role_access_matrix" {
     condition     = length(output.wrongly_allowed) == 0
     error_message = "The role must refuse everything else. Allowed: ${jsonencode(output.wrongly_allowed)}"
   }
+}
+
+# The helper refuses a condition it cannot evaluate, so a new condition cannot pass the matrix unnoticed.
+run "access_helper_rejects_unsupported_condition" {
+  command = plan
+  module {
+    source = "../../../modules/test-iam-eval"
+  }
+  variables {
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [{
+      Effect    = "Allow"
+      Action    = ["dynamodb:PutItem"]
+      Resource  = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+      Condition = { StringEquals = { "dynamodb:Attributes" = ["pk"] } }
+    }] })
+  }
+  expect_failures = [var.policy_json]
 }
 
 # The email HMAC secret ARN is required when on (fail closed), exact, and in this DEV region and account.
