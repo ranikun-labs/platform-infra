@@ -753,7 +753,7 @@ run "devai_grant_operator_boundary_ceiling" {
   }
 }
 
-# RPL-446: same ceiling with the identity table set. Adds PutItem and ConditionCheckItem on that table only (no GetItem).
+# Same ceiling with the identity table set: the item actions of the CLI DynamoDB mode (RPL-446, RPL-537) and one secret.
 run "devai_grant_operator_boundary_with_identity_table" {
   command = plan
   variables {
@@ -816,8 +816,8 @@ run "devai_grant_operator_boundary_with_identity_table" {
 
 
   assert {
-    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
-    error_message = "With the identity table set, the grant boundary must add exactly PutItem and ConditionCheckItem (no identity GetItem, no rds-db, no secretsmanager)."
+    condition     = jsonencode(sort(distinct(flatten([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Action])))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
+    error_message = "With the identity table set, the grant boundary must allow exactly the CLI item actions and one secret read (no rds-db, no Query, Scan or DeleteItem)."
   }
 
   assert {
@@ -825,6 +825,98 @@ run "devai_grant_operator_boundary_with_identity_table" {
       sort(s.Action) == sort(["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/test-dev-identity"]
     ) : true])
     error_message = "The identity statement must target only the identity table, with PutItem and ConditionCheckItem."
+  }
+}
+
+# RPL-537 follow-up: same request list as the platform role test, so role and boundary allow the CLI requests together.
+run "devai_grant_operator_access_policy" {
+  command = plan
+  variables {
+    aws_account_id                      = "111122223333"
+    identity_lambda_identity_table_name = "test-dev-identity"
+  }
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.migrate_execution
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-carelog-migrate-execution"
+    }
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement :
+      s.Sid == "GrantTargetParamRead" ? s.Resource == ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/*"] :
+      s.Sid == "EmailIndexKeyRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-??????"] :
+      contains(["AccountStatusGetUpdate", "AccountStatusRevokeCheck"], s.Sid) ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
+      contains(["IdentityGrantAuditAndPendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+    ])
+    error_message = "Every grant boundary statement must target its one named resource."
+  }
+}
+
+run "devai_grant_operator_access_matrix" {
+  command = plan
+  module {
+    source = "../../../modules/test-iam-eval"
+  }
+  variables {
+    policy_json = run.devai_grant_operator_access_policy.devai_grant_operator_boundary_policy_json
+  }
+
+  assert {
+    condition     = length(output.wrongly_denied) == 0
+    error_message = "The boundary must allow every CLI request. Denied: ${jsonencode(output.wrongly_denied)}"
+  }
+  assert {
+    condition     = length(output.wrongly_allowed) == 0
+    error_message = "The boundary must refuse everything else. Allowed: ${jsonencode(output.wrongly_allowed)}"
   }
 }
 

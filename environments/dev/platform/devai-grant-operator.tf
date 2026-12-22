@@ -15,6 +15,12 @@
 #     ConditionCheckItem (revoke-pending marker check) and PutItem (DEV_AI_GRANT audit row). The grant path makes no
 #     GetItem on identity: DynamoGrantPendingAdapter has no caller in the grant path. So identity gets no GetItem.
 #     DynamoDB TransactWriteItems is authorized per item action (PutItem, UpdateItem, ConditionCheckItem), so those three are the set.
+#   * RPL-537 follow-up (platform-services dev @ 9fcd94f), DynamoDB mode only:
+#     - find-account (DynamoAccountLookupPort): GetItem on identity pk EMAIL#<index>, GetItem on account-status, and
+#       GetSecretValue on the email index HMAC key (SecretsManagerSecretFetcher).
+#     - revoke (DynamoAccountStatusStoreAdapter.revokeDevAiByOperator, resolveRevokePending): UpdateItem on account-status
+#       with PutItem on identity, then ConditionCheckItem on account-status with UpdateItem on identity pk REVOKE_PENDING#<id>.
+#     - No KMS action: the tables and the secret use AWS managed keys. No Query, Scan or DeleteItem call exists in the CLI.
 #   * Aurora: the CLI reads PLATFORM_IDENTITY_DATASOURCE_USERNAME/PASSWORD from its environment (no IAM DB auth, no
 #     Secrets Manager call in the CLI). Aurora has IAM database authentication OFF (live check). Per the Owner-side scope
 #     decision, NO Aurora permission (rds-db:connect, secretsmanager) is added here. A follow-up commit adds it after approval.
@@ -73,12 +79,22 @@ variable "devai_grant_aurora_database" {
 }
 
 variable "devai_grant_operator_identity_table_name" {
-  description = "RPL-446: DEV Dev AI identity table name (identity-lambda root). Stored in SSM identity-table and granted PutItem and ConditionCheckItem for the CLI's DynamoDB mode. Required when devai_grant_operator_enabled is true. Null adds no identity parameter or action. Same name as release-boundaries identity_lambda_identity_table_name."
+  description = "RPL-446: DEV Dev AI identity table name (identity-lambda root). Stored in SSM identity-table and granted only the item actions of the CLI's DynamoDB mode. Required when devai_grant_operator_enabled is true. Null adds no identity parameter or action. Same name as release-boundaries identity_lambda_identity_table_name."
   type        = string
   default     = null
   validation {
     condition     = var.devai_grant_operator_identity_table_name == null || can(regex("^[A-Za-z0-9_.-]+$", var.devai_grant_operator_identity_table_name))
     error_message = "devai_grant_operator_identity_table_name must be a plain DynamoDB table name ([A-Za-z0-9_.-]+)."
+  }
+}
+
+variable "devai_grant_operator_email_hmac_secret_arn" {
+  description = "RPL-537: exact ARN of the DEV secret ranikun/dev/identity/devai-email-hmac-key (created by the identity-lambda root), including the 6-character suffix. find-account reads it. An ARN, not the secret value. Required when devai_grant_operator_enabled is true."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.devai_grant_operator_email_hmac_secret_arn == null || can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:ranikun/dev/identity/devai-email-hmac-key-[A-Za-z0-9]{6}$", var.devai_grant_operator_email_hmac_secret_arn))
+    error_message = "devai_grant_operator_email_hmac_secret_arn must be the exact ranikun/dev/identity/devai-email-hmac-key secret ARN with its 6-character suffix (no wildcard, no JSON-key suffix)."
   }
 }
 
@@ -114,13 +130,54 @@ locals {
     "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/${k}"],
   local.devai_grant_identity_table_name == null ? [] : ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/identity-table"])
 
-  # RPL-446: DynamoDB mode grant transaction on identity. PutItem (audit row) and ConditionCheckItem (pending-revoke check).
-  # No GetItem, no UpdateItem, no DeleteItem: the grant path does not call them (see Evidence above).
-  devai_grant_identity_statements = local.devai_grant_identity_table_name == null ? [] : [{
-    Sid      = "IdentityGrantAuditAndPendingCheck"
+  # DynamoDB mode of the CLI. Added only when the identity table name is set, so the default policy output stays unchanged.
+  # LeadingKeys keeps the identity read and update on the row types the CLI uses. The Null check denies a request without the key.
+  # A for with a filter (not a conditional) keeps statements of different shapes, with or without Condition.
+  devai_grant_identity_statements = [for s in [
+    {
+      # grant and revoke: audit row. grant: revoke-pending check.
+      Sid      = "IdentityGrantAuditAndPendingCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+    },
+    {
+      # revoke: account-status check in the transaction that closes a revoke-pending marker.
+      Sid      = "AccountStatusRevokeCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:ConditionCheckItem"]
+      Resource = ["arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/${aws_dynamodb_table.account_status.name}"]
+    },
+    {
+      # find-account: the email index row only. The CLI reads the whole item, so there is no dynamodb:Attributes condition.
+      Sid      = "IdentityEmailIndexRead"
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["EMAIL#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # revoke: sets resolvedAt on the revoke-pending marker only.
+      Sid      = "IdentityRevokePendingClose"
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+  ] : s if local.devai_grant_identity_table_name != null]
+
+  # find-account: the key that turns an email into its index key. Exact ARN; the boundary pins the same secret name.
+  devai_grant_secret_statements = [for arn in compact([var.devai_grant_operator_email_hmac_secret_arn]) : {
+    Sid      = "EmailIndexKeyRead"
     Effect   = "Allow"
-    Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
-    Resource = [local.devai_grant_identity_table_arn]
+    Action   = ["secretsmanager:GetSecretValue"]
+    Resource = [arn]
   }]
 
   devai_grant_operator_trust = {
@@ -181,7 +238,7 @@ locals {
         Action   = ["dynamodb:*", "ssm:*", "rds-db:connect"]
         Resource = ["arn:aws:dynamodb:*:*:table/*prod*", "arn:aws:ssm:*:*:parameter/*prod*", "arn:aws:rds-db:*:*:dbuser:*/*prod*", "arn:aws:rds-db:*:*:dbuser:*prod*/*"]
       },
-    ], local.devai_grant_identity_statements)
+    ], local.devai_grant_identity_statements, local.devai_grant_secret_statements)
   }
 }
 
@@ -217,6 +274,10 @@ resource "aws_iam_role" "devai_grant_operator" {
     precondition {
       condition     = !var.devai_grant_operator_enabled || var.devai_grant_operator_identity_table_name != null
       error_message = "devai_grant_operator_identity_table_name is required when devai_grant_operator_enabled is true."
+    }
+    precondition {
+      condition     = startswith(coalesce(var.devai_grant_operator_email_hmac_secret_arn, "unset"), "arn:aws:secretsmanager:${var.aws_region}:${local.devai_grant_account_id}:secret:")
+      error_message = "devai_grant_operator_email_hmac_secret_arn is required when devai_grant_operator_enabled is true, and must be in the DEV region and account."
     }
   }
 }
