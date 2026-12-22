@@ -57,15 +57,6 @@ locals {
     if !contains(keys(local.managed_environments), key)
   }
 
-  # 라벨: 키는 "저장소/라벨 이름".
-  labels = {
-    for item in flatten([
-      for repo, cfg in var.repositories : [
-        for name, l in cfg.labels : { key = "${repo}/${name}", repo = repo, name = name, l = l }
-      ]
-    ]) : item.key => item
-  }
-
 }
 
 # ---- 기본 브랜치: 현재 값을 그대로 표현한다 (1단계에서는 바꾸지 않는다) --------------------------
@@ -135,20 +126,6 @@ resource "github_repository_environment" "managed" {
     protected_branches     = false
     custom_branch_policies = true
   }
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-# ---- 저장소 라벨: 워크플로가 붙이는 라벨을 코드로 둔다 -------------------------------------------------
-
-resource "github_issue_label" "this" {
-  for_each    = local.labels
-  repository  = each.value.repo
-  name        = each.value.name
-  color       = each.value.l.color
-  description = each.value.l.description
 
   lifecycle {
     prevent_destroy = true
