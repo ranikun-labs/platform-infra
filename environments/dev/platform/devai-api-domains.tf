@@ -137,6 +137,21 @@ variable "devai_throttle_rate_limit" {
   }
 }
 
+# RPL-450: the api host (login, sign-up) can have its own stage limit. The two shared values above also drive the oauth and
+# mcp hosts, so changing them for login would change token refresh and MCP calls too.
+variable "devai_api_throttle" {
+  description = "Stage limit for the api host only: burst (requests) and rate (requests per second), set together. Null (default) keeps the shared devai_throttle_* values, so nothing changes."
+  type        = object({ burst_limit = number, rate_limit = number })
+  default     = null
+  validation {
+    condition = var.devai_api_throttle == null ? true : (
+      var.devai_api_throttle.burst_limit >= 1 && var.devai_api_throttle.burst_limit <= 5000 && floor(var.devai_api_throttle.burst_limit) == var.devai_api_throttle.burst_limit
+      && var.devai_api_throttle.rate_limit >= 1 && var.devai_api_throttle.rate_limit <= 10000
+    )
+    error_message = "devai_api_throttle needs an integer burst_limit between 1 and 5000 and a rate_limit between 1 and 10000 (0 would refuse every request)."
+  }
+}
+
 locals {
   devai_on                = var.devai_api_domains_enabled ? 1 : 0
   devai_gateway_route_on  = var.devai_api_domains_enabled && var.devai_gateway_origin_host != "" ? 1 : 0
@@ -200,8 +215,8 @@ resource "aws_apigatewayv2_stage" "devai_default" {
   auto_deploy = true
 
   default_route_settings {
-    throttling_burst_limit = var.devai_throttle_burst_limit
-    throttling_rate_limit  = var.devai_throttle_rate_limit
+    throttling_burst_limit = var.devai_api_throttle == null ? var.devai_throttle_burst_limit : var.devai_api_throttle.burst_limit
+    throttling_rate_limit  = var.devai_api_throttle == null ? var.devai_throttle_rate_limit : var.devai_api_throttle.rate_limit
   }
 }
 
