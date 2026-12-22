@@ -24,6 +24,17 @@ variable "repositories" {
     environments           = optional(list(string), [])
     # environment 이름 -> 배포 허용 브랜치 목록(배포 브랜치 정책). 키는 environments에 있어야 한다.
     environment_branches = optional(map(list(string)), {})
+    # 보호를 코드로 관리할 environment(모듈과 같은 형식, opt-in).
+    managed_environment_protection = optional(map(object({
+      reviewer_user_ids   = list(number)
+      prevent_self_review = bool
+      can_admins_bypass   = bool
+    })), {})
+    # 저장소 라벨(모듈과 같은 형식). color는 # 없는 6자리 hex.
+    labels = optional(map(object({
+      color       = string
+      description = optional(string, "")
+    })), {})
     # 추가 branch ruleset(모듈과 같은 형식). 키는 ruleset 이름, ruleset_id가 있으면 import한다.
     extra_rulesets = optional(map(object({
       ruleset_id             = optional(number)
@@ -205,7 +216,26 @@ variable "repositories" {
       dev_ruleset_enabled    = false
       dev_ruleset_create     = false
       required_status_checks = []
-      environments           = []
+      # RPL-541: AI 자동 검수(ai-review) environment. 승인자는 Owner 1명이다.
+      # 승인은 workflow가 environment를 쓸 때 Owner 승인을 받는 용도다.
+      environments = ["ai-review"]
+      # ai-review environment는 dev 브랜치에서만 쓸 수 있다.
+      environment_branches = { "ai-review" = ["dev"] }
+      managed_environment_protection = {
+        "ai-review" = {
+          reviewer_user_ids = [133094660] # Owner (aixion1506)
+          # false: 라벨을 다는 사람과 승인자가 같은 1인 환경이라 true면 아무도 승인할 수 없다.
+          prevent_self_review = false
+          # false: 관리자도 승인 게이트를 우회하지 못하게 한다(권장값).
+          can_admins_bypass = false
+        }
+      }
+      labels = {
+        "ai-review" = {
+          color       = "5319e7"
+          description = "Claude 자동 검수 advisory 1회 실행"
+        }
+      }
       extra_rulesets = {
         "protect-master" = {
           ruleset_id             = 28459557
