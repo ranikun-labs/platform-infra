@@ -220,17 +220,19 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 이메일 인증을 마친 계정에는 이용 자격이 자동으로 생긴다. 그래서 일반 공개 전에는 신규 가입을 닫아 두고 DEV 시험 때만 연다.
 
 - 변수: `dev_ai_signup_enabled`(기본 `false`, 가입 닫힘). `null`도 닫힘이다. 앱에는 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`로 전달한다.
-- 앱은 이 값이 없으면 가입을 연다. 그래서 `dev_ai_auth.enabled=true`이면 이 루트가 값을 항상 보낸다. 이 변경을 처음 apply하면 열려 있던 가입이 닫힌다.
+- 앱은 이 값이 없거나 이름이 틀리면 가입을 연다. 그래서 `dev_ai_auth.enabled=true`이면 이 루트가 `true` 또는 `false`를 항상 명시해 보낸다. 이 변경을 처음 apply하면 열려 있던 가입이 닫힌다.
 - 닫히는 것: 가입, 가입용 이메일 코드 발송, 새 계정을 만드는 Google 로그인.
 - 그대로인 것: 기존 계정의 로그인·갱신·로그아웃, 동의와 연결, 이미 연결된 Google 계정 로그인.
-- 이미 보낸 인증 코드는 닫은 뒤에도 유효 시간(`code_ttl_seconds`) 안에 확인할 수 있고, 그 계정에는 이용 자격이 생길 수 있다.
+- 이미 보낸 인증 코드는 닫은 뒤에도 유효 시간(`code_ttl_seconds`, 현재 900초) 안에 확인할 수 있고, 그 계정에는 이용 자격이 생길 수 있다.
 
-시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply다):
+- 켜기와 끄기 모두 apply 직후 `live` alias가 가리키는 함수 버전의 설정에서 이름 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 값(`true` 또는 `false`)이 정확한지 읽기 전용으로 확인한다. 이 항목 하나만 조회하고 다른 환경변수 값은 출력하거나 기록하지 않는다. 다르거나 없으면 가입이 열린 것으로 보고 멈춘다.
+
+시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply → 위 설정 확인이다):
 
 1. 시험 전 이용 자격 계정 목록을 승인된 읽기 방법으로 남긴다. 목록은 저장소·Jira·채팅에 쓰지 않는다.
 2. 켜기: `dev_ai_signup_enabled=true`. 예상 변경은 함수와 alias 수정 2건, 삭제 0건이다.
 3. 시험: 시험 계정으로 가입, 이메일 인증, 로그인을 확인한다.
 4. 끄기: `dev_ai_signup_enabled=false`. 가입 요청이 503 `temporarily_unavailable`이고 기존 계정의 로그인·갱신이 되는지 확인한다. 시작 로그 `dev-ai signup switch applied: signupEnabled=false`도 확인한다.
-5. 목록 대조: 끈 뒤 `code_ttl_seconds`가 지나고 나서 목록을 다시 만들어 1번과 비교한다. 시험 계정이 아닌 새 계정이 있으면 멈추고 Owner에게 보고한다.
+5. 목록 대조: 끈 직후가 아니라, 끄기 확인 시점부터 `code_ttl_seconds`(현재 900초)가 지난 뒤에 목록을 다시 만들어 1번과 비교한다. 시험 계정이 아닌 새 계정이 있으면 멈추고 Owner에게 보고한다.
 
 실제 plan·apply와 DEV 시험은 NOT_RUN이다. 배포된 Lambda가 이 스위치를 지원하는 버전인지도 켜고 끄기 전에 확인한다(지원하지 않는 버전은 값을 무시한다).
