@@ -278,11 +278,13 @@ Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform
   | `dynamodb:ConditionCheckItem` | account-status | | | O |
   | `dynamodb:GetItem` | identity, `EMAIL#*` keys only | O | | |
   | `dynamodb:PutItem` | identity, `ACCT#*` keys and the audit row attributes only (`pk`, `sk`, `action`, `at`, `actor`, `reason`) | | O | O |
-  | `dynamodb:ConditionCheckItem` | identity, `REVOKE_PENDING#*` keys (grant) and `ACCT#*` keys (revoke: the profile row, only when the account has no access value yet) | | O | O |
+  | `dynamodb:ConditionCheckItem` | identity, `REVOKE_PENDING#*` keys (grant), and `ACCT#*` keys with the key attributes only (`pk`, `sk`; revoke: the profile row exists, only when the account has no access value yet) | | O | O |
   | `dynamodb:UpdateItem` | identity, `REVOKE_PENDING#*` keys only | | | O |
   | `secretsmanager:GetSecretValue` | `ranikun/dev/identity/devai-email-hmac-key`, exact ARN (the boundary pins the 6-character suffix with `??????`) | O | | |
 
-  Known limitation: DynamoDB has no IAM condition key for the sort key, so the audit write is limited by partition key (`ACCT#`) and attribute names, not by sort key. The CLI itself writes only new audit rows. The `ACCT#` condition check is limited by partition key only; it writes nothing.
+  Known limitation: DynamoDB has no IAM condition key for the sort key, so the audit write is limited by partition key (`ACCT#`) and attribute names, not by sort key. The CLI itself writes only new audit rows.
+
+  The `ACCT#` condition check writes nothing and may name only the key attributes `pk` and `sk`, so its condition cannot test the value of any other attribute. A request without a key or without attribute names is denied. Remaining limits: whether IAM also refuses a request that asks for the existing row to be returned when the check fails is UNKNOWN, and the tests here do not reproduce the real AWS evaluation. Confirm both with the test account right after the role is switched on.
 
   IAM alone cannot fully rule out that an existing row in the same account partition changes, or that a response includes a previous value.
 

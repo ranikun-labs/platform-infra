@@ -429,7 +429,7 @@ resource "aws_iam_policy" "beta_lambda" {
 # when identity_lambda_identity_table_name is set.
 # RPL-537 follow-up (platform-services dev @ 9fcd94f, find-account and revoke): ConditionCheckItem on account-status, GetItem
 # on the identity EMAIL# rows, UpdateItem on the identity REVOKE_PENDING# rows, and GetSecretValue on the email index HMAC key.
-# platform-services PR #146 @ 10af1fd (revoke before email verification): ConditionCheckItem also on the identity ACCT# rows.
+# platform-services PR #146 @ 10af1fd (revoke before email verification): ConditionCheckItem also on the identity ACCT# rows, key attributes only.
 # DynamoDB mode only, so they are added together with the identity table. No Query, Scan, DeleteItem or KMS action
 # (both tables and the secret use AWS managed keys).
 # Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
@@ -461,14 +461,27 @@ locals {
       }
     },
     {
-      # grant: revoke-pending marker check. revoke: profile row check when the account has no access value yet.
+      # grant: revoke-pending marker check only.
       Sid      = "IdentityRevokePendingCheck"
       Effect   = "Allow"
       Action   = ["dynamodb:ConditionCheckItem"]
       Resource = [local.devai_grant_identity_table_arn]
       Condition = {
-        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*", "ACCT#*"] }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # revoke: profile row exists, when the account has no access value yet. Key attributes only (attribute_exists(pk)),
+      # because the role has no read on ACCT# rows. The Null checks deny a request without a key or without attributes.
+      Sid      = "IdentityProfileExistsCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk"] }
+        Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
       }
     },
     {

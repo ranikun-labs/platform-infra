@@ -149,14 +149,27 @@ locals {
       }
     },
     {
-      # grant: revoke-pending marker check. revoke: profile row check when the account has no access value yet.
+      # grant: revoke-pending marker check only.
       Sid      = "IdentityRevokePendingCheck"
       Effect   = "Allow"
       Action   = ["dynamodb:ConditionCheckItem"]
       Resource = [local.devai_grant_identity_table_arn]
       Condition = {
-        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*", "ACCT#*"] }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # revoke: profile row exists, when the account has no access value yet. Key attributes only (attribute_exists(pk)),
+      # because the role has no read on ACCT# rows. The Null checks deny a request without a key or without attributes.
+      Sid      = "IdentityProfileExistsCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk"] }
+        Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
       }
     },
     {
