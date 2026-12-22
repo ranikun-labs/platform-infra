@@ -16,12 +16,6 @@ variables {
           can_admins_bypass   = false
         }
       }
-      labels = {
-        "ai-review" = {
-          color       = "5319e7"
-          description = "Claude 자동 검수 advisory 1회 실행"
-        }
-      }
     }
     "platform-services" = {
       default_branch    = "main"
@@ -76,16 +70,6 @@ run "managed_environment_reviewer_and_self_review" {
   assert {
     condition     = github_repository_environment.managed["oh-my-ai/ai-review"].can_admins_bypass == false
     error_message = "ai-review는 관리자 우회를 허용하지 않아야 한다."
-  }
-
-  assert {
-    condition     = length(github_issue_label.this) == 1
-    error_message = "라벨 ai-review 리소스는 1개여야 한다."
-  }
-
-  assert {
-    condition     = github_issue_label.this["oh-my-ai/ai-review"].name == "ai-review"
-    error_message = "라벨 키와 이름이 같아야 한다."
   }
 }
 

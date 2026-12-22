@@ -30,11 +30,6 @@ variable "repositories" {
       prevent_self_review = bool
       can_admins_bypass   = bool
     })), {})
-    # 저장소 라벨(모듈과 같은 형식). color는 # 없는 6자리 hex.
-    labels = optional(map(object({
-      color       = string
-      description = optional(string, "")
-    })), {})
     # 추가 branch ruleset(모듈과 같은 형식). 키는 ruleset 이름, ruleset_id가 있으면 import한다.
     extra_rulesets = optional(map(object({
       ruleset_id             = optional(number)
@@ -228,12 +223,6 @@ variable "repositories" {
           prevent_self_review = false
           # false: 관리자도 승인 게이트를 우회하지 못하게 한다(권장값).
           can_admins_bypass = false
-        }
-      }
-      labels = {
-        "ai-review" = {
-          color       = "5319e7"
-          description = "Claude 자동 검수 advisory 1회 실행"
         }
       }
       extra_rulesets = {
