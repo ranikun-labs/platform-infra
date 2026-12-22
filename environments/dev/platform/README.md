@@ -268,7 +268,7 @@ Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform
 - SSM parameters (String, 7, plus `identity-table` from RPL-446), created only when on: `/dev/platform/devai-grant/{aws-account-id, operator-role-arn, region, aurora-host, aurora-database, account-status-table, handoff-table, identity-table}`. The DynamoDB mode of the CLI (platform-services PR #111) reads six of them and not the Aurora pair; the JPA mode is unchanged. `operator-role-arn` is stored in role ARN form `arn:aws:iam::<acct>:role/dev-platform-devai-grant-operator` (Owner-confirmed). Aurora host and database come from variables `devai_grant_aurora_host` / `devai_grant_aurora_database` (the cluster lives in the shared root; take them from its outputs, do not duplicate).
 - Not done: Aurora permissions (no `rds-db:connect`, no database secret: IAM DB auth is off on the live cluster and the CLI reads the DB user and password from its own environment, whose source is UNKNOWN; added in a follow-up after approval), security groups / network reachability to Aurora, apply, and the grant itself.
 - Apply order: (1) administrator local apply of `release-boundaries` with `identity_lambda_identity_table_name` set (input name only; the table does not have to exist yet). Without it the ceiling cuts off the DynamoDB mode. Outputs: `identity_lambda_boundary_arn` for step 2 and `devai_grant_operator_boundary_arn` for step 3. (2) `identity-lambda`, which uses that boundary and creates the email HMAC secret. If it is already applied with the secret, it needs no new apply for this role. (3) set the five variables above plus `devai_grant_operator_identity_table_name` (same table name as step 1) and `devai_grant_operator_email_hmac_secret_arn` (exact ARN of the secret from step 2) in the platform tfvars (both required when on), then platform plan/apply by the normal Owner gate. Expected plan: off = 0; on = 10 adds (1 role, 1 role policy, 8 parameters; the caller-identity data source is a read).
-- Commands and actions in DynamoDB mode (checked against platform-services dev `9fcd94f`). `TransactWriteItems` has no IAM action of its own; each item is authorized by its own action.
+- Commands and actions in DynamoDB mode (checked against platform-services dev `9fcd94f`, and PR #146 `10af1fd` for the revoke check on `ACCT#*`). `TransactWriteItems` has no IAM action of its own; each item is authorized by its own action.
 
   | Action | Resource | find-account | grant | revoke |
   | --- | --- | :-: | :-: | :-: |
@@ -278,11 +278,11 @@ Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform
   | `dynamodb:ConditionCheckItem` | account-status | | | O |
   | `dynamodb:GetItem` | identity, `EMAIL#*` keys only | O | | |
   | `dynamodb:PutItem` | identity, `ACCT#*` keys and the audit row attributes only (`pk`, `sk`, `action`, `at`, `actor`, `reason`) | | O | O |
-  | `dynamodb:ConditionCheckItem` | identity, `REVOKE_PENDING#*` keys only | | O | |
+  | `dynamodb:ConditionCheckItem` | identity, `REVOKE_PENDING#*` keys (grant) and `ACCT#*` keys (revoke: the profile row, only when the account has no access value yet) | | O | O |
   | `dynamodb:UpdateItem` | identity, `REVOKE_PENDING#*` keys only | | | O |
   | `secretsmanager:GetSecretValue` | `ranikun/dev/identity/devai-email-hmac-key`, exact ARN (the boundary pins the 6-character suffix with `??????`) | O | | |
 
-  Known limitation: DynamoDB has no IAM condition key for the sort key, so the audit write is limited by partition key (`ACCT#`) and attribute names, not by sort key. The CLI itself writes only new audit rows.
+  Known limitation: DynamoDB has no IAM condition key for the sort key, so the audit write is limited by partition key (`ACCT#`) and attribute names, not by sort key. The CLI itself writes only new audit rows. The `ACCT#` condition check is limited by partition key only; it writes nothing.
 
   IAM alone cannot fully rule out that an existing row in the same account partition changes, or that a response includes a previous value.
 

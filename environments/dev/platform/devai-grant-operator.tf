@@ -20,6 +20,7 @@
 #       GetSecretValue on the email index HMAC key (SecretsManagerSecretFetcher).
 #     - revoke (DynamoAccountStatusStoreAdapter.revokeDevAiByOperator, resolveRevokePending): UpdateItem on account-status
 #       with PutItem on identity, then ConditionCheckItem on account-status with UpdateItem on identity pk REVOKE_PENDING#<id>.
+#       An account without an access value (platform-services PR #146 @ 10af1fd) adds ConditionCheckItem on identity pk ACCT#<id>, sk PROFILE.
 #     - No KMS action: the tables and the secret use AWS managed keys. No Query, Scan or DeleteItem call exists in the CLI.
 #   * Aurora: the CLI reads PLATFORM_IDENTITY_DATASOURCE_USERNAME/PASSWORD from its environment (no IAM DB auth, no
 #     Secrets Manager call in the CLI). Aurora has IAM database authentication OFF (live check). Per the Owner-side scope
@@ -148,13 +149,13 @@ locals {
       }
     },
     {
-      # grant: revoke-pending marker check only.
+      # grant: revoke-pending marker check. revoke: profile row check when the account has no access value yet.
       Sid      = "IdentityRevokePendingCheck"
       Effect   = "Allow"
       Action   = ["dynamodb:ConditionCheckItem"]
       Resource = [local.devai_grant_identity_table_arn]
       Condition = {
-        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*", "ACCT#*"] }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
       }
     },
