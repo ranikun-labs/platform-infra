@@ -70,8 +70,8 @@ variable "repositories" {
       environments           = ["dev-finance-publish", "dev-finance-deploy", "dev-finance-auto-release"]
       # 배포 브랜치 정책 값은 Owner의 수동 작업 세션에서 관찰했다(정책 ID는 deployment_policy_ids에 있다).
       environment_branches = {
-        "dev-finance-publish"      = ["main", "dev"]
-        "dev-finance-deploy"       = ["main", "dev"]
+        "dev-finance-publish"      = ["dev"]
+        "dev-finance-deploy"       = ["dev"]
         "dev-finance-auto-release" = ["dev"]
       }
     }
@@ -85,10 +85,10 @@ variable "repositories" {
       required_status_checks = []
       environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy"]
       environment_branches = {
-        "dev-gateway-publish" = ["main", "dev"]
-        "dev-gateway-deploy"  = ["main", "dev"]
-        "dev-core-publish"    = ["main", "dev"]
-        "dev-core-deploy"     = ["main", "dev"]
+        "dev-gateway-publish" = ["dev"]
+        "dev-gateway-deploy"  = ["dev"]
+        "dev-core-publish"    = ["dev"]
+        "dev-core-deploy"     = ["dev"]
       }
     }
     # 기본 브랜치가 dev다(관찰값). dev 존재. ruleset은 1단계에서 끈다.
@@ -105,17 +105,19 @@ variable "repositories" {
         "dev-carelog-deploy"  = ["dev"]
       }
     }
-    # 기본 브랜치 main, dev 존재. 플랜 미지원(403, Pro 또는 공개 저장소 필요)이라 ruleset은 끈다.
+    # RPL-499: 기본 브랜치를 main -> dev로 바꾼다(Owner 승인 2026-12-21). dev 존재(import). ruleset 코드 정의 없음.
+    # 플랜 미지원(403, Pro 또는 공개 저장소 필요)이라 ruleset은 끈다.
     "carelog-fe" = {
-      default_branch         = "main"
+      default_branch         = "dev"
       dev_branch_exists      = true
       dev_ruleset_enabled    = false
       required_status_checks = []
       environments           = []
     }
-    # 기본 브랜치가 master다(관찰값). dev 존재. 403이라 ruleset은 끈다.
+    # RPL-499: 기본 브랜치를 master -> dev로 바꾼다(Owner 승인 2026-12-21). dev 존재(import). 403이라 ruleset은 끈다.
+    # master 브랜치 자체는 삭제하지 않는다(기본 브랜치 전환만). 되돌리기: default_branch를 "master"로.
     "finance-harness-fe" = {
-      default_branch         = "master"
+      default_branch         = "dev"
       dev_branch_exists      = true
       dev_ruleset_enabled    = false
       required_status_checks = []
@@ -281,17 +283,11 @@ variable "deployment_policy_ids" {
   description = "기존 배포 브랜치 정책의 숫자 ID. 키: 저장소/environment/브랜치. ID가 없는 키는 리소스·import를 만들지 않는다."
   type        = map(number)
   default = {
-    "platform-services/dev-gateway-publish/main"      = 67525291
     "platform-services/dev-gateway-publish/dev"       = 70129313
-    "platform-services/dev-gateway-deploy/main"       = 67525296
     "platform-services/dev-gateway-deploy/dev"        = 70129346
-    "platform-services/dev-core-publish/main"         = 67525305
     "platform-services/dev-core-publish/dev"          = 70129357
-    "platform-services/dev-core-deploy/main"          = 67525307
     "platform-services/dev-core-deploy/dev"           = 70129376
-    "finance-harness-be/dev-finance-publish/main"     = 67525315
     "finance-harness-be/dev-finance-publish/dev"      = 70129388
-    "finance-harness-be/dev-finance-deploy/main"      = 67525321
     "finance-harness-be/dev-finance-deploy/dev"       = 70129395
     "finance-harness-be/dev-finance-auto-release/dev" = 70129445
     "carelog-be/dev-carelog-publish/dev"              = 67525311

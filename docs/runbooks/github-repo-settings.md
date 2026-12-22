@@ -193,7 +193,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 
 | 항목 | 현재 값 | 출처 | 상태 |
 |---|---|---|---|
-| 기본 브랜치 | 관찰: finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master`. 코드 목표: finance-harness-be·platform-services `dev` | 관찰은 저장소 API 읽기, 목표는 2단계 | 관찰값(import)과 목표값(2단계). 2단계 전환 전 plan에 `~ branch`가 나오면 승인하지 않는다 |
+| 기본 브랜치 | 관찰: finance-harness-be·platform-services `main`, carelog-be `dev`, carelog-fe `main`, finance-harness-fe `master`. 코드 목표(RPL-499, 2026-12-21 Owner 승인): finance-harness-be·platform-services·carelog-fe·finance-harness-fe `dev` | 관찰은 저장소 API 읽기, 목표는 2단계 | 관찰값(import)과 목표값(2단계). 2단계 전환 전 plan에 `~ branch`가 나오면 승인하지 않는다 |
 | dev 브랜치 존재 | 관찰: carelog-be, carelog-fe, finance-harness-fe. 코드 목표: finance-harness-be·platform-services도 `dev_branch_exists = true` | 관찰은 저장소 API 읽기, 목표는 2단계 | carelog-be·carelog-fe·finance-harness-fe는 import. finance-harness-be·platform-services는 작업 세션이 만든 뒤 import |
 | dev 브랜치 생성 | finance-harness-be, platform-services | RPL-499 전: Terraform 밖(수동 생성). RPL-499부터도 Terraform 밖에서 main HEAD로 만들고 import만 한다(`create_dev_branch = false`). 신규 7개는 cicd 세션이 2026-12-10에 만들었고, finance-harness-be는 Owner가 만든다(15번) | 2단계 작업 세션. 생성 전에는 plan을 실행하지 않는다(0번 전제) |
 | environment 이름 | carelog-be 2개, finance-harness-be 3개, platform-services 4개 | 호출하는 `dev-ecs-release.yml`의 `dev-<service>-publish/deploy`, `dev-finance-auto-release` | 워크플로에서 확인 |
@@ -201,7 +201,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 | dev ruleset | 코드 목표: finance-harness-be·platform-services `dev_ruleset_enabled = true`, carelog-be·carelog-fe·finance-harness-fe `false` | 목표는 코드, 관찰은 아래 dev-protection 행 | ID(`dev_ruleset_ids`)가 없으면 ruleset 리소스는 생기지 않는다. carelog-be 켜기는 2단계(10번) |
 | 필수 상태 체크 | carelog-be·finance-harness-be 후보 `test` | PR CI 워크플로의 job id `test` | 2단계에서 확인 |
 | 필수 상태 체크 | platform-services, carelog-fe, finance-harness-fe 빈 목록 | platform-services는 매트릭스 job 이름이라 미확정 | TODO(2단계) |
-| 배포 브랜치 정책 | finance `dev-finance-publish·deploy` main·dev, `dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` main·dev | Owner 수동 작업 세션 관찰값 | 코드 반영, ID는 Owner 보고서에서 import |
+| 배포 브랜치 정책 | 코드 목표(RPL-499): finance `dev-finance-publish·deploy`·`dev-finance-auto-release` dev / platform `dev-gateway-*`, `dev-core-*` dev (main 제거, 배포는 dev 병합으로만) | Owner 수동 작업 세션 관찰값(main 포함) | main 정책 6개는 코드에서 뺐다. 실제 정책 삭제는 prevent_destroy 때문에 막혀 있다(PR 본문 Apply 보류 조건 참고) |
 | 배포 브랜치 정책 (carelog-be) | dev만 (Owner 작업 세션 관찰, 2026-12-09) | Owner 작업 세션 관찰값 | ID로 import: 67525311(publish), 67525314(deploy) |
 | Actions 변수(알려진 공백) | platform `DB_APPLIED_SHA_CORE`, finance `DB_APPLIED_SHA_FINANCE` | 마이그레이션 증거 값(Owner 작업 세션) | 코드에서 관리하지 않음. 변경은 근거 있는 리뷰 PR로만. 후속 PR에서 관리 편입 |
 | Actions 변수(carelog 전환 중) | carelog-be `DB_APPLIED_SHA_CARELOG` | SSM `/ranikun/dev/carelog/db-applied-sha`(Terraform 생성, 값은 Terraform 미관리)가 단일 소스 | SSM 경로 배포 검증 뒤에만 변수 삭제. 시드는 Owner 승인 후 수동 `put-parameter` (`environments/dev/release/README.md`) |
