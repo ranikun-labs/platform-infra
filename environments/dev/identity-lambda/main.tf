@@ -45,6 +45,7 @@ locals {
   devai_env = local.devai_on ? { for k, v in {
     PLATFORM_IDENTITY_STORE                           = "dynamodb"
     PLATFORM_IDENTITY_DEVAIAUTH_ENVIRONMENT           = var.dev_ai_auth.environment
+    PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED         = tostring(var.dev_ai_signup_enabled)
     PLATFORM_IDENTITY_DEVAIAUTH_IDENTITYTABLE         = var.identity_table_name
     PLATFORM_IDENTITY_DEVAIAUTH_ISSUER                = var.dev_ai_auth.issuer
     PLATFORM_IDENTITY_DEVAIAUTH_AUDIENCE              = var.dev_ai_auth.audience

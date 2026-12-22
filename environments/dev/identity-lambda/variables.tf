@@ -181,6 +181,14 @@ variable "dev_ai_auth" {
   }
 }
 
+# The app treats a missing value as true (signup open), so this root always sends the key while Dev AI is on.
+variable "dev_ai_signup_enabled" {
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED (RPL-450). false (default) closes new Dev AI accounts: signup, the signup email code request, and Google sign-in that would create an account. Login, refresh and logout of existing accounts keep working. Set true only for an approved DEV test window."
+  type        = bool
+  default     = false
+  nullable    = false # null must mean closed, not a missing key
+}
+
 variable "disconnect_enabled" {
   description = "PLATFORM_IDENTITY_DISCONNECT_ENABLED. Off by default. Requires dev_ai_auth.enabled (checked in the Lambda precondition)."
   type        = bool

@@ -60,7 +60,7 @@
 - 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
 - 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
 - 실행 설정: `lambda_memory_mb`, `lambda_timeout_seconds`, `lambda_reserved_concurrency`, `account_status_clock_skew_seconds`, `log_retention_days`
-- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
+- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `dev_ai_signup_enabled`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
 - `aws_account_id`는 스크립트가 넣으므로 tfvars에 쓰지 않는다. `aws_region`은 tfvars에서 준다.
 
 `permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 plan하지 말고 먼저 운영 세션에 요청한다.
@@ -214,3 +214,23 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - `terraform test`(mock provider): 52개 통과, 실패 0. 추가된 검증: 18개 정확 경로, handoff 게이트, OPTIONS 허용, ANY·{proxy+}·달러 기본 라우트·와일드카드 거부, 끝 슬래시·`..` 세그먼트 거부, 동시성 10 전달, 0과 51 거부.
 - `aws_lambda_function_url` 리소스가 없다는 점은 HCL 테스트로 표현할 수 없다. 코드 검색으로 부재를 확인한다.
 - AWS plan·apply·E2E는 NOT_RUN(자격 증명·Owner Gate).
+
+## 10. 신규 가입 스위치 (RPL-450)
+
+이메일 인증을 마친 계정에는 이용 자격이 자동으로 생긴다. 그래서 일반 공개 전에는 신규 가입을 닫아 두고 DEV 시험 때만 연다.
+
+- 변수: `dev_ai_signup_enabled`(기본 `false`, 가입 닫힘). `null`도 닫힘이다. 앱에는 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`로 전달한다.
+- 앱은 이 값이 없으면 가입을 연다. 그래서 `dev_ai_auth.enabled=true`이면 이 루트가 값을 항상 보낸다. 이 변경을 처음 apply하면 열려 있던 가입이 닫힌다.
+- 닫히는 것: 가입, 가입용 이메일 코드 발송, 새 계정을 만드는 Google 로그인.
+- 그대로인 것: 기존 계정의 로그인·갱신·로그아웃, 동의와 연결, 이미 연결된 Google 계정 로그인.
+- 이미 보낸 인증 코드는 닫은 뒤에도 유효 시간(`code_ttl_seconds`) 안에 확인할 수 있고, 그 계정에는 이용 자격이 생길 수 있다.
+
+시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply다):
+
+1. 시험 전 이용 자격 계정 목록을 승인된 읽기 방법으로 남긴다. 목록은 저장소·Jira·채팅에 쓰지 않는다.
+2. 켜기: `dev_ai_signup_enabled=true`. 예상 변경은 함수와 alias 수정 2건, 삭제 0건이다.
+3. 시험: 시험 계정으로 가입, 이메일 인증, 로그인을 확인한다.
+4. 끄기: `dev_ai_signup_enabled=false`. 가입 요청이 503 `temporarily_unavailable`이고 기존 계정의 로그인·갱신이 되는지 확인한다. 시작 로그 `dev-ai signup switch applied: signupEnabled=false`도 확인한다.
+5. 목록 대조: 끈 뒤 `code_ttl_seconds`가 지나고 나서 목록을 다시 만들어 1번과 비교한다. 시험 계정이 아닌 새 계정이 있으면 멈추고 Owner에게 보고한다.
+
+실제 plan·apply와 DEV 시험은 NOT_RUN이다. 배포된 Lambda가 이 스위치를 지원하는 버전인지도 켜고 끄기 전에 확인한다(지원하지 않는 버전은 값을 무시한다).
