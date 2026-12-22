@@ -88,3 +88,24 @@ run "managed_environment_reviewer_and_self_review" {
     error_message = "라벨 키와 이름이 같아야 한다."
   }
 }
+
+# 관리 대상 environment의 배포 브랜치 정책은 ID 없이도 생성된다(없으면 custom_branch_policies=true에서 배포가 모두 거부된다).
+# 관리 대상이 아닌 저장소의 정책 수는 그대로 0개여야 한다(ID를 주지 않았으므로).
+run "managed_environment_gets_branch_policy_without_id" {
+  command = plan
+
+  assert {
+    condition     = contains(keys(github_repository_environment_deployment_policy.this), "oh-my-ai/ai-review/dev")
+    error_message = "관리 대상 environment의 dev 배포 정책이 ID 없이도 생성되어야 한다."
+  }
+
+  assert {
+    condition     = github_repository_environment_deployment_policy.this["oh-my-ai/ai-review/dev"].branch_pattern == "dev"
+    error_message = "ai-review 배포 정책의 branch_pattern은 dev여야 한다."
+  }
+
+  assert {
+    condition     = length(github_repository_environment_deployment_policy.this) == 1
+    error_message = "ID 없는 정책은 관리 대상 environment의 것만 1개여야 한다(다른 저장소 정책 0개)."
+  }
+}
