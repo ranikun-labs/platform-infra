@@ -284,6 +284,10 @@ Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform
 
   Known limitation: DynamoDB has no IAM condition key for the sort key, so the audit write is limited by partition key (`ACCT#`) and attribute names, not by sort key. The CLI itself writes only new audit rows.
 
+  IAM alone cannot fully rule out that an existing row in the same account partition changes, or that a response includes a previous value.
+
+  Before the role is switched on: the Owner acceptance of 2026-12-16 covers only the account-status table, not this limitation. Get a separate Owner acceptance, or move the audit rows to their own partition key. Right after it is switched on, use the test account to confirm that the normal commands pass and that refused requests are denied.
+
   No KMS action: the tables and the secret use AWS managed keys. If one of them moves to a customer managed key, add `kms:Decrypt` on that key in both roots. `modules/test-iam-eval/requests.json` lists the allowed and refused requests, and both roots test against it.
 - Trust account check: every trusted ARN must be in the same account as the caller identity (plan-time precondition; cross-account is rejected). Before Apply the Owner confirms that each ARN is the approved Permission Set role (name and hash) for this DEV account.
 - operator-role-arn: PR #100 (HEAD 9618d85) compares partition, account and role name of the STS caller, so the IAM role ARN form stored here matches.
