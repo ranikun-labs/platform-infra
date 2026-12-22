@@ -1030,3 +1030,147 @@ run "ses_policy_grants_identity_and_configuration_set" {
     error_message = "SES policy must list exactly the identity and configuration-set ARNs, no wildcard."
   }
 }
+
+# RPL-450: signup switch. The app default is open, so the key must always be sent and must be false unless set to true.
+run "signup_closed_by_default" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED == "false" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_ENABLED == "true"
+    error_message = "Without a value, signup must be sent as false while Dev AI stays on."
+  }
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 18
+    error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
+  }
+}
+
+run "signup_null_stays_closed" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_signup_enabled             = null
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED == "false" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_ENABLED == "true"
+    error_message = "null must close signup, not drop the key."
+  }
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 18
+    error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
+  }
+}
+
+run "signup_false_is_closed" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_signup_enabled             = false
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED == "false" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_ENABLED == "true"
+    error_message = "false must close signup while Dev AI stays on."
+  }
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 18
+    error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
+  }
+}
+
+run "signup_true_opens" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_signup_enabled             = true
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED == "true" && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_ENABLED == "true"
+    error_message = "true must open signup."
+  }
+  assert {
+    condition     = length(aws_apigatewayv2_route.identity) == 18
+    error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
+  }
+}
