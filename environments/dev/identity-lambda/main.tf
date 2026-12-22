@@ -364,6 +364,11 @@ resource "aws_lambda_function" "identity" {
       condition     = !var.dev_ai_auth.consent_confirm_enabled || (var.dev_ai_auth.fe_origin != null && length(var.dev_ai_auth.consent_clients) > 0)
       error_message = "consent_confirm_enabled needs fe_origin and at least one consent client. An empty client table makes every consent request 400."
     }
+    # RPL-450: null on an existing function removes its reserved concurrency, so the login cap must be stated on every plan.
+    precondition {
+      condition     = !var.dev_ai_auth.enabled || var.lambda_reserved_concurrency != null
+      error_message = "dev_ai_auth.enabled needs lambda_reserved_concurrency (an Owner value). Null would remove the login concurrency cap."
+    }
     precondition {
       condition     = !var.disconnect_enabled || var.dev_ai_auth.enabled
       error_message = "disconnect_enabled needs dev_ai_auth.enabled = true (the disconnect route uses the Dev AI JWT checks)."
