@@ -821,10 +821,10 @@ run "devai_grant_operator_boundary_with_identity_table" {
   }
 
   assert {
-    condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : s.Sid == "IdentityGrantAuditAndPendingCheck" ? (
-      sort(s.Action) == sort(["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/test-dev-identity"]
+    condition = alltrue([for s in jsondecode(aws_iam_policy.devai_grant_operator.policy).Statement : contains(["IdentityAuditWrite", "IdentityRevokePendingCheck"], s.Sid) ? (
+      s.Action == [s.Sid == "IdentityAuditWrite" ? "dynamodb:PutItem" : "dynamodb:ConditionCheckItem"] && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:123456789012:table/test-dev-identity"]
     ) : true])
-    error_message = "The identity statement must target only the identity table, with PutItem and ConditionCheckItem."
+    error_message = "The identity audit and marker check statements must target only the identity table, with one action each."
   }
 }
 
@@ -895,7 +895,7 @@ run "devai_grant_operator_access_policy" {
       s.Sid == "GrantTargetParamRead" ? s.Resource == ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/*"] :
       s.Sid == "EmailIndexKeyRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-??????"] :
       contains(["AccountStatusGetUpdate", "AccountStatusRevokeCheck"], s.Sid) ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
-      contains(["IdentityGrantAuditAndPendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+      contains(["IdentityAuditWrite", "IdentityRevokePendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
     ])
     error_message = "Every grant boundary statement must target its one named resource."
   }
