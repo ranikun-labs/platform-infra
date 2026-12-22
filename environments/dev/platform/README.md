@@ -286,6 +286,8 @@ Purpose: a CLI-only IAM role so the Owner can run the Dev AI grant CLI (platform
 
   The `ACCT#` condition check writes nothing and may name only the key attributes `pk` and `sk`, so its condition cannot test the value of any other attribute. A request without a key or without attribute names is denied. Remaining limits: whether IAM also refuses a request that asks for the existing row to be returned when the check fails is UNKNOWN, and the tests here do not reproduce the real AWS evaluation. Confirm both with the test account right after the role is switched on.
 
+  Use only the rows of the test account for these checks. If any of these requests is not denied, or a normal command fails, switch the role off at once and report to the Owner.
+
   IAM alone cannot fully rule out that an existing row in the same account partition changes, or that a response includes a previous value.
 
   Before the role is switched on: the Owner acceptance of 2026-12-16 covers only the account-status table, not this limitation. Get a separate Owner acceptance, or move the audit rows to their own partition key. Right after it is switched on, use the test account to confirm that the normal commands pass and that refused requests are denied.
