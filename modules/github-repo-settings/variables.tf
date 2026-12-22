@@ -24,6 +24,18 @@ variable "repositories" {
     # environment 이름 -> 배포를 허용할 브랜치 이름 목록. 키는 environments에 있어야 한다.
     # 값은 environment 배포 브랜치 정책(branch pattern)만 관리한다. 다른 보호 설정은 건드리지 않는다.
     environment_branches = optional(map(list(string)), {})
+    # 보호를 코드로 관리할 environment(opt-in). 키는 environments에 있어야 한다. 여기 없는 environment는 기존 방식(reviewers 등 무시)을 그대로 쓴다.
+    managed_environment_protection = optional(map(object({
+      # 승인자 GitHub 숫자 user id 목록. 빈 목록이면 게이트가 없으므로 검증에서 막는다.
+      reviewer_user_ids   = list(number)
+      prevent_self_review = bool
+      can_admins_bypass   = bool
+    })), {})
+    # 저장소 라벨. 키는 라벨 이름이다. color는 6자리 hex(# 없이).
+    labels = optional(map(object({
+      color       = string
+      description = optional(string, "")
+    })), {})
     # 저장소의 추가 branch ruleset(RPL-393 oh-my-ai). 키는 ruleset 이름이다.
     # ruleset_id가 있으면 기존 ruleset을 import하고, 없으면 새로 만든다. 본문(rules)은 무시하지 않고 Terraform이 전부 관리한다.
     # dev-protection(위 dev_ruleset_*)과 별개다. 기존 dev-protection 로직은 바꾸지 않는다.
@@ -69,6 +81,21 @@ variable "repositories" {
   validation {
     condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.environment_branches) : contains(v.environments, env)])])
     error_message = "environment_branches의 키는 같은 저장소의 environments 목록에 있어야 한다(없는 environment에 정책을 만들 수 없다)."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env in keys(v.managed_environment_protection) : contains(v.environments, env)])])
+    error_message = "managed_environment_protection의 키는 같은 저장소의 environments 목록에 있어야 한다."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : length(p.reviewer_user_ids) > 0])])
+    error_message = "managed_environment_protection의 reviewer_user_ids는 최소 1명이어야 한다(빈 목록이면 승인 게이트가 없다)."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for name, l in v.labels : can(regex("^[0-9a-fA-F]{6}$", l.color))])])
+    error_message = "labels의 color는 # 없는 6자리 hex여야 한다."
   }
 
   validation {
