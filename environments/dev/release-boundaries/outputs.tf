@@ -37,3 +37,8 @@ output "devai_grant_operator_boundary_arn" {
   description = "ARN of the DEVAI grant operator role boundary (dev-platform-devai-grant-operator, RPL-537). Set as devai_grant_operator_permissions_boundary_arn in the platform root (dev) after an administrator applies this root (Owner Gate)."
   value       = aws_iam_policy.devai_grant_operator.arn
 }
+
+output "devai_grant_operator_boundary_policy_json" {
+  description = "Policy document of the DEVAI grant operator boundary, for review and for the shared access test (modules/test-iam-eval). Not a secret."
+  value       = jsonencode(local.devai_grant_operator_boundary_document)
+}

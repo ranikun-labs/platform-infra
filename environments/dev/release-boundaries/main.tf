@@ -426,7 +426,11 @@ resource "aws_iam_policy" "beta_lambda" {
 # seven /dev/platform/devai-grant/* parameters' path, and GetItem/UpdateItem on the account-status table (the only actions
 # PR #100's grant path calls). No Aurora action (rds-db:connect, Secrets Manager) until a follow-up after approval.
 # RPL-446 (platform-services PR #111, DynamoDB mode): PutItem and ConditionCheckItem on the identity table, added only
-# when identity_lambda_identity_table_name is set. No identity GetItem (the grant path does not read identity).
+# when identity_lambda_identity_table_name is set.
+# RPL-537 follow-up (platform-services dev @ 9fcd94f, find-account and revoke): ConditionCheckItem on account-status, GetItem
+# on the identity EMAIL# rows, UpdateItem on the identity REVOKE_PENDING# rows, and GetSecretValue on the email index HMAC key.
+# DynamoDB mode only, so they are added together with the identity table. No Query, Scan, DeleteItem or KMS action
+# (both tables and the secret use AWS managed keys).
 # Creating this policy is an administrator local apply of this root (Owner Gate). CI never applies this root.
 
 locals {
@@ -436,12 +440,56 @@ locals {
   # RPL-446: DynamoDB-mode grant on the identity table (PutItem audit row, ConditionCheckItem pending-revoke check).
   # Same table as the Identity Lambda ceiling, so it reuses identity_lambda_identity_table_name. Null omits the
   # statement (fail closed: the platform role's identity actions are then cut off by this ceiling).
-  devai_grant_identity_statements = var.identity_lambda_identity_table_name == null ? [] : [{
-    Sid      = "IdentityGrantAuditAndPendingCheck"
-    Effect   = "Allow"
-    Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
-    Resource = ["arn:aws:dynamodb:${local.region}:${local.acct}:table/${var.identity_lambda_identity_table_name}"]
-  }]
+  devai_grant_identity_table_arn = var.identity_lambda_identity_table_name == null ? null : "arn:aws:dynamodb:${local.region}:${local.acct}:table/${var.identity_lambda_identity_table_name}"
+  # The ? x6 pins the Secrets Manager random suffix (same form as migrate-db), so no longer name matches. The role policy
+  # allows the exact ARN only.
+  devai_grant_email_hmac_secret_glob = "arn:aws:secretsmanager:${local.region}:${local.acct}:secret:ranikun/dev/identity/devai-email-hmac-key-??????"
+
+  # A for with a filter (not a conditional) keeps statements of different shapes, with or without Condition.
+  devai_grant_identity_statements = [for s in [
+    {
+      Sid      = "IdentityGrantAuditAndPendingCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+    },
+    {
+      # revoke: account-status check in the transaction that closes a revoke-pending marker.
+      Sid      = "AccountStatusRevokeCheck"
+      Effect   = "Allow"
+      Action   = ["dynamodb:ConditionCheckItem"]
+      Resource = [local.devai_grant_account_status]
+    },
+    {
+      # find-account: the email index row only.
+      Sid      = "IdentityEmailIndexRead"
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["EMAIL#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # revoke: sets resolvedAt on the revoke-pending marker only.
+      Sid      = "IdentityRevokePendingClose"
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = [local.devai_grant_identity_table_arn]
+      Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["REVOKE_PENDING#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      }
+    },
+    {
+      # find-account: the key that turns an email into its index key.
+      Sid      = "EmailIndexKeyRead"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = [local.devai_grant_email_hmac_secret_glob]
+    },
+  ] : s if var.identity_lambda_identity_table_name != null]
 
   devai_grant_operator_boundary_document = {
     Version = "2012-10-17"

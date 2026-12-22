@@ -73,6 +73,7 @@ run "on_creates_role_policy_and_eight_parameters" {
     devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
     devai_grant_aurora_database                   = "app"
     devai_grant_operator_identity_table_name      = "test-dev-identity"
+    devai_grant_operator_email_hmac_secret_arn    = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"
   }
 
   assert {
@@ -90,19 +91,21 @@ run "on_creates_role_policy_and_eight_parameters" {
     error_message = "Trust must be sts:AssumeRole from exactly the one approved SSO role ARN."
   }
 
-  # RPL-446: allowed actions = the JPA set plus PutItem and ConditionCheckItem on identity (no identity GetItem, no rds-db, no secretsmanager).
+  # Allowed actions of all statements, sorted, duplicates kept: a new statement or action changes this list.
   assert {
-    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "ssm:GetParameter"])
-    error_message = "Allowed actions must be exactly ssm:GetParameter, dynamodb:GetItem, dynamodb:UpdateItem on account-status and dynamodb:PutItem, dynamodb:ConditionCheckItem on identity (no rds-db, no secretsmanager, no identity GetItem)."
+    condition     = jsonencode(sort(flatten([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect == "Allow" ? s.Action : []]))) == jsonencode(["dynamodb:ConditionCheckItem", "dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "ssm:GetParameter"])
+    error_message = "Allowed actions must be exactly the CLI set: SSM read, account-status Get/Update/ConditionCheck, identity Get/Put/Update/ConditionCheck and one secret read (no rds-db, no Query, Scan or DeleteItem)."
   }
 
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Effect != "Allow" || (
       s.Sid == "GrantTargetParamRead" ? sort(s.Resource) == sort([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table", "identity-table"] : "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/${k}"]) :
       s.Sid == "AccountStatusGetUpdate" ? s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
-      s.Sid == "IdentityGrantAuditAndPendingCheck" && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
+      s.Sid == "AccountStatusRevokeCheck" ? s.Action == ["dynamodb:ConditionCheckItem"] && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"] :
+      s.Sid == "EmailIndexKeyRead" ? s.Resource == ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"] :
+      contains(["IdentityGrantAuditAndPendingCheck", "IdentityEmailIndexRead", "IdentityRevokePendingClose"], s.Sid) && s.Resource == ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/test-dev-identity"]
     )])
-    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), and the identity table only for PutItem and ConditionCheckItem."
+    error_message = "Allow resources: the exact 8 SSM parameter ARNs, the account-status table only (no handoff table), the identity table only for the three identity statements, and the one email HMAC secret ARN."
   }
 
   assert {
@@ -167,7 +170,7 @@ run "off_policy_output_has_no_identity_statement" {
   command = plan
 
   assert {
-    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|identity-table", jsonencode(output.devai_grant_operator_policy_json))) == 0
+    condition     = length(regexall("IdentityGrantAuditAndPendingCheck|identity-table|AccountStatusRevokeCheck|IdentityEmailIndexRead|IdentityRevokePendingClose|secretsmanager", jsonencode(output.devai_grant_operator_policy_json))) == 0
     error_message = "With no identity table name, the policy output and parameter set must match the pre-RPL-446 shape."
   }
 }
@@ -243,4 +246,77 @@ run "trusted_principal_rejects_cross_account_sso_role" {
   }
 
   expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+# RPL-537 follow-up: what the role allows and refuses. The release-boundaries test evaluates its boundary with the same
+# request list, so every request the CLI makes is allowed by both documents.
+run "role_access_policy" {
+  command = plan
+  variables {
+    devai_grant_operator_identity_table_name   = "test-dev-identity"
+    devai_grant_operator_email_hmac_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"
+  }
+}
+
+run "role_access_matrix" {
+  command = plan
+  module {
+    source = "../../../modules/test-iam-eval"
+  }
+  variables {
+    policy_json = run.role_access_policy.devai_grant_operator_policy_json.policy
+  }
+
+  assert {
+    condition     = length(output.wrongly_denied) == 0
+    error_message = "The role must allow every CLI request. Denied: ${jsonencode(output.wrongly_denied)}"
+  }
+  assert {
+    condition     = length(output.wrongly_allowed) == 0
+    error_message = "The role must refuse everything else. Allowed: ${jsonencode(output.wrongly_allowed)}"
+  }
+}
+
+# The email HMAC secret ARN is required when on (fail closed), exact, and in this DEV region and account.
+run "on_without_email_hmac_secret_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+    devai_grant_operator_identity_table_name      = "test-dev-identity"
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "email_hmac_secret_rejects_other_region" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+    devai_grant_operator_identity_table_name      = "test-dev-identity"
+    devai_grant_operator_email_hmac_secret_arn    = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "email_hmac_secret_rejects_wildcard" {
+  command = plan
+  variables {
+    devai_grant_operator_email_hmac_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-*"
+  }
+  expect_failures = [var.devai_grant_operator_email_hmac_secret_arn]
+}
+
+run "email_hmac_secret_rejects_other_secret" {
+  command = plan
+  variables {
+    devai_grant_operator_email_hmac_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-signing-key-AbC123"
+  }
+  expect_failures = [var.devai_grant_operator_email_hmac_secret_arn]
 }
