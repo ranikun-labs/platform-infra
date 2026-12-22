@@ -47,8 +47,9 @@ import {
   id       = "${each.key}:dev"
 }
 
+# 보호 관리 environment(managed_environment_protection)는 모듈이 새로 만든다. 가져오면 없는 environment에서 import가 실패한다.
 import {
-  for_each = local.import_environments
+  for_each = { for k, v in local.import_environments : k => v if !contains(keys(var.repositories[v.repo].managed_environment_protection), v.env) }
   to       = module.repo_settings.github_repository_environment.this[each.key]
   id       = "${each.value.repo}:${each.value.env}"
 }

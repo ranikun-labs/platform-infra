@@ -24,7 +24,7 @@
 | `account_status_clock_skew_seconds` | Owner 결정. 앱에 기본값이 없어 미설정이면 시작 실패 |
 | `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
 | `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
-| `ses_identity_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
+| `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
 | `dev_ai_auth` | Dev AI 설정 묶음. 기본 꺼짐. 켜려면 issuer, audience, 허용 Origin, sender, 시간·횟수 값, 동의 클라이언트가 Owner 값으로 필요하다. 코드·기본값에 추측 값은 없다 |
 | `frontend_origins` | 실제 값 UNKNOWN. CORS는 API 소유자와 앱 설정 단계에서 적용 |
 | Dev AI 서명 키·이메일 HMAC 키 값 | Owner가 Secret에 직접 주입. 코드·state·로그에 남기지 않는다 |
@@ -60,7 +60,7 @@
 - 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
 - 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
 - 실행 설정: `lambda_memory_mb`, `lambda_timeout_seconds`, `lambda_reserved_concurrency`, `account_status_clock_skew_seconds`, `log_retention_days`
-- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_from_address`, `dev_ai_auth`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
+- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
 - `aws_account_id`는 스크립트가 넣으므로 tfvars에 쓰지 않는다. `aws_region`은 tfvars에서 준다.
 
 `permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 plan하지 말고 먼저 운영 세션에 요청한다.

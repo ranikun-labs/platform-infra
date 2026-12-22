@@ -33,10 +33,28 @@ locals {
     ]) : item.key => item
   }
 
-  # 배포 브랜치 정책 대상: 정책 ID가 주어진 키만. ID가 없으면 리소스를 만들지 않는다.
+  # 배포 브랜치 정책 대상: 정책 ID가 주어진 키, 또는 관리 대상(managed) environment에 속한 키.
+  # 관리 대상 environment는 custom_branch_policies=true라 허용 브랜치가 0개면 배포가 전부 거부되므로 정책을 새로 만든다.
+  # 그 밖의 ID 없는 키는 리소스를 만들지 않는다(추정 금지). import 블록은 여전히 ID가 있는 키만 가져온다.
   managed_deployment_policies = {
     for key, item in local.deployment_policies : key => item
-    if contains(keys(var.deployment_policy_ids), key)
+    if contains(keys(var.deployment_policy_ids), key) || contains(keys(local.managed_environments), "${item.repo}/${item.env}")
+  }
+
+  # 보호 관리 대상 environment(opt-in): managed_environment_protection에 적힌 것만. 키 형식은 "저장소/environment".
+  managed_environments = {
+    for item in flatten([
+      for repo, cfg in var.repositories : [
+        for env, p in cfg.managed_environment_protection : { key = "${repo}/${env}", repo = repo, env = env, p = p }
+      ]
+    ]) : item.key => item
+  }
+
+  # 기존 environment 리소스(this)는 보호 관리 대상을 뺀 나머지만 가진다. 관리 대상은 아래 managed 리소스가 만든다.
+  # 그래서 이미 import된 다른 environment의 주소·plan은 바뀌지 않는다.
+  unmanaged_environments = {
+    for key, item in local.environments : key => item
+    if !contains(keys(local.managed_environments), key)
   }
 
 }
@@ -73,7 +91,7 @@ resource "github_branch" "dev" {
 # ---- environment: 워크플로 environment 이름 기준. 리뷰어·배포 브랜치는 변수로 둔다 -------------------
 
 resource "github_repository_environment" "this" {
-  for_each    = local.environments
+  for_each    = local.unmanaged_environments
   repository  = each.value.repo
   environment = each.value.env
 
@@ -83,6 +101,34 @@ resource "github_repository_environment" "this" {
   lifecycle {
     prevent_destroy = true
     ignore_changes  = [reviewers, deployment_branch_policy, can_admins_bypass, prevent_self_review, wait_timer]
+  }
+}
+
+# ---- 보호 관리 environment(opt-in): 리뷰어·자가 검토 금지·우회 허용을 코드로 관리한다 ---------------------
+# managed_environment_protection에 있는 environment만 여기서 만든다. 기존 this 리소스와 달리 아래 값을 실제로 맞춘다.
+# 배포 브랜치 정책(environment_branches)이 효과를 내려면 custom_branch_policies가 true여야 해서 여기서 켠다.
+# 주의: 이미 있는 environment도 provider가 PUT으로 덮어쓰며, plan에는 "create"로 표시된다.
+# apply 전에 environment가 GitHub에 없음을 확인한다(없어야 정상). 있다면 reviewers 차이를 plan에서 확인한 뒤 진행한다.
+# 한계: 기존 environment를 managed로 옮기려면 moved 블록이나 import가 필요하다(이 PR은 새 environment만 다룬다).
+
+resource "github_repository_environment" "managed" {
+  for_each            = local.managed_environments
+  repository          = each.value.repo
+  environment         = each.value.env
+  prevent_self_review = each.value.p.prevent_self_review
+  can_admins_bypass   = each.value.p.can_admins_bypass
+
+  reviewers {
+    users = each.value.p.reviewer_user_ids
+  }
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+
+  lifecycle {
+    prevent_destroy = true
   }
 }
 
@@ -137,9 +183,10 @@ resource "github_repository_ruleset" "dev" {
 # 이 리소스가 효과를 내려면 environment의 custom_branch_policies가 true여야 한다(Owner가 이미 설정했다고 관찰됨).
 
 resource "github_repository_environment_deployment_policy" "this" {
-  for_each       = local.managed_deployment_policies
-  repository     = each.value.repo
-  environment    = github_repository_environment.this["${each.value.repo}/${each.value.env}"].environment
+  for_each   = local.managed_deployment_policies
+  repository = each.value.repo
+  # 관리 대상 environment는 managed 리소스 주소에 있으므로 둘 중 있는 쪽의 이름을 쓴다(의존 관계는 유지된다).
+  environment    = try(github_repository_environment.this["${each.value.repo}/${each.value.env}"].environment, github_repository_environment.managed["${each.value.repo}/${each.value.env}"].environment)
   branch_pattern = each.value.branch
 
   # 기존 정책은 import만 한다. 삭제되면 배포 허용 브랜치가 바로 바뀌므로 막는다.
