@@ -212,3 +212,67 @@ run "rejects_double_question_mark" {
 
   expect_failures = [var.environment]
 }
+
+run "allows_reordered_and_extra_allowed_keys" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?currentSchema=carelog&connectTimeout=10&ApplicationName=carelog-lambda&sslrootcert=/var/task/rds-ca.pem&sslmode=verify-full" }
+  }
+}
+
+run "rejects_percent_encoded_key" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&%61pplicationName=x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_space_in_value" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&ApplicationName=my app" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_unknown_key" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&loginTimeout=10" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_multiple_hosts" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://a.example.internal:5432,b.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_hash_in_value" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&ApplicationName=x#y" }
+  }
+
+  expect_failures = [var.environment]
+}

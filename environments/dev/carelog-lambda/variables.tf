@@ -128,17 +128,18 @@ variable "environment" {
   default = {}
   # DB connection contract: verify-full with the RDS CA path, as query parameters. Value is never shown in errors.
   validation {
-    # Structure, not substring: one '?', query split on '&', key compared case-insensitively, each of sslmode and
-    # sslrootcert exactly once with the exact value, and no bypass key (ssl, sslfactory, sslfactoryarg, sslhostnameverifier).
+    # Allowlist, not denylist. Address: jdbc:postgresql://<one host>[:port]/<db>?<query>, host and db names [A-Za-z0-9._-].
+    # Query items: only the six exact (case-sensitive) keys below, each at most once, values [A-Za-z0-9._/-].
+    # sslmode=verify-full and sslrootcert=/var/task/rds-ca.pem are required. Rejects encoding, spaces, ';', '#', repeats, unknown keys.
     condition = !contains(keys(var.environment), "SPRING_DATASOURCE_URL") || (
+      can(regex("^jdbc:postgresql://[A-Za-z0-9._-]+(:[0-9]{1,5})?/[A-Za-z0-9._-]+\\?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) &&
       length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) == 2 &&
-      length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslmode"]) == 1 &&
-      length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslmode" && join("=", slice(split("=", p), 1, length(split("=", p)))) == "verify-full"]) == 1 &&
-      length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslrootcert"]) == 1 &&
-      length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslrootcert" && join("=", slice(split("=", p), 1, length(split("=", p)))) == "/var/task/rds-ca.pem"]) == 1 &&
-      length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if contains(["ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier"], lower(split("=", p)[0]))]) == 0
+      alltrue([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : can(regex("^(sslmode|sslrootcert|connectTimeout|socketTimeout|ApplicationName|currentSchema)=[A-Za-z0-9._/-]+$", p))]) &&
+      alltrue([for k in ["sslmode", "sslrootcert", "connectTimeout", "socketTimeout", "ApplicationName", "currentSchema"] : length([for p in split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]) : p if startswith(p, "${k}=")]) <= 1]) &&
+      contains(split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]), "sslmode=verify-full") &&
+      contains(split("&", split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))[length(split("?", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) - 1]), "sslrootcert=/var/task/rds-ca.pem")
     )
-    error_message = "SPRING_DATASOURCE_URL must have one '?', exactly one sslmode=verify-full and one sslrootcert=/var/task/rds-ca.pem query parameter, and no other ssl parameter (ssl, sslfactory, sslfactoryarg, sslhostnameverifier). The value is not shown."
+    error_message = "SPRING_DATASOURCE_URL must be jdbc:postgresql://<host>[:port]/<db>?<query> with one host. The query may use only sslmode, sslrootcert, connectTimeout, socketTimeout, ApplicationName, currentSchema (each at most once), with sslmode=verify-full and sslrootcert=/var/task/rds-ca.pem required. The value is not shown."
   }
 }
 
