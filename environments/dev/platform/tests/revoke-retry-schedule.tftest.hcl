@@ -174,6 +174,24 @@ run "active_starts_schedule_and_notifies" {
   }
 }
 
+# DEV turns everything on in one apply (dev-pinned.tfvars), without notifications.
+run "one_apply_turns_all_on" {
+  command = plan
+  variables {
+    m20_revoke_retry_enabled          = true
+    m20_revoke_retry_schedule_enabled = true
+    m20_revoke_retry_schedule_active  = true
+  }
+  assert {
+    condition     = aws_scheduler_schedule.m20[0].state == "ENABLED" && contains([for g in aws_dynamodb_table.oauth_state.global_secondary_index : g.name], "revoke-retry-index") && length(coalesce(aws_cloudwatch_metric_alarm.m20_missed[0].alarm_actions, [])) == 0
+    error_message = "One apply must create the index and a running schedule, and send no notification."
+  }
+  assert {
+    condition     = aws_scheduler_schedule.m20[0].state == "ENABLED" && alltrue([for v in ["enabled", "schedule_enabled", "schedule_active"] : can(regex("(?m)^m20_revoke_retry_${v} += true$", file("dev-pinned.tfvars")))])
+    error_message = "The committed DEV input must keep all three switches on; dropping one plans deletions or pauses the schedule."
+  }
+}
+
 run "schedule_without_index_rejected" {
   command = plan
   variables {

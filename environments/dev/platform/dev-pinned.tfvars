@@ -21,3 +21,9 @@ u10_lambda_roles_enabled = {
 # Terraform from aws_region and aws_account_id, so no account ID is committed. Needs the entry-point masters above.
 devai_oauth_route_enabled = true
 devai_mcp_route_enabled   = true
+# RPL-448: finish token revocations that failed, every 15 minutes. One apply creates the index, the grant, the schedule
+# (running) and the alarms. Merge and apply only after the OAuth function with the scheduled entry is deployed with its
+# switch off; then turn the server switch on (docs/runbooks/dev-oauth-revoke-retry.md). Alarms send no notification yet.
+m20_revoke_retry_enabled          = true
+m20_revoke_retry_schedule_enabled = true
+m20_revoke_retry_schedule_active  = true
