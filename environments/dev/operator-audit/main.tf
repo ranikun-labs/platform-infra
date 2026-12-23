@@ -162,11 +162,15 @@ resource "aws_s3_bucket_policy" "logs" {
         Condition = { StringNotEquals = { "aws:PrincipalArn" = data.aws_iam_role.log_reader[0].arn } }
       },
       {
+        # The bucket default lock needs neither PutObjectRetention nor PutObjectLegalHold, so nobody may set them by hand.
         Sid       = "DenyDeleteAndLockBypass"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention"]
-        Resource  = "arn:aws:s3:::${each.value.bucket}/*"
+        Action = [
+          "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention",
+          "s3:PutObjectRetention", "s3:PutObjectLegalHold",
+        ]
+        Resource = "arn:aws:s3:::${each.value.bucket}/*"
       },
       {
         Sid       = "DenyInsecureTransport"
