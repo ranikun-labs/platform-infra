@@ -235,6 +235,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 - 신규 7개의 dev 브랜치는 Terraform 밖에서 만들었고 import만 한다(`dev_branch_exists = true`, `create_dev_branch = false`).
 - 기본 브랜치: main 유지(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). react-product-foundation은 dev로 바꾸지 않는다. 이미 만든 dev 브랜치는 유지한다. design-system도 main을 유지한다.
 - dev-protection ruleset: 만들지 않는다(Owner 결정: 문서·아키텍처 저장소와 react-product-foundation은 main 전용). design-system도 비공개 저장소라 무료 플랜에서 ruleset API가 403이므로 만들지 않는다.
+  - 예외: harness-foundation-docs는 DEC-148(2026-12-16)로 dev·main 규칙을 extra_rulesets로 만든다. 17절을 본다.
 - apply 전 확인: ruleset을 새로 만들지 않으므로 `dev-protection` 충돌 확인은 필요 없다. 2026-12-10 조회 결과 기존 ruleset은 `knowledge-check required`뿐이었다(참고).
 - 제외: platform-infra. 이 저장소는 main push가 DEV 인프라 apply와 이 설정 apply의 기준이고, 배포 environment가 main 전용이며, App 설치 대상에서 제외하는 것이 쓰기 경계다(4번, 5번 2번 항목). 제외 제안은 PR 본문에 있다.
 - 앱 설치 범위: 토큰 발급 대상 저장소 목록이 13개로 늘었다(신규 7개 + oh-my-ai). Owner가 App 설치 범위에 oh-my-ai를 추가하기 전에는 plan·apply의 토큰 발급이 실패하고, 발급 실패는 모든 제품 저장소의 plan·apply를 함께 막는다(fail-closed).
@@ -385,3 +386,16 @@ A안(Owner 결정, RPL-499): dev 브랜치는 Owner가 GitHub UI에서 직접 �
 - GitHub 서버 측 보호 규칙 없음: 직접 push·main 병합을 기술적으로 막지 못한다. dev·main에 PR 필수, rebase·merge 방식 강제, 필수 체크가 서버에서 강제되지 않는다.
 - 완화(절차로 유지, 결정 기록 0002 RPL-519): Cloudflare Production branch는 main을 유지한다. 배포는 versions upload 방식이다. main 병합 시 빌드와 Worker 버전 등록만 하고, 운영 반영은 Owner 승인 후 지정 Version ID 승격으로만 한다. Preview Builds와 Version URL은 OFF, Web Analytics는 개인정보 고지 정비 전까지 OFF다.
 - 이 한계는 PR 본문과 병합 판단에 그대로 기록한다. 무료 플랜에서 ruleset을 쓰려면 저장소를 공개하거나 플랜을 올려야 하며, 둘 다 Owner 결정 사항이다.
+
+## 17. harness-foundation-docs 브랜치 보호 (DEC-148, RPL-499)
+
+- 결정: harness-foundation-docs(HFD)는 dev에서 통합하고 main에서 발효한다. 기본 브랜치는 main을 유지한다(변경 없음).
+  - 근거: HFD PR #109(docs/decisions/decision-log.md에 DEC-148 기록, dev로 병합), HFD PR #108(main 내용을 dev에 동기화).
+- Terraform 관리 규칙 두 개(extra_rulesets, 이름 `protect-main`·`protect-dev`):
+  - `protect-main`: 대상 refs/heads/main, 삭제·force push 금지, PR 병합 방식은 merge commit만, 필수 체크 `knowledge-check`(GitHub App ID 15368 고정).
+  - `protect-dev`: 대상 refs/heads/dev, 삭제·force push 금지, PR 병합 방식은 rebase만.
+- dev 브랜치: 이미 있다(관찰 7e3fb69). `dev_branch_exists = true`로 import한다. 새로 만들지 않는다.
+- 기존 ruleset 28980724 `knowledge-check required`(대상 ~DEFAULT_BRANCH, App ID 15368): Terraform 밖에 그대로 둔다. import도 삭제도 하지 않는다. 정리(Terraform 편입 또는 삭제)는 후속 Owner 승인 사항이다.
+- 모듈 변경(RPL-499 HFD): `required_check_integration_ids`(선택, 기본 `{}`)를 추가했다. 키는 필수 체크 context이고 값은 App ID다. 값이 없으면 integration_id는 null이라 기존 저장소의 렌더링과 plan이 바뀌지 않는다.
+- 되돌리기: `extra_rulesets`에서 항목을 빼면 `prevent_destroy`(모듈 lifecycle) 때문에 plan이 실패한다(삭제되지 않는다). 규칙을 지우려면 가드를 Owner 승인 PR로 먼저 제거한다. 기본 브랜치는 되돌릴 것이 없다(변경 없음).
+- 기대 Plan(계산값, 실제 plan 실행 전): create 2(`protect-main`, `protect-dev`), change 0, destroy 0. dev 브랜치 import는 config에 이미 있어 이 PR로 추가되지 않는다(state 편입 여부는 plan으로 확인한다).

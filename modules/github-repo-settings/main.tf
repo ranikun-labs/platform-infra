@@ -250,7 +250,8 @@ resource "github_repository_ruleset" "extra" {
         dynamic "required_check" {
           for_each = each.value.rs.required_status_checks
           content {
-            context = required_check.value
+            context        = required_check.value
+            integration_id = lookup(each.value.rs.required_check_integration_ids, required_check.value, null)
           }
         }
       }
