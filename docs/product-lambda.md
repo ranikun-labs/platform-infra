@@ -213,3 +213,16 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) `alias_version`으로 alias를 이전 버전으로 옮겨 확인(배포 절차 RPL-647은 병합 뒤에 쓴다) | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
 
 **Owner 승인 목록 (실행 전).** DEV 계정에 apply, 시험 계정·시험 사용자 생성, Gateway 라우팅 연결, 비용 한도, Aurora 접속 허용(보안 그룹 규칙), VPC 엔드포인트 생성(고정 비용).
+
+## 12. IPv6 나가기 옵션 (RPL-636, 기본 꺼짐)
+
+- 스위치: 모듈 `ipv6_egress_enabled`(기본 `false`). 루트 finance-lambda·carelog-lambda에는 기본 `false` 변수만 연결했다.
+- 켜면 두 가지가 함께 들어간다: `vpc_config.ipv6_allowed_for_dual_stack = true`, 함수 환경 변수 `AWS_USE_DUALSTACK_ENDPOINT = "true"`.
+- 제품 쪽 환경 변수로 `AWS_USE_DUALSTACK_ENDPOINT`를 넣을 수 없다(예약 이름, 켠 상태와 끈 상태 모두 거부).
+- VPC 서브넷이 없으면 거부한다(IPv6 나가기는 VPC 함수에만 있다).
+- 꺼짐이면 새 인자가 계획에 나오지 않는다(`ipv6_allowed_for_dual_stack`은 null).
+- 함수 보안 그룹은 이 모듈이 만들지 않는다. 켜기 전에 보안 그룹에 IPv6 443 egress 규칙이 있어야 한다(호출하는 쪽 입장에서 IPv6 경로가 열리는 조건).
+- `AWS_USE_DUALSTACK_ENDPOINT`는 SDK의 모든 AWS 호출에 적용된다. 같은 함수가 쓰는 다른 서비스(Secrets Manager, DynamoDB, Aurora 연결)의 듀얼스택 지원은 켜기 전에 확인한다. 확인 결과 없이 켜지 않는다.
+- 함수가 IPv6 경로를 쓰려면 서브넷이 듀얼스택이어야 한다. 서브넷 쪽은 `environments/dev/shared`의 네트워크 스위치(런북 `docs/runbooks/dev-ipv6-ssm-path-test.md`)가 맡는다.
+- 되돌리기: 환경 변수 제거와 `ipv6_egress_enabled = false`를 함수 쪽 PR로 먼저 되돌린 뒤, 런북 7절 순서로 네트워크 쪽을 되돌린다.
+- 이번 변경은 적용하지 않았다. AWS 호출, plan 실행 없음. 적용과 Owner 승인은 런북 9절 목록을 따른다.

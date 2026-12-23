@@ -52,6 +52,7 @@ module "product" {
   vpc_subnet_ids            = var.vpc_subnet_ids
   vpc_security_group_ids    = var.vpc_security_group_ids
   vpc_execution_policy_arn  = var.vpc_execution_policy_arn
+  ipv6_egress_enabled       = var.ipv6_egress_enabled
   log_retention_days        = var.log_retention_days
   tags                      = var.tags
 }

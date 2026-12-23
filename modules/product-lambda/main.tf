@@ -17,6 +17,7 @@ locals {
     "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE",
     "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE",
     "SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT",
+    "AWS_USE_DUALSTACK_ENDPOINT",
   ]
 
   # Generated environment (values only from inputs; never secret values). Pool size is an input. Minimum idle 0 and
@@ -28,7 +29,9 @@ locals {
       SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = tostring(var.db_pool_size)
       SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE      = "0"
       SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT      = "60000"
-    } : {}
+    } : {},
+    # Dual-stack endpoints for every SDK call. Reserved above, so a product value can never replace it.
+    var.ipv6_egress_enabled ? { AWS_USE_DUALSTACK_ENDPOINT = "true" } : {}
   )
 
   assume_policy = jsonencode({
@@ -231,12 +234,15 @@ resource "aws_lambda_function" "this" {
     content {
       subnet_ids         = sort(tolist(var.vpc_subnet_ids))
       security_group_ids = sort(tolist(var.vpc_security_group_ids))
+      # null when off, so the default plan carries no new argument.
+      ipv6_allowed_for_dual_stack = var.ipv6_egress_enabled ? true : null
     }
   }
 
   tags = var.tags
 
-  depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
+  # Secrets/SSM policy before the function: the first init reads secrets only when that grant exists.
+  depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs, aws_iam_role_policy.secrets]
 
   lifecycle {
     precondition {
@@ -289,6 +295,11 @@ resource "aws_lambda_function" "this" {
     precondition {
       condition     = length(var.vpc_subnet_ids) == 0 || (var.vpc_execution_policy_arn != null && length(var.vpc_security_group_ids) > 0)
       error_message = "VPC needs vpc_execution_policy_arn (Owner-approved ENI policy) and at least one security group."
+    }
+    precondition {
+      # IPv6 outbound only exists on a VPC function.
+      condition     = !var.ipv6_egress_enabled || length(var.vpc_subnet_ids) > 0
+      error_message = "ipv6_egress_enabled needs vpc_subnet_ids (IPv6 outbound applies only to VPC functions)."
     }
   }
 }

@@ -105,6 +105,12 @@ variable "vpc_security_group_ids" {
   default = []
 }
 
+variable "ipv6_egress_enabled" {
+  description = "Off by default. On: VPC IPv6 outbound and AWS_USE_DUALSTACK_ENDPOINT=true for this product (module switch, docs/product-lambda.md section 12). Needs vpc_subnet_ids and dual-stack subnets."
+  type        = bool
+  default     = false
+}
+
 variable "vpc_execution_policy_arn" {
   description = "Owner-approved managed ENI policy. Required when vpc_subnet_ids is set."
   type        = string

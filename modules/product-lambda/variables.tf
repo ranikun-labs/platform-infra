@@ -285,6 +285,12 @@ variable "vpc_security_group_ids" {
   default = []
 }
 
+variable "ipv6_egress_enabled" {
+  description = "Off by default. On: function VPC IPv6 outbound (ipv6_allowed_for_dual_stack) and AWS_USE_DUALSTACK_ENDPOINT=true, which applies to every SDK call. Needs vpc_subnet_ids, and every attached subnet must be dual-stack (shared root switch). The function security group is not created here: it needs an IPv6 443 egress rule (docs/product-lambda.md section 12)."
+  type        = bool
+  default     = false
+}
+
 variable "vpc_execution_policy_arn" {
   description = "Managed policy for VPC ENI permissions (for example AWSLambdaVPCAccessExecutionRole). Its wildcard resources are AWS-managed, so it is an Owner-approved attachment, not written here."
   type        = string
