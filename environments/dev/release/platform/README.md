@@ -125,6 +125,16 @@
 - `flyway_schema_history`에 `success = false` 행이 있거나 checksum이 예상과 다르면 DB 적용을 중단하고 Owner에게 보고한다.
 - 타임아웃(`statement_timeout` 30초, `lock_timeout` 3초) 발생 시 재실행하지 않고 원인을 본다.
 
+## Finance 전용 DB 계정 1회 생성·삭제 (RPL-343, `finance-runtime-db-role.tf`)
+- Finance 앱이 공용 DEV 관리자 대신 `finance_runtime` 계정을 쓰게 한다. 표 6개에 필요한 읽기·쓰기만 있고, 표 변경(DDL)과 Flyway 기록 표 권한은 없다.
+- `finance_runtime_db_role.action`이 `""`(기본)이면 리소스가 0개다. `create`나 `drop`이면 태스크 정의 1개만 생긴다. 실행은 Owner 승인 후 RunTask 1회다.
+- **이 태스크는 관리자 비밀로 공용 DB에 쓴다.** 한 트랜잭션이라 권한이 목록과 하나라도 다르면 전부 취소된다.
+- 먼저 할 것: 비밀 `ranikun/dev/finance/db-app`(JSON `username`=`finance_runtime`, `password`=영문·숫자·`_`·`-` 32자 이상)를 만들고, Finance 실행 역할의 권한 경계와 정책 양쪽에 ARN을 넣는다.
+- 순서: `create`로 적용(추가 1, 변경 0, 삭제 0) → 출력된 ARN으로 1회 실행 → 종료 코드 0과 `VERDICT=PASS` 확인 → `""`로 적용(삭제 1).
+- 되돌리기: 앱을 이전 비밀로 되돌리고 태스크를 멈춘다 → `drop`으로 같은 순서. 데이터는 지우지 않는다. 열린 접속이나 다른 권한이 남아 있으면 실패하고 아무것도 바꾸지 않는다.
+- `login check`에서 실패하면 계정은 이미 만들어진 상태다. `drop` 후 비밀을 고치고 다시 `create`한다.
+- 앱이 쓰는 SQL이 바뀌면(새 표, 새 DELETE 등) 권한 목록도 배포 전에 함께 바꾼다.
+
 ## 비용 (추정, 공개 목록 가격 기준, 리전별 확인 UNKNOWN)
 - 상시 비용: 0 (서비스·스케줄 없음). 로그 그룹 저장료만 남는다 (14일, 로그량에 따라 소액).
 - 실행 비용: Fargate 과금 (초 단위). 256 CPU / 512 MiB 기준 us-east-1 목록 가격으로 약 0.0000034 USD/초, 60초 1회 실행 시 약 0.0002 USD 수준 (추정). 리전·플랫폼별 단가는 UNKNOWN.
