@@ -82,11 +82,15 @@ locals {
   # run: one line per run. A run with the server switch off writes revoke_retry_disabled instead, so it counts as missed.
   # stuck-log: written once per marker (contract). stuck-run: the run line with stuck > 0, repeated on later runs, so a
   # lost stuck-log line does not hide it. invalid-scope: a marker the function will not touch until a person looks at it.
+  # throttled, postpone-failed: the run stopped or could not save its progress, but ended normally, so Lambda Errors stays 0.
+  # A marker read refused by a throughput limit is counted in throttled; any other marker read failure ends in Lambda Errors.
   m20_log_filters = var.m20_revoke_retry_schedule_enabled ? {
-    run           = { pattern = "revoke_retry_run", metric = "Runs" }
-    stuck-log     = { pattern = "revoke_retry_stuck", metric = "NeedsAttention" }
-    stuck-run     = { pattern = "%stuck\\W+[1-9]%", metric = "NeedsAttention" }
-    invalid-scope = { pattern = "revoke_retry_invalid_scope", metric = "NeedsAttention" }
+    run             = { pattern = "revoke_retry_run", metric = "Runs" }
+    stuck-log       = { pattern = "revoke_retry_stuck", metric = "NeedsAttention" }
+    stuck-run       = { pattern = "%stuck\\W+[1-9]%", metric = "NeedsAttention" }
+    invalid-scope   = { pattern = "revoke_retry_invalid_scope", metric = "NeedsAttention" }
+    throttled       = { pattern = "%throttled\\W+[1-9]%", metric = "Blocked" }
+    postpone-failed = { pattern = "%postponeFailed\\W+[1-9]%", metric = "Blocked" }
   } : {}
 }
 
@@ -194,18 +198,37 @@ resource "aws_cloudwatch_metric_alarm" "m20_missed" {
   ok_actions          = local.m20_alarm_actions
 }
 
-# Contract (f): errors in two 15-minute windows in a row, so a run that keeps failing is reported and one failure is not.
+# Storage keeps refusing the runs (2 of the last 3), so the remaining markers are not finished although every run ends normally.
+resource "aws_cloudwatch_metric_alarm" "m20_blocked" {
+  count               = local.m20_schedule_on
+  alarm_name          = "${local.m20_alarm_prefix}-blocked"
+  alarm_description   = "Storage limits or errors stopped the revoke-retry drain in 2 of the last 3 windows. See docs/runbooks/dev-oauth-revoke-retry.md."
+  namespace           = local.m20_metric_space
+  metric_name         = "Blocked"
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.m20_alarm_actions
+  ok_actions          = local.m20_alarm_actions
+}
+
+# Contract (f): errors in 2 of the last 3 windows of 15 minutes, so a run that keeps failing is reported and one failure is not.
 # The devai-alarms root also watches Errors of this function, but at 3 in 5 minutes, which one call per 15 minutes never reaches.
 resource "aws_cloudwatch_metric_alarm" "m20_errors" {
   count               = local.m20_schedule_on
   alarm_name          = "${local.m20_alarm_prefix}-errors"
-  alarm_description   = "The OAuth function failed in two 15-minute windows in a row (scheduled run or HTTP). See docs/runbooks/dev-oauth-revoke-retry.md."
+  alarm_description   = "The OAuth function failed in 2 of the last 3 windows of 15 minutes (scheduled run or HTTP). See docs/runbooks/dev-oauth-revoke-retry.md."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = local.m20_oauth_function_name }
   statistic           = "Sum"
   period              = 900
-  evaluation_periods  = 2
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   treat_missing_data  = "notBreaching"
@@ -214,6 +237,6 @@ resource "aws_cloudwatch_metric_alarm" "m20_errors" {
 }
 
 output "m20_scheduler_policy_json" {
-  description = "Trust and permission policy of the revoke-retry scheduler role. Computed in every plan for review."
-  value       = jsonencode({ trust = local.m20_scheduler_trust, permissions = local.m20_scheduler_policy })
+  description = "Trust and permission policy of the revoke-retry scheduler role. Null while the schedule is off, so the default plan has no output change."
+  value       = var.m20_revoke_retry_schedule_enabled ? jsonencode({ trust = local.m20_scheduler_trust, permissions = local.m20_scheduler_policy }) : null
 }
