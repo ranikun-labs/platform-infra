@@ -120,6 +120,8 @@ jobs:
           [[ "$(find "$dir" -type f | wc -l)" == "1" ]] || { echo "FAIL: artifact must hold exactly one file" >&2; exit 1; }
           zip_file="$(find "$dir" -type f -name '*.zip')"
           [[ -n "$zip_file" ]] || { echo "FAIL: artifact file must be a .zip" >&2; exit 1; }
+          # File name is checked before the path is written to GITHUB_ENV (release.sh checks it again).
+          [[ "$(basename "$zip_file")" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || { echo "FAIL: zip file name is not allowed" >&2; exit 1; }
           echo "ZIP_PATH=$zip_file" >> "$GITHUB_ENV"
       - name: Release (digest and size check, pinned S3 object, publish, alias with RevisionId, revert only own version)
         env:
