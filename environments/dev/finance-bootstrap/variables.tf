@@ -67,3 +67,13 @@ variable "apply_oidc_subject" {
     error_message = "apply_oidc_subject must use the immutable form repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<name>. Name-only subjects and wildcards are rejected."
   }
 }
+
+variable "execution_ssm_parameter_arns" {
+  description = "Exact SSM parameter ARNs the Finance execution role may read with ssm:GetParameters (RPL-636). Empty keeps the boundary unchanged. Only ranikun/dev/finance/<key> and ranikun/dev/shared/<key> in this account and region. Adding names is an IAM change: Owner approval required."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = alltrue([for a in var.execution_ssm_parameter_arns : can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/ranikun/dev/(finance|shared)/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", a)) && !strcontains(a, "..")])
+    error_message = "Each execution SSM parameter must be an exact parameter ARN under ranikun/dev/finance/ or ranikun/dev/shared/ (no wildcards, no .., no other service or environment)."
+  }
+}
