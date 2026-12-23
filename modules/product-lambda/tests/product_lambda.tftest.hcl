@@ -1,0 +1,230 @@
+# RPL-643 mocked contract tests for the product Lambda module. Mock provider only: no AWS calls.
+# Each reject run breaks one rule of an otherwise accepted setup, so it fails for that reason only.
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::111122223333:role/ranikun-finance-dev-lambda-exec"
+    }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-finance-dev-lambda"
+      version = "1"
+    }
+  }
+  mock_resource "aws_lambda_alias" {
+    defaults = {
+      arn        = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-finance-dev-lambda:live"
+      invoke_arn = "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-finance-dev-lambda:live/invocations"
+    }
+  }
+  mock_resource "aws_apigatewayv2_api" {
+    defaults = {
+      id            = "abc123"
+      execution_arn = "arn:aws:execute-api:ap-northeast-2:111122223333:abc123"
+      api_endpoint  = "https://abc123.execute-api.ap-northeast-2.amazonaws.com"
+    }
+  }
+  mock_resource "aws_apigatewayv2_integration" {
+    defaults = {
+      id = "int123"
+    }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/ranikun-finance-dev-lambda"
+    }
+  }
+}
+
+variables {
+  product                   = "finance"
+  name                      = "ranikun-finance-dev-lambda"
+  aws_region                = "ap-northeast-2"
+  aws_account_id            = "111122223333"
+  runtime                   = "java21"
+  handler                   = "labs.ranikun.finance.lambda.StreamLambdaHandler::handleRequest"
+  artifact_s3_bucket        = "artifact-bucket"
+  artifact_s3_key           = "finance/app.zip"
+  artifact_source_code_hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-execution"
+  reserved_concurrency      = 10
+  db_type                   = "postgresql"
+  db_connection_limit       = 20
+  secret_arns               = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+  secret_delivery_ready     = true
+  route_keys                = ["GET /api/v1/finance/health", "POST /api/v1/finance/transactions"]
+  gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
+}
+
+run "disabled_creates_nothing" {
+  command = plan
+
+  variables {
+    enabled = false
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.this) == 0 && length(aws_lambda_alias.live) == 0 && length(aws_iam_role.this) == 0 && length(aws_iam_role_policy.logs) == 0 && length(aws_iam_role_policy.secrets) == 0 && length(aws_cloudwatch_log_group.this) == 0 && length(aws_apigatewayv2_api.this) == 0 && length(aws_apigatewayv2_route.this) == 0 && length(aws_lambda_permission.api) == 0
+    error_message = "With enabled = false (default) the module must create nothing."
+  }
+  assert {
+    condition     = output.gateway_invoke_policy_json == null && output.api_endpoint == null
+    error_message = "Disabled outputs must be null."
+  }
+}
+
+run "enabled_is_iam_only_and_least_privilege" {
+  command = apply
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.this) == 2 && alltrue([for r in aws_apigatewayv2_route.this : r.authorization_type == "AWS_IAM"])
+    error_message = "Every route must use AWS_IAM authorization."
+  }
+  assert {
+    condition     = !contains([for r in aws_apigatewayv2_route.this : r.route_key], "$default") && !contains([for r in aws_apigatewayv2_route.this : r.route_key], "ANY /api/v1/finance/health")
+    error_message = "No $default or ANY route may exist."
+  }
+  assert {
+    condition     = aws_apigatewayv2_integration.this[0].payload_format_version == "1.0" && aws_apigatewayv2_integration.this[0].integration_type == "AWS_PROXY"
+    error_message = "Integration must be AWS_PROXY with payload format 1.0 (REST proxy events)."
+  }
+  assert {
+    condition     = aws_lambda_function.this[0].publish == true && aws_lambda_function.this[0].runtime == "java21" && aws_lambda_function.this[0].memory_size == 1024 && aws_lambda_function.this[0].reserved_concurrent_executions == 10
+    error_message = "Function must be published, java21, 1024 MB, with the reserved concurrency cap."
+  }
+  assert {
+    condition     = aws_lambda_function.this[0].snap_start[0].apply_on == "None"
+    error_message = "SnapStart must be off by default."
+  }
+  assert {
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
+    error_message = "Default must be non-VPC (no vpc_config)."
+  }
+  assert {
+    condition     = aws_lambda_alias.live[0].name == "live" && length(aws_lambda_permission.api) == 2 && alltrue([for p in aws_lambda_permission.api : p.qualifier == "live"])
+    error_message = "API traffic must go through the live alias, and every permission must target it."
+  }
+  assert {
+    condition     = alltrue([for p in aws_lambda_permission.api : p.principal == "apigateway.amazonaws.com" && p.source_arn != "*" && !strcontains(p.source_arn, "/*/*")])
+    error_message = "Invoke permission must be principal apigateway.amazonaws.com with one exact route source each (no * principal, no full-API source)."
+  }
+  assert {
+    condition     = strcontains(aws_lambda_permission.api["GET /api/v1/finance/health"].source_arn, "/$default/GET/api/v1/finance/health")
+    error_message = "Per-route source ARN must name the exact method and path."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.logs[0].policy, "\"*\"") && !strcontains(aws_iam_role_policy.logs[0].policy, "\"Resource\":\"*\"")
+    error_message = "Logs policy must not contain a wildcard resource."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "\"*\"") && !strcontains(aws_iam_role_policy.secrets[0].policy, "\"Resource\":\"*\"")
+    error_message = "Secrets policy must not contain a wildcard resource."
+  }
+  assert {
+    condition     = aws_iam_role.this[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-execution"
+    error_message = "The execution role must carry the existing dev-boundary."
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.dynamodb) == 0 && length(aws_iam_role_policy_attachment.vpc) == 0
+    error_message = "DynamoDB grants and the VPC managed policy stay off unless configured."
+  }
+  assert {
+    condition     = strcontains(output.gateway_invoke_policy_json, "execute-api:Invoke") && strcontains(output.gateway_invoke_policy_json, "/$default/GET/api/v1/finance/health") && !strcontains(output.gateway_invoke_policy_json, "\"*\"")
+    error_message = "Gateway invoke output must list only the exact route ARNs."
+  }
+}
+
+run "other_product_secret_is_not_readable" {
+  command = plan
+
+  variables {
+    enabled     = true
+    secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf"]
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "connection_cap_exceeded_is_rejected" {
+  command = plan
+
+  variables {
+    enabled              = true
+    reserved_concurrency = 11
+    db_connection_limit  = 21
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "secret_delivery_not_ready_is_rejected" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = false
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "vpc_without_owner_policy_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                = true
+    vpc_subnet_ids         = ["subnet-0aaa1111"]
+    vpc_security_group_ids = ["sg-0bbb2222"]
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "wildcard_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["ANY /api/v1/finance/{proxy+}"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "secret_looking_environment_is_rejected" {
+  command = plan
+
+  variables {
+    enabled     = true
+    environment = { FINANCE_DB_PASSWORD = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "dynamodb_step_reuses_the_same_module" {
+  command = apply
+
+  variables {
+    enabled               = true
+    db_type               = "dynamodb"
+    db_connection_limit   = null
+    secret_arns           = []
+    dynamodb_table_arns   = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/finance-dev-ledger"]
+    secret_delivery_ready = true
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.secrets) == 0 && length(aws_iam_role_policy.dynamodb) == 1
+    error_message = "DynamoDB step: no secret grant, one exact-table grant."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.dynamodb[0].policy, "\"*\"") && strcontains(aws_iam_role_policy.dynamodb[0].policy, "table/finance-dev-ledger")
+    error_message = "DynamoDB grant must name the exact table with no wildcard."
+  }
+}
