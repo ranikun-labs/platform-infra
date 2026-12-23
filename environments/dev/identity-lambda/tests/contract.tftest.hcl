@@ -340,16 +340,16 @@ run "empty_extra_environment_is_accepted" {
   }
 }
 
-run "rejects_clock_skew_out_of_range" {
+# The app refuses to start outside 10..30 (contract O-2).
+run "rejects_clock_skew_above_maximum" {
   command = plan
 
   variables {
-    account_status_clock_skew_seconds = 301
+    account_status_clock_skew_seconds = 31
   }
   expect_failures = [var.account_status_clock_skew_seconds]
 }
 
-# The app refuses to start below 10 (contract O-2).
 run "rejects_clock_skew_below_minimum" {
   command = plan
 
@@ -373,6 +373,23 @@ run "accepts_minimum_clock_skew" {
   assert {
     condition     = local.environment.PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS == "10"
     error_message = "10 seconds, the app minimum, must be accepted and sent."
+  }
+}
+
+run "accepts_maximum_clock_skew" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = local.environment.PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS == "30"
+    error_message = "30 seconds, the app maximum, must be accepted and sent."
   }
 }
 

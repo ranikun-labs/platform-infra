@@ -89,13 +89,14 @@ variable "lambda_reserved_concurrency" {
 }
 
 variable "account_status_clock_skew_seconds" {
-  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled. 10 to 300 seconds; the app also fails at startup below 10."
+  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. Clock skew allowance in seconds, also the margin added to token revocation times. 10 to 30 seconds. Required when enabled (Owner decision): older app versions have no default and fail at startup if unset, so this root never relies on the app default."
   type        = number
   default     = null
-  # Lower bound 10: the app refuses to start below it (IdentityAccountStatusProperties, contract O-2). The contract states no upper bound; 300 is a conservative guard of this root (RPL-446).
+  # Same range as the app (IdentityAccountStatusProperties MIN/MAX_CLOCK_SKEW_SECONDS, contract O-2, RPL-559). Below 10 every app version refuses to
+  # start; above 30 the versions with the upper bound do too. Change both together, or the plan passes and the app stops at startup.
   validation {
-    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 10 && var.account_status_clock_skew_seconds <= 300)
-    error_message = "account_status_clock_skew_seconds must be between 10 and 300 seconds. The app fails at startup below 10."
+    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 10 && var.account_status_clock_skew_seconds <= 30)
+    error_message = "account_status_clock_skew_seconds must be between 10 and 30 seconds. The app fails at startup outside this range."
   }
 }
 

@@ -375,7 +375,7 @@ resource "aws_lambda_function" "identity" {
     }
     precondition {
       condition     = var.account_status_clock_skew_seconds != null
-      error_message = "account_status_clock_skew_seconds is an Owner decision with no default; the app fails at startup without it."
+      error_message = "account_status_clock_skew_seconds is an Owner decision with no default here; set it (10 to 30). App versions without a default fail at startup when it is unset."
     }
     precondition {
       condition     = var.api_id != null
