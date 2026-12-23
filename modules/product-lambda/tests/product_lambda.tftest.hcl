@@ -196,15 +196,164 @@ run "wildcard_route_is_rejected" {
   expect_failures = [var.route_keys]
 }
 
-run "secret_looking_environment_is_rejected" {
+# RPL-643 review fix (MAJOR): environment is an allowlist of non-secret names, and values with credentials are rejected.
+# Pre-fix evidence: at the previous HEAD, ENCRYPTION_KEY and DATABASE_URL (with credentials) and a credential URL on an
+# otherwise allowed name were all accepted (the run reports "Missing expected failure").
+run "environment_name_not_on_allowlist_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { ENCRYPTION_KEY = "x" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "database_url_with_credentials_is_rejected_when_not_allowlisted" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { DATABASE_URL = "jdbc:postgresql://u:p@h/db" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "allowlisted_name_with_url_password_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { FINANCE_DB_URL = "jdbc:postgresql://app:hunter2@db.internal:5432/finance" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "allowlisted_name_with_jdbc_password_param_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { FINANCE_DB_URL = "jdbc:postgresql://db.internal:5432/finance?user=app&password=hunter2" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "secret_looking_name_is_rejected_even_if_allowlisted" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_PASSWORD"]
+    environment              = { FINANCE_DB_PASSWORD = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "allowlisted_plain_environment_is_accepted" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { FINANCE_DB_URL = "jdbc:postgresql://db.internal:5432/finance" }
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.FINANCE_DB_URL == "jdbc:postgresql://db.internal:5432/finance"
+    error_message = "A non-secret allowlisted name with a credential-free value must pass."
+  }
+}
+
+# RPL-643 review fix (minor): ARNs must match this stack's account and region, with no ?, *, .. or // characters.
+run "secret_in_other_account_is_rejected" {
   command = plan
 
   variables {
     enabled     = true
-    environment = { FINANCE_DB_PASSWORD = "x" }
+    secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:ranikun/dev/finance/db-AbCdEf"]
   }
 
-  expect_failures = [var.environment]
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "secret_in_other_region_is_rejected" {
+  command = plan
+
+  variables {
+    enabled     = true
+    secret_arns = ["arn:aws:secretsmanager:us-east-1:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "secret_arn_with_question_mark_is_rejected" {
+  command = plan
+
+  variables {
+    enabled     = true
+    secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-?bCdEf"]
+  }
+
+  expect_failures = [var.secret_arns]
+}
+
+run "secret_arn_with_dot_dot_is_rejected" {
+  command = plan
+
+  variables {
+    enabled     = true
+    secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/../carelog/db-AbCdEf"]
+  }
+
+  expect_failures = [var.secret_arns]
+}
+
+run "dynamodb_table_in_other_account_is_rejected" {
+  command = plan
+
+  variables {
+    enabled               = true
+    db_type               = "dynamodb"
+    secret_delivery_ready = true
+    dynamodb_table_arns   = ["arn:aws:dynamodb:ap-northeast-2:999999999999:table/finance-dev-ledger"]
+  }
+
+  expect_failures = [aws_iam_role_policy.dynamodb]
+}
+
+run "dynamodb_table_in_other_region_is_rejected" {
+  command = plan
+
+  variables {
+    enabled               = true
+    db_type               = "dynamodb"
+    secret_delivery_ready = true
+    dynamodb_table_arns   = ["arn:aws:dynamodb:eu-west-1:111122223333:table/finance-dev-ledger"]
+  }
+
+  expect_failures = [aws_iam_role_policy.dynamodb]
+}
+
+run "dynamodb_arn_with_dot_dot_is_rejected" {
+  command = plan
+
+  variables {
+    enabled             = true
+    dynamodb_table_arns = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/finance..ledger"]
+  }
+
+  expect_failures = [var.dynamodb_table_arns]
 }
 
 run "dynamodb_step_reuses_the_same_module" {

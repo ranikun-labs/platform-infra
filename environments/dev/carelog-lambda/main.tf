@@ -1,10 +1,30 @@
 # Carelog Lambda root (RPL-643). Parallel to ECS carelog (not replacing it). Off by default: enabled = false creates 0 resources.
 # Separate state key from dev/carelog. This root never touches the ECS service, shared, or the carelog core-auth settings.
 
+# Non-secret environment names the Carelog Lambda may set (care-638-lambda docs/lambda-runtime.md, "이름만" list).
+# Passwords, JWT and gateway secrets are NOT here: they arrive through secret_arns.
+locals {
+  environment_allowed_keys = [
+    "SPRING_DATASOURCE_URL",
+    "SPRING_DATASOURCE_USERNAME",
+    "REDIS_HOST",
+    "REDIS_PORT",
+    "JWT_ACCESS_TOKEN_VALIDITY",
+    "JWT_REFRESH_TOKEN_VALIDITY",
+    "CARELOG_CORS_ALLOWED_ORIGINS",
+    "CARELOG_DB_SSLMODE",
+    "CARELOG_RDS_CA_PATH",
+    "VALKEY_TLS_ENABLED",
+    "VALKEY_TIMEOUT",
+    "VALKEY_CONNECT_TIMEOUT",
+  ]
+}
+
 module "product" {
   source = "../../../modules/product-lambda"
 
   enabled                   = var.enabled
+  environment_allowed_keys  = local.environment_allowed_keys
   product                   = "carelog"
   name                      = "ranikun-carelog-dev-lambda"
   aws_region                = var.aws_region

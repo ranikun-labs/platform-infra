@@ -103,6 +103,11 @@ resource "aws_iam_role_policy" "secrets" {
       condition     = alltrue([for a in var.secret_arns : startswith(split(":secret:", a)[1], local.secret_prefix)])
       error_message = "Every secret name must start with ${local.secret_prefix} (this product's prefix only)."
     }
+    precondition {
+      # ARN parts: arn:aws:secretsmanager:<region>:<account>:secret:<name>. Same account and region as this stack only.
+      condition     = alltrue([for a in var.secret_arns : split(":", a)[3] == var.aws_region && split(":", a)[4] == var.aws_account_id])
+      error_message = "Every secret ARN must be in this stack's region (${var.aws_region}) and account."
+    }
   }
 }
 
@@ -111,6 +116,14 @@ resource "aws_iam_role_policy" "dynamodb" {
   name   = "dynamodb"
   role   = aws_iam_role.this[0].id
   policy = local.dynamodb_policy
+
+  lifecycle {
+    precondition {
+      # arn:aws:dynamodb:<region>:<account>:table/<name>
+      condition     = alltrue([for a in var.dynamodb_table_arns : split(":", a)[3] == var.aws_region && split(":", a)[4] == var.aws_account_id])
+      error_message = "Every DynamoDB table ARN must be in this stack's region (${var.aws_region}) and account."
+    }
+  }
 }
 
 # VPC ENI permissions only when Owner approved a managed policy (see docs/product-lambda.md).
@@ -160,6 +173,11 @@ resource "aws_lambda_function" "this" {
   depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
 
   lifecycle {
+    precondition {
+      # Allowlist of non-secret names, set by the product root. Names only appear in the error; values never do.
+      condition     = alltrue([for k in keys(var.environment) : contains(var.environment_allowed_keys, k)])
+      error_message = "An environment name is not on environment_allowed_keys. Only the product root's non-secret list is accepted (values are not shown)."
+    }
     precondition {
       condition     = var.secret_delivery_ready
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."

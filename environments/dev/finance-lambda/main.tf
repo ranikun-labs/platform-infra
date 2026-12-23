@@ -1,10 +1,23 @@
 # Finance Lambda root (RPL-643). Parallel to ECS finance (not replacing it). Off by default: enabled = false creates 0 resources.
 # Separate state key from dev/finance. This root never touches the ECS service, shared, or the bootstrap roles.
 
+# Non-secret environment names the Finance Lambda may set (fin-637-lambda docs/lambda-runtime.md and its profile sources).
+# Passwords, JWT and API keys are NOT here: they arrive through secret_arns.
+locals {
+  environment_allowed_keys = [
+    "FINANCE_DB_URL",
+    "FINANCE_DB_USERNAME",
+    "FINANCE_DB_APPLICATION_NAME",
+    "FINANCE_SERVICE_NAME",
+    "FINANCE_METRICS_ENVIRONMENT",
+  ]
+}
+
 module "product" {
   source = "../../../modules/product-lambda"
 
   enabled                   = var.enabled
+  environment_allowed_keys  = local.environment_allowed_keys
   product                   = "finance"
   name                      = "ranikun-finance-dev-lambda"
   aws_region                = var.aws_region
