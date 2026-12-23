@@ -60,9 +60,12 @@ variable "cloudflared" {
     condition = var.cloudflared == null ? true : (
       can(regex("@sha256:[0-9a-f]{64}$", var.cloudflared.image)) &&
       can(regex("^arn:aws:ecr:[^:]+:[0-9]{12}:repository/.+$", var.cloudflared.ecr_repository_arn)) &&
-      can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:.+$", var.cloudflared.token_secret_arn))
+      (
+        can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:.+$", var.cloudflared.token_secret_arn)) ||
+        can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/ranikun/dev/(shared|gateway)/[A-Za-z0-9_./-]+$", var.cloudflared.token_secret_arn))
+      )
     )
-    error_message = "The Tunnel connector requires a digest-pinned image, ECR repository ARN and Secrets Manager token ARN."
+    error_message = "The Tunnel connector requires a digest-pinned image, ECR repository ARN and a token ARN: a Secrets Manager secret (no JSON-key suffix) or an SSM parameter under ranikun/dev/(shared|gateway)/."
   }
 }
 

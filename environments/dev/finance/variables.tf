@@ -30,9 +30,12 @@ variable "dev_trusted_context" {
   validation {
     condition = !var.dev_trusted_context.enabled || (
       var.dev_trusted_context.secret_arn != null &&
-      can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", var.dev_trusted_context.secret_arn))
+      (
+        can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", var.dev_trusted_context.secret_arn)) ||
+        can(regex("^arn:aws:ssm:${var.region}:${var.aws_account_id}:parameter/ranikun/dev/(shared|finance)/[A-Za-z0-9_./-]+$", var.dev_trusted_context.secret_arn))
+      )
     )
-    error_message = "dev_trusted_context requires a Secrets Manager secret ARN (without a JSON-key suffix) when enabled."
+    error_message = "dev_trusted_context requires a Secrets Manager secret ARN (no JSON-key suffix) or an SSM parameter under ranikun/dev/(shared|finance)/ in this region and account, when enabled."
   }
 }
 
