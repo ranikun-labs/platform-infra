@@ -119,7 +119,7 @@
 - 호출 저장소: `ranikun-labs/finance-harness-be`(finance) 또는 `ranikun-labs/carelog-be`(carelog)만.
 - 배포 ref: `refs/heads/dev`만. 두 저장소의 실제 배포 워크플로(`dev-release.yml`)가 `push` on `dev`로 돌므로 그에 맞춘다.
 - 이벤트: `push`만. `workflow_dispatch`로 릴리스하지 않는다(수동 재실행이 필요하면 Owner가 따로 정한다).
-- 스크립트 커밋: 체크아웃 커밋 = `github.workflow_sha`.
+- 스크립트 커밋: 체크아웃 커밋 = `job.workflow_sha`(재사용 워크플로 파일의 커밋). 저장소는 `job.workflow_repository`가 `ranikun-labs/platform-infra`여야 하고, 비어 있거나 다르면 자격 증명 전에 실패한다. `github.workflow_sha`는 호출자 기준 값일 수 있어 쓰지 않는다.
 
 설정 조건(사람이 만든다):
 1. GitHub environment `dev-lambda-finance`, `dev-lambda-carelog`(호출 저장소마다): 필수 검토자, 배포 브랜치 `dev`만 허용(deployment branch rule).
@@ -127,6 +127,11 @@
 3. S3 버킷: 5.2절 조건 전부.
 4. 역할·버킷·계정 ARN은 저장소 변수로만 넘기고 와일드카드를 쓰지 않는다.
 5. 호출 저장소의 변수: `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전까지 미설정), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`.
+
+실제 호출로 확인할 항목(NOT_RUN, 켜기 전에 한 번 실행):
+- 호출 실행에서 `job.workflow_sha`와 `job.workflow_repository`가 기대한 값(platform-infra, 승인된 커밋)으로 나오는지 로그로 확인한다.
+- 체크아웃된 `scripts/dev-lambda-release/lib.sh`의 `git rev-parse HEAD`가 `job.workflow_sha`와 같은지 확인한다(gate.sh가 이미 검사).
+- OIDC 토큰의 `sub`, `job_workflow_ref` 값이 5.1절 신뢰 정책과 맞는지 확인한다.
 
 절차 조건:
 1. Owner 승인(켜기는 Owner 확인 대상). 실제 AWS 실행 전 별도 승인이 필요하다.
