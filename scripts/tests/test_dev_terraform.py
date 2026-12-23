@@ -102,6 +102,13 @@ class DevTerraformScriptTest(unittest.TestCase):
         plan_line = [line for line in self.log.read_text().splitlines() if " plan " in f" {line} "][-1]
         self.assertIn("environments/dev/devai-alarms", plan_line)
 
+    def test_operator_audit_is_an_allowed_root(self):
+        plan = self.plans / "audit.tfplan"
+        result = self.run_script("plan", "operator-audit", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan_line = [line for line in self.log.read_text().splitlines() if " plan " in f" {line} "][-1]
+        self.assertIn("environments/dev/operator-audit", plan_line)
+
     def test_unknown_root_is_rejected_before_any_terraform_call(self):
         for root in ("identity", "identity-lambda/..", "github-terraform-apply"):
             with self.subTest(root=root):
