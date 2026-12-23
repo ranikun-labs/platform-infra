@@ -17,6 +17,10 @@ locals {
     "VALKEY_TLS_ENABLED",
     "VALKEY_TIMEOUT",
     "VALKEY_CONNECT_TIMEOUT",
+    # Names the module generates. Listed so the allowlist is complete; values come from the module only.
+    "APP_PROTECTED_VALUE_REFS",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE",
+    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE",
   ]
 }
 
@@ -41,6 +45,9 @@ module "product" {
   reserved_concurrency      = var.reserved_concurrency
   db_type                   = var.db_type
   db_connection_limit       = var.db_connection_limit
+  db_pool_size              = var.db_pool_size
+  protected_value_refs      = var.protected_value_refs
+  secret_kms_key_arn        = var.secret_kms_key_arn
   secret_arns               = var.secret_arns
   secret_delivery_ready     = var.secret_delivery_ready
   route_path_prefix         = "/api/v1/"

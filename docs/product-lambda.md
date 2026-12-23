@@ -43,7 +43,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | 경로 | 제품별 접두사(Finance `/finance/`, Carelog `/api/v1/`)로 시작하는 route만. 한 칸짜리 `{name}` 변수만 허용 | `ANY`, `$default`, `{proxy+}`, `*`, `..`, 빈 세그먼트, 끝 슬래시, `internal` 세그먼트 거부 |
 | 호출 권한 | route마다 1개, 그 API의 실행 ARN과 alias로 한정 | `*` principal과 API 전체 권한 없음 |
 | 실행 역할 | 권한 경계(`dev-boundary`) 적용, 정책은 관심사별 인라인, 자원은 정확한 ARN | 와일드카드 자원 없음(로그 그룹의 `:*`는 예외로 로그 스트림 범위) |
-| 비밀 | ARN과 읽기 권한만. 이 구성은 비밀 값을 받지 않는다 | 비밀 전달 방식 미해결 |
+| 비밀 | ARN과 읽기 권한만. 이 구성은 비밀 값을 받지 않는다. 위치 맵(`protected_value_refs`)을 `APP_PROTECTED_VALUE_REFS`로 전달(9절) | 앱이 그 계약을 읽는 코드는 제품 쪽 작업이다. `secret_delivery_ready`가 확인 전까지 차단 |
 | 환경변수 | 제품 루트의 비밀 아닌 이름 목록(`environment_allowed_keys`)에 있는 키만 허용. 목록 밖 키는 켜기 단계에서 거부. 값에 `://사용자:비밀번호@`(사용자 없는 `://:비밀번호@` 포함) 또는 JDBC `password=`·`pwd=`가 있으면 허용된 키라도 거부(오류 메시지에 값을 출력하지 않음) | 이름과 패턴 검사는 비밀을 모두 잡지 못한다. 비밀이 아닌 모양의 값은 통과할 수 있다(알려진 한계) |
 | 비밀 계정·리전 | 비밀 ARN과 DynamoDB 테이블 ARN은 이 스택의 계정과 리전과 같아야 한다. `?`, `*`, `..`, `//` 거부 | 다른 계정·리전 자원 읽기 차단(시험으로 확인) |
 | 비밀 이름 | `ranikun/dev/<제품>/` 접두사만 허용 | 다른 제품 비밀 읽기 차단(시험으로 확인) |
@@ -79,7 +79,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - API에 스로틀, 접근 로그, CORS 설정은 넣지 않았다. 브라우저 호출이 필요하면 별도 변경이 필요하다.
 - 로그 그룹 보존: 보존 방식은 Owner 미정이다(3절).
 - SnapStart: `snap_start = true`를 막는 승인 장치가 코드에 없다. 켜기 전 Owner 검토는 절차로만 막는다(알려진 한계).
-- 연결 예산: `2 pools × reserved_concurrency ≤ db_connection_limit`은 pools=2를 코드 상수로 가정한다. 앱 설정과 대조하지 않았고, 다른 제품과 ECS의 연결 합계는 보지 않는다.
+- 연결 예산: PostgreSQL이면 `reserved_concurrency × db_pool_size ≤ db_connection_limit`을 plan에서 강제한다(10절). 풀 크기는 입력이고 앱 환경변수로 전달하지만, 앱 설정과 실제로 맞는지는 확인하지 않았다(UNKNOWN). 다른 제품과 ECS의 연결 합계는 보지 않는다.
 - 시험 범위: `terraform test`는 mock provider로 계획 값만 본다. 실제 IAM 평가, 실제 API Gateway 라우팅, 실제 Secrets Manager 조회는 확인하지 않았다.
 
 ### 4.1 ARN 형식과 출처
@@ -129,3 +129,76 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - `terraform fmt -check -recursive`: 저장소 전체 통과.
 - CI(`terraform-validate.yml`): 두 루트를 matrix에 추가하고 모듈 시험 단계를 추가했다. 기존 항목은 바꾸지 않았다. apply 워크플로에는 넣지 않았다.
 - 실행하지 않음(NOT_RUN): 실제 AWS plan·apply, backend 연결, Gateway 연결 시험, 실제 호출 시험.
+
+## 9. 비밀값 전달 (protected values)
+
+**계약.** 모듈은 값을 다루지 않는다. 제품 루트가 `protected_value_refs`(Spring 속성 이름 → Secrets Manager ARN 또는 `ARN#JSON키`)를 넘기면, 모듈이 그것을 환경변수 `APP_PROTECTED_VALUE_REFS`(JSON 객체)로 만든다. 앱은 시작할 때 이 위치를 읽어 비밀 값을 가져오고, 하나라도 못 읽으면 시작을 멈춘다. 환경변수와 state에는 위치만 있고 값은 없다.
+
+**plan에서 강제하는 것.**
+- 위치로 쓰는 모든 ARN은 `secret_arns`에 정확히 같은 문자열로 있어야 한다(함수 precondition).
+- `secret_arns`의 모든 이름은 `ranikun/dev/<제품>/` 접두사로 시작해야 한다(정책 precondition). 그래서 위치 맵도 같은 제품 안으로 제한된다.
+- ARN은 와일드카드(`*`, `?`)와 `..`, `//`를 거부한다. 속성 이름은 Spring 속성 형식만 허용한다.
+- 위치 맵 키가 생성 이름(`APP_PROTECTED_VALUE_REFS`, `SPRING_DATASOURCE_HIKARI_*`)과 겹치면 거부한다.
+
+**권한.**
+- 읽기: `secretsmanager:GetSecretValue`를 `secret_arns`의 정확한 ARN에만 준다. 와일드카드 자원 없음.
+- KMS: 비밀이 고객 관리 KMS 키로 암호화되어 있으면 `secret_kms_key_arn`에 그 키 ARN 하나를 넣는다. 그러면 `kms:Decrypt`만 그 키에 주고, 조건 `kms:ViaService = secretsmanager.<리전>.amazonaws.com`을 붙인다. 키 리전이 스택 리전과 다르면 거부한다. AWS 관리형 키(`aws/secretsmanager`)는 이 권한이 필요 없다는 것이 일반 동작이며, **실제 AWS에서 확인 필요**.
+
+**켜는 조건 (모두 충족해야 `enabled = true`).**
+1. `secret_delivery_ready = true`: 앱이 `APP_PROTECTED_VALUE_REFS`를 읽는 코드가 준비됐다는 Owner 확인. 모듈은 기본 `false`로 막는다.
+2. 비밀 값은 Owner가 비밀 저장소에 직접 넣는다. 저장소, state, 환경변수에 넣지 않는다.
+3. 앱 Writer가 위치 계약(이 절의 형식)과 시작 실패 동작을 구현했다고 확인했다.
+4. 11절의 DEV 검증 계획 중 AWS 실행과 DB 연결 항목이 통과했다.
+
+**캐싱.** 앱은 실행 환경 수명 동안 한 번만 읽고 메모리에 둔다(앱 계약, 구현 확인 UNKNOWN). 같은 실행 환경에서 다시 읽지 않는다.
+
+**교체 절차.**
+- (a) 같은 ARN에 새 버전을 게시하면, 기존 실행 환경은 다음 시작 때까지 옛 값을 쓴다.
+- (b) 즉시 반영이 필요하면 함수 설정을 한 번 바꿔 새 실행 환경을 만든다(예: 환경변수 값 갱신). 새 실행 환경이 새 버전을 읽는다.
+- 교체 후 11절의 되돌리기 항목으로 옛 값 복구가 가능한지 확인한다.
+
+**로그 노출 금지.** 앱은 비밀 값과 위치 JSON 전체를 로그에 쓰지 않는다. 실패 메시지에는 속성 이름만 쓴다(앱 계약). 이 모듈은 환경변수 값을 오류 메시지에 출력하지 않는다.
+
+**콜드 스타트 영향.** 실행 환경 시작 때 비밀 조회가 추가된다. 조회 시간과 콜드 스타트 증가량은 **측정 전 UNKNOWN**이다.
+
+**VPC와 엔드포인트.** Aurora 접속 때문에 함수는 VPC 안에 있다. 이 상태에서 Secrets Manager API에 닿으려면 VPC 인터페이스 엔드포인트가 필요하다(NAT는 만들지 않는다). 엔드포인트는 시간당 고정 비용이 생기며 **금액은 NOT_MEASURED**다. 엔드포인트 생성은 shared 변경이므로 별도 승인이다.
+
+**Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. 위치가 SSM 경로로 바뀌면 이 모듈의 ARN 검사와 읽기 권한 범위를 함께 고쳐야 한다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
+
+## 10. Aurora 연결과 풀
+
+**확인한 dev 구성 (`environments/dev/shared`, 읽기만).**
+- Aurora PostgreSQL Serverless v2. 엔진 버전은 변수. 최소 0 ACU(자동 일시 중지 기본 900초), 최대 기본 2 ACU(RPL-174 값, DEV 시크릿으로 주입).
+- 서브넷: private 서브넷 2개(`aws_subnet.private`)에 DB 서브넷 그룹. NAT는 기본 꺼짐.
+- DB 보안 그룹: 공유 `database` 보안 그룹. 인바운드는 `database_ingress_security_group_ids`(이름 → SG ID 맵)로 추가한다. 이 모듈은 SG를 만들지 않는다.
+- 최대 연결 수: 레포에 `max_connections` 설정이 없다(기본 파라미터 그룹). **실제 값은 UNKNOWN**(AWS 조회 안 함). 연결 수가 ACU나 메모리에 따라 정해진다는 점은 일반 지식이며, 공식 계산식은 이 세션에서 확인하지 않았다(실제 AWS 확인 필요).
+
+**검사 (plan에서 강제).**
+- PostgreSQL이면 `db_pool_size`(1~10, 필수)와 `db_connection_limit`(Owner 값)이 있어야 한다.
+- `reserved_concurrency × db_pool_size ≤ db_connection_limit`. 예약 동시성은 동시에 뜰 수 있는 실행 환경 수의 상한이다.
+- PostgreSQL이면 VPC 입력(서브넷, SG, ENI 관리형 정책)도 필수다. Aurora가 private이기 때문이다.
+
+**앱으로 전달.** 풀 크기는 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`, 최소 유휴는 `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0`으로 모듈이 설정한다. 이름은 Spring 상대 바인딩 규칙을 따른 것이고, 앱 설정 파일과 맞는지는 **UNKNOWN**이다.
+
+**Scale-to-Zero와의 관계.** Aurora는 min 0 ACU에서 유휴 시간 뒤 멈춘다. 그런데 Lambda 실행 환경이 연결을 들고 있으면 DB는 연결이 있는 동안 멈추지 못한다. 그래서 풀의 최소 유휴를 0으로 두어 쓰지 않는 실행 환경이 연결을 잡지 않게 한다. 남은 기준(**확인 필요, UNKNOWN**): 마지막 요청 뒤 Hikari가 유휴 연결을 닫는 시간(앱 기본값), Lambda가 실행 환경을 정리하는 시점(AWS 관리). 두 값이 Aurora 자동 일시 중지 시간(900초)보다 짧은지 확인해야 한다.
+
+**RDS Proxy.** 이번 구성에 넣지 않았다. 필요해지는 조건: 동시 실행 수 × 풀 크기가 예산을 넘고 예산을 올릴 수 없을 때, 또는 콜드 시작 때 연결 폭주가 Aurora를 압박할 때. 충돌 가능성: 프록시는 DB 쪽 연결 수를 줄이지만 비용과 별도 VPC 구성이 든다. 0 ACU 자동 일시 중지와 조합하면 재개 지연과 프록시 연결 유지 정책을 함께 확인해야 한다(확인 필요, UNKNOWN).
+
+**네트워크 변경 (이 PR 밖, Owner 승인 필요).** Lambda SG → 공유 database SG 인바운드 5432 규칙은 `shared`의 `database_ingress_security_group_ids`로 추가해야 한다. 이 PR은 shared를 바꾸지 않았다.
+
+**보지 않는 것.** 다른 제품과 ECS의 연결 합계. Aurora 예산은 제품별 `db_connection_limit`으로만 본다.
+
+## 11. DEV 실제 검증 계획
+
+원칙: **실제 사용자 데이터에 시험 데이터를 넣지 않는다.** 시험은 시험 전용 계정과 시험 전용 데이터로만 한다. 아래 항목은 이 PR에서 실행하지 않았다(NOT_RUN).
+
+| 항목 | 방법 | 통과 기준 | 중단 조건 | 필요한 Owner 승인 |
+|---|---|---|---|---|
+| AWS 실행 | 제품 하나만 `enabled = true`로 plan 검토 후 apply | plan 변경이 이 모듈 자원에만 있고 shared·platform·ECS 변경이 0 | plan에 경계 밖 변경, 권한 오류 | DEV 계정 apply |
+| 콜드 스타트 | 시험 호출 N회(N은 Owner 확정), CloudWatch REPORT 로그의 초기화 시간과 첫 응답 시간 | 기준값은 측정 후 정함(현재 UNKNOWN). 첫 응답이 API 제한 29초 안 | 첫 응답이 29초에 근접하거나 시작 실패 반복 | 시험 호출 실행 |
+| DB 연결 | 시험 계정으로 health 경로 호출, 연결 수 측정 | 시작 실패 0, 연결 수 ≤ `db_connection_limit` | 연결 예산 초과, Aurora 재개 실패 | DEV DB 접속 시험 |
+| 사용자 격리 | 시험 사용자 두 명(시험 데이터)으로 각자 자기 데이터만 읽는지, 상대 ID 호출이 거부되는지 | 교차 접근 0건 | 교차 접근 1건이라도 발생 → 즉시 함수 끄기(3절 순서) | 시험 사용자 생성 |
+| 비용 | 시험 기간 Lambda 요청·시간·로그, VPC 엔드포인트 비용을 비용 도구로 확인 | 예상 대비 기록 완료. 금액은 측정 후 기록(NOT_MEASURED) | 예산 알람 초과 | 비용 한도 승인 |
+| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) alias를 이전 버전으로 바꿔 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
+
+**Owner 승인 목록 (실행 전).** DEV 계정에 apply, 시험 계정·시험 사용자 생성, Gateway 라우팅 연결, 비용 한도, Aurora 접속 허용(보안 그룹 규칙), VPC 엔드포인트 생성(고정 비용).

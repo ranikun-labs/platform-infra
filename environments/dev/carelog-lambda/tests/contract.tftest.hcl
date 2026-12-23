@@ -45,6 +45,10 @@ variables {
   reserved_concurrency      = 10
   db_connection_limit       = 20
   route_keys                = ["GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}"]
+  db_pool_size              = 2
+  vpc_subnet_ids            = ["subnet-0aaa1111"]
+  vpc_security_group_ids    = ["sg-0bbb2222"]
+  vpc_execution_policy_arn  = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
 }
 
