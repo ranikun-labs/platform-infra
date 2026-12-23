@@ -51,7 +51,7 @@ variables {
   vpc_execution_policy_arn  = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
   environment = {
-    SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/run/rds-ca.pem"
+    SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem"
   }
 }
 
@@ -94,7 +94,18 @@ run "rejects_db_url_without_verify_full" {
 
   variables {
     enabled     = true
-    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=require&sslrootcert=/run/rds-ca.pem" }
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=require&sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_db_url_with_ecs_ca_path" {
+  command = plan
+
+  variables {
+    enabled     = true
+    environment = { SPRING_DATASOURCE_URL = "jdbc:postgresql://carelog-db.example.internal:5432/carelog?sslmode=verify-full&sslrootcert=/run/rds-ca.pem" }
   }
 
   expect_failures = [var.environment]

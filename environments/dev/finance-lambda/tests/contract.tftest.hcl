@@ -51,7 +51,7 @@ variables {
   vpc_execution_policy_arn  = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
   environment = {
-    FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/run/rds-ca.pem"
+    FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem"
   }
 }
 
@@ -94,7 +94,18 @@ run "rejects_db_url_without_verify_full" {
 
   variables {
     enabled     = true
-    environment = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=require&sslrootcert=/run/rds-ca.pem" }
+    environment = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=require&sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_db_url_with_ecs_ca_path" {
+  command = plan
+
+  variables {
+    enabled     = true
+    environment = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/run/rds-ca.pem" }
   }
 
   expect_failures = [var.environment]
