@@ -17,6 +17,20 @@
 - 호출 경로: 호출자 → Gateway(실행 역할) → 전용 HTTP API(route별 AWS_IAM) → alias `live` → 함수.
 - Gateway 호출 허용 정책은 output(`gateway_invoke_policy_json`)으로만 낸다. Gateway 역할에 붙이는 것은 별도 변경이다.
 
+### 1.2 경로 규칙 (Gateway가 보내는 주소 기준)
+
+Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 값은 platform-services dev 코드에서 확인한 사실이다(코디네이터 확인 사항, 이 저장소에서 재검증하지 않음).
+
+| 제품 | Gateway 공개 주소 | Gateway가 보내는 주소(upstream) | `route_path_prefix` | route 예 |
+|---|---|---|---|---|
+| Finance | `/api/finance/**` (stripPrefix 1) | `/finance/...` | `/finance/` | `GET /finance/journals/{journalId}` |
+| Carelog | `/api/**` (그대로 전달) | `/api/v1/...` | `/api/v1/` | `GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}` |
+
+- 접두사는 루트가 고정한다. 다른 접두사의 route는 거부한다.
+- `{name}`은 세그먼트 전체 하나만 허용하고 이름은 영문·숫자·`_`만 쓴다. `{proxy+}`, `*`, `$default`, `ANY`, `..`, 빈 세그먼트, 끝 슬래시는 거부한다.
+- Carelog의 `internal` 경로(예: `/internal/identity/claims`, `/api/v1/internal/...`)는 route로 등록하지 못한다. 이 API는 공개 경로만 받는다.
+- Carelog 핸들러가 `/api/v1`을 스스로 제거하도록 별도로 고치는 중이다. 그러므로 도메인 base path 매핑은 이 구성에서 필요 없다. API route는 Gateway가 보내는 주소(`/api/v1/...`)를 그대로 쓴다.
+
 ### 1.1 기본값과 안전 장치
 
 | 항목 | 값 | 이유 |
@@ -26,11 +40,11 @@
 | 패키지 | zip을 S3 경유 | Finance zip 약 72 MB |
 | SnapStart | 꺼짐 | 스냅샷에 초기화 중 적재된 비밀이 남을 수 있다 |
 | VPC | 꺼짐(`vpc_subnet_ids` 비어 있음) | NAT를 만들지 않는다 |
-| 경로 | 정확한 route만(`METHOD /api/v1/<path>`) | `ANY`, `$default`, `{proxy+}`, 와일드카드 거부 |
+| 경로 | 제품별 접두사(Finance `/finance/`, Carelog `/api/v1/`)로 시작하는 route만. 한 칸짜리 `{name}` 변수만 허용 | `ANY`, `$default`, `{proxy+}`, `*`, `..`, 빈 세그먼트, 끝 슬래시, `internal` 세그먼트 거부 |
 | 호출 권한 | route마다 1개, 그 API의 실행 ARN과 alias로 한정 | `*` principal과 API 전체 권한 없음 |
 | 실행 역할 | 권한 경계(`dev-boundary`) 적용, 정책은 관심사별 인라인, 자원은 정확한 ARN | 와일드카드 자원 없음(로그 그룹의 `:*`는 예외로 로그 스트림 범위) |
 | 비밀 | ARN과 읽기 권한만. 이 구성은 비밀 값을 받지 않는다 | 비밀 전달 방식 미해결 |
-| 환경변수 | 제품 루트의 비밀 아닌 이름 목록(`environment_allowed_keys`)에 있는 키만 허용. 목록 밖 키는 켜기 단계에서 거부. 값에 `://사용자:비밀번호@` 또는 JDBC `password=`가 있으면 허용된 키라도 거부(오류 메시지에 값을 출력하지 않음) | 이름과 패턴 검사는 비밀을 모두 잡지 못한다. 비밀이 아닌 모양의 값은 통과할 수 있다(알려진 한계) |
+| 환경변수 | 제품 루트의 비밀 아닌 이름 목록(`environment_allowed_keys`)에 있는 키만 허용. 목록 밖 키는 켜기 단계에서 거부. 값에 `://사용자:비밀번호@`(사용자 없는 `://:비밀번호@` 포함) 또는 JDBC `password=`·`pwd=`가 있으면 허용된 키라도 거부(오류 메시지에 값을 출력하지 않음) | 이름과 패턴 검사는 비밀을 모두 잡지 못한다. 비밀이 아닌 모양의 값은 통과할 수 있다(알려진 한계) |
 | 비밀 계정·리전 | 비밀 ARN과 DynamoDB 테이블 ARN은 이 스택의 계정과 리전과 같아야 한다. `?`, `*`, `..`, `//` 거부 | 다른 계정·리전 자원 읽기 차단(시험으로 확인) |
 | 비밀 이름 | `ranikun/dev/<제품>/` 접두사만 허용 | 다른 제품 비밀 읽기 차단(시험으로 확인) |
 | 동시성 | 필수 입력. PostgreSQL이면 `2 × reserved_concurrency ≤ db_connection_limit` | 연결 풀 2개 × 동시성이 DB 연결 예산을 넘지 않게 한다 |
@@ -63,9 +77,20 @@
 - 예약 동시성은 계정의 미예약 동시성 풀을 줄인다. 계정 한도 값은 확인하지 않았다(UNKNOWN).
 - 각 Lambda 인스턴스는 연결 풀 2개를 쓴다고 가정한다. 실제 풀 크기는 앱 설정으로 확인해야 한다(UNKNOWN).
 - API에 스로틀, 접근 로그, CORS 설정은 넣지 않았다. 브라우저 호출이 필요하면 별도 변경이 필요하다.
+- 로그 그룹 보존: 보존 방식은 Owner 미정이다(3절).
 - SnapStart: `snap_start = true`를 막는 승인 장치가 코드에 없다. 켜기 전 Owner 검토는 절차로만 막는다(알려진 한계).
 - 연결 예산: `2 pools × reserved_concurrency ≤ db_connection_limit`은 pools=2를 코드 상수로 가정한다. 앱 설정과 대조하지 않았고, 다른 제품과 ECS의 연결 합계는 보지 않는다.
 - 시험 범위: `terraform test`는 mock provider로 계획 값만 본다. 실제 IAM 평가, 실제 API Gateway 라우팅, 실제 Secrets Manager 조회는 확인하지 않았다.
+
+### 4.1 ARN 형식과 출처
+
+| ARN | 형식 | 출처 | 확인 상태 |
+|---|---|---|---|
+| lambda permission `source_arn` | `<api 실행 ARN>/$default/<METHOD><등록 경로>` (`{name}`은 그대로) | AWS Lambda 개발자 안내 "API Gateway에서 Lambda 호출"의 `arn:aws:execute-api:<region>:<acct>:<api-id>/<stage>/<METHOD>/` 형식(REST 예시) | 형식의 큰 틀만 확인. `$default` 대 `default` 표기와 HTTP API의 `{name}` 자리표시자 표기는 **실제 AWS에서 확인 필요** |
+| Gateway 호출 정책 `Resource` | `<api 실행 ARN>/$default/<METHOD><경로, {name}을 *로>` | 위와 같은 형식 + IAM 와일드카드 규칙 | 와일드카드 `*`가 `/`를 포함한다는 규칙은 이 세션에서 문서로 확인하지 못했다(**실제 AWS에서 확인 필요**). 대신 등록된 route가 없는 경로는 API에 도달하지 않으므로 정책 범위는 등록된 route 수준으로 제한된다 |
+
+- AWS 콘솔 문서 본문은 이 세션에서 열리지 않았다(동적 페이지). 위 "확인 필요" 항목은 단언하지 않는다.
+- 이 결정은 실제 호출 시험에서 확인해야 한다. 확인 전에는 켜지 않는다.
 
 ## 5. 켜기 전 필요한 것 (순서대로)
 
@@ -97,7 +122,7 @@
 
 ## 8. 검증(이번 변경)
 
-- `modules/product-lambda`: `terraform test` 21건 통과(mock provider, AWS 호출 0).
+- `modules/product-lambda`: `terraform test` 34건 통과(mock provider, AWS 호출 0). 경로·접두사·internal·끝 슬래시·{proxy+} 거부, 두 제품 실제 주소, 두 ARN 문자열, 계정정보 URL(사용자 없는 형태 포함), `pwd=`를 포함한다.
 - `environments/dev/finance-lambda`: `terraform test` 3건 통과.
 - `environments/dev/carelog-lambda`: `terraform test` 3건 통과.
 - 검수 수정 전후: 이전 HEAD에서는 ENCRYPTION_KEY, DATABASE_URL(계정정보 포함), 허용 키의 계정정보 URL이 모두 통과했다(시험이 "Missing expected failure"로 실패). 수정 후에는 모두 거부된다.
