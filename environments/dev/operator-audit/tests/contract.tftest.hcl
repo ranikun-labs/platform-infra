@@ -188,9 +188,9 @@ run "bucket_policy_limits_writers_readers_and_deletes" {
       ])
       && [for s in jsondecode(p.policy).Statement : s.Condition.StringNotEquals["aws:PrincipalArn"] if s.Sid == "DenyReadsExceptLogReader"] == ["arn:aws:iam::111122223333:role/example/ExampleLogReader"]
       && [for s in jsondecode(p.policy).Statement : endswith(s.Condition.StringNotEquals["aws:SourceArn"], key == "access" ? "trail/dev-devai-operator-access" : "trail/dev-devai-permission-changes") if s.Sid == "DenyWritesExceptThisTrail"] == [true]
-      && [for s in jsondecode(p.policy).Statement : !can(s.Condition) && toset(s.Action) == toset(["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention"]) if s.Sid == "DenyDeleteAndLockBypass"] == [true]
+      && [for s in jsondecode(p.policy).Statement : !can(s.Condition) && toset(s.Action) == toset(["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention", "s3:PutObjectRetention", "s3:PutObjectLegalHold"]) if s.Sid == "DenyDeleteAndLockBypass"] == [true]
     )])
-    error_message = "Everyone but the trail must be denied writing, everyone but the reader reading, and everyone deleting or bypassing the lock."
+    error_message = "Everyone but the trail must be denied writing, everyone but the reader reading, and everyone deleting, changing or bypassing the lock."
   }
 }
 

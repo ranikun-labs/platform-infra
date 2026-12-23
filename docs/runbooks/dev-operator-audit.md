@@ -14,7 +14,8 @@
 두 기록은 서로 다른 비공개 S3 버킷에 저장한다.
 
 - 공개 차단, 버전 관리, 기본 암호화(SSE-S3), 암호화 통신 강제, 파일 무결성 검증을 켠다.
-- 정해진 추적만 파일을 쓸 수 있고, 지정한 역할 하나만 파일을 읽을 수 있다. 삭제와 잠금 우회는 모두 막는다.
+- 정해진 추적만 파일을 쓸 수 있고, 지정한 역할 하나만 파일을 읽을 수 있다.
+- 평상시 삭제를 막는다. 관리자의 정책 변경까지 막지는 못하며, 그 변경은 권한 기록에 남는다.
 - 삭제 잠금은 1일, 관리 모드(`GOVERNANCE`)다. 코드에 상수로 고정했다. 기간을 늘리려면 코드 변경, 검수, 별도 승인이 필요하다.
 - 보존 기간이 지난 파일은 지워진 표시가 붙고, 이전 버전은 하루 뒤부터 삭제된다. 실제 삭제는 며칠 늦을 수 있다.
 
@@ -72,8 +73,8 @@
 | 시험용 정책 변경 | 권한 기록에 있다 |
 | 읽기로 지정하지 않은 역할로 기록 파일 열기 | 거부된다 |
 | 기록 파일 1개 삭제 시도(버전 지정) | 거부된다 |
-| `aws cloudtrail get-trail-status`(추적마다) | `IsLogging`이 true이고 전달 오류가 없다 |
-| `aws cloudtrail validate-logs`(추적마다, 첫 검증 파일이 생긴 뒤) | 오류 0 |
+| 적용 직후와 첫 파일 도착 뒤 `aws cloudtrail get-trail-status`(추적마다) | `IsLogging`이 true이고 `LatestDeliveryError`와 `LatestDigestDeliveryError`가 **둘 다** 없다 |
+| `aws cloudtrail validate-logs`(추적마다, 첫 검증 파일이 생긴 뒤). **기록을 읽을 역할로 실행**한다. 다른 역할은 파일을 읽지 못해 실패한다 | 오류 0 |
 | 기록 안의 값 확인 | 이메일 원문, 비밀번호 해시, 토큰이 없다 |
 
 이용자의 정상 요청이 한 건이라도 접근 기록에 남으면 필터를 고치기 전에 이용자를 받지 않는다.
@@ -91,6 +92,27 @@
 | 기록을 읽을 역할이 바뀜 | `TF_VAR_log_reader_role_name`을 새 이름으로 바꿔 plan·apply |
 
 위 네 가지는 모두 변경만 있고 삭제가 0개여야 한다. 이미 쌓인 파일은 보존 기간까지 남는다.
+
+### plan이 멈춰 Terraform으로 기록을 멈출 수 없을 때
+
+서비스 역할이나 읽기 역할을 찾지 못하면 plan이 멈춘다. 그동안 기록을 급히 멈춰야 하면 아래 순서로 한다.
+
+1. Owner 승인을 받는다. 멈출 추적, 사유, 시각을 남긴다.
+2. 승인된 추적 하나만 멈춘다. 추적은 서울 리전에 있다.
+
+   ```bash
+   aws cloudtrail stop-logging --region ap-northeast-2 --name dev-devai-operator-access
+   aws cloudtrail get-trail-status --region ap-northeast-2 --name dev-devai-operator-access --query IsLogging
+   ```
+
+   권한 기록이면 이름을 `dev-devai-permission-changes`로 바꾼다. 결과가 `false`여야 한다.
+
+3. Terraform 값을 실제 상태에 맞춘다. 접근 기록은 `TF_VAR_access_logging_enabled=false`, 권한 기록은 `TF_VAR_permission_logging_enabled=false`다. 맞추지 않으면 다음 적용이 기록을 다시 켠다.
+4. 역할 이름을 바로잡고 plan을 다시 만든다. 추적의 기록 상태에는 변경이 없고 삭제가 0개여야 한다.
+5. 원인을 고친 뒤 값을 `true`로 되돌려 plan·apply 하고, `IsLogging`이 `true`인지 확인한다.
+
+### 완전히 없애기
+
 완전히 없애는 일은 스위치로 할 수 없다. 별도 승인과 코드 변경이 필요하다.
 
 ## 근거
