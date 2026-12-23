@@ -91,6 +91,10 @@ jobs:
         if: matrix.root == 'github-terraform-apply'
         working-directory: .
         run: python3 -I -m unittest discover -s .github/scripts -p 'test_check_dev_github_settings_environment.py' -v
+      - name: GitHub settings repo list guard tests
+        if: matrix.root == 'github-repo-settings'
+        working-directory: .
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_github_settings_repo_list.py' -v
       - name: Run Python contract tests (Quick Tunnel jq equivalence, shared fixture)
         if: matrix.root == 'platform'
         working-directory: .
