@@ -121,6 +121,7 @@ class ReleaseScriptTest(unittest.TestCase):
             "CALLER_REF": "refs/heads/dev",
             "EVENT_NAME": "push",
             "WORKFLOW_SHA": HEAD_SHA,
+            "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
             "HOME": str(self.tmp),
         }
         env.update(extra)
@@ -435,6 +436,14 @@ class ReleaseScriptTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertEqual(self.calls(), [])
 
+    def test_workflow_repository_must_be_platform_infra_or_refuse(self):
+        for value in ("", "ranikun-labs/other-repo"):
+            with self.subTest(value=value):
+                proc = self.run_script("release.sh", self.happy_script(), WORKFLOW_REPOSITORY=value)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("workflow repository", proc.stderr)
+                self.assertEqual(self.calls(), [])
+
     def test_checked_out_scripts_must_be_the_reusable_workflow_commit(self):
         proc = self.run_script("release.sh", self.happy_script(), WORKFLOW_SHA="0" * 40)
         self.assertNotEqual(proc.returncode, 0)
@@ -454,7 +463,14 @@ class ReleaseScriptTest(unittest.TestCase):
         for job in ("release", "rollback"):
             self.assertIn("environment", jobs[job])
             self.assertEqual(jobs[job]["needs"], "gate")
-        self.assertIn("ref: ${{ github.workflow_sha }}", text)
+        # The reusable workflow's own commit comes from the job context. github.workflow_sha is the caller's context.
+        self.assertNotIn("github.workflow_sha", text)
+        self.assertIn("ref: ${{ job.workflow_sha }}", text)
+        self.assertIn("WORKFLOW_SHA: ${{ job.workflow_sha }}", text)
+        self.assertIn("WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}", text)
+        self.assertNotIn("platform_infra_read_token", text)
+        for name in ("gate", "release", "rollback"):
+            self.assertIn("WORKFLOW_REPOSITORY", text)
 
     # ---- helpers and static checks
 

@@ -44,6 +44,9 @@ validate_gate() {
   [[ "${CALLER_REF:-}" == "refs/heads/dev" ]] || die "caller ref must be refs/heads/dev"
   [[ "${EVENT_NAME:-}" == "push" ]] || die "caller event must be push"
   # The checked-out scripts must be the commit of the reusable workflow that is running (no caller-chosen old scripts).
+  # job.workflow_repository is the repository that defines the running reusable workflow. Empty or other is refused.
+  [[ "${WORKFLOW_REPOSITORY:-}" == "ranikun-labs/platform-infra" ]] \
+    || die "workflow repository must be ranikun-labs/platform-infra"
   [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "workflow SHA is missing or invalid"
   [[ "$(git -C "$LAMBDA_ROOT" rev-parse HEAD 2>/dev/null || true)" == "$WORKFLOW_SHA" ]] \
     || die "checked-out scripts are not the reusable workflow commit"
