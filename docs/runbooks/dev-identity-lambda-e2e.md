@@ -60,7 +60,7 @@
 - 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
 - 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
 - 실행 설정: `lambda_memory_mb`, `lambda_timeout_seconds`, `lambda_reserved_concurrency`, `account_status_clock_skew_seconds`, `log_retention_days`
-- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `dev_ai_signup_enabled`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
+- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `dev_ai_signup_enabled`, `dev_ai_google`, `dev_ai_terms`, `dev_ai_privacy_notice_version`, `dev_ai_disconnect_audience`, `dev_ai_password_reset`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
 - `aws_account_id`는 스크립트가 넣으므로 tfvars에 쓰지 않는다. `aws_region`은 tfvars에서 준다.
 
 `permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 plan하지 말고 먼저 운영 세션에 요청한다.
@@ -166,6 +166,22 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - 브라우저 호출이다. FE가 POST에 Authorization 헤더와 JSON을 실어 보내고 credentials는 omit이라 교차 Origin preflight(OPTIONS)가 필요하다.
   - 근거: platform-services `DevAiDisconnectHttpConfiguration.java:62-83`(OPTIONS permitAll), `DevAiDisconnectDynamoFlowTest.java:318-330`, oh-my-ai-fe `disconnect-handoff.ts:180-199`.
 - 앱 쪽 보안 계약 검증 전에는 켜지 않는다. Open Beta 전 활성화 조건이다.
+
+### 9-2-1. 약관·Google·비밀번호 재설정 입력 (RPL-557, RPL-631)
+
+모두 기본은 비움 또는 꺼짐이다. 기본값이면 환경변수와 경로가 바뀌지 않는다. 형식 규칙은 platform-services `324c4172`의 `TermsCatalog`와 설정 클래스를 따른다.
+
+| 변수 | 값 형식 | 넣거나 켜면 |
+|---|---|---|
+| `dev_ai_terms` | `버전\|yyyy-MM-dd\|reagree` 또는 `버전\|yyyy-MM-dd\|notice`. 여러 개는 오래된 순서로 `;`로 잇는다. 예: `1.0\|2026-01-01\|reagree` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_TERMS`. 지난 버전은 지우지 않는다 |
+| `dev_ai_privacy_notice_version` | 영문·숫자·`.`·`_`·`-` 1~32자 | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION`. 약관과 함께 넣거나 함께 비운다 |
+| `dev_ai_disconnect_audience` | 정확히 `devai-identity-disconnect` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE`. 경로는 추가되지 않는다 |
+| `dev_ai_password_reset` | `{ enabled = true, daily_mail_limit = <1 이상 정수> }` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_ENABLED`, `_DAILYMAILLIMIT`와 경로 4개 |
+| `dev_ai_google.enabled` | `true` | 기존 Google 환경변수와 경로 10개(`google/signup` 계열 6개, `consent/email-code` 계열 4개) |
+
+- 가입(`dev_ai_signup_enabled`)을 켜려면 약관과 고지 버전이 필요하다. Google을 켜려면 여기에 `dev_ai_disconnect_audience`도 필요하다. 빠지면 plan이 실패한다.
+- 약관 버전은 웹 화면이 보내는 버전과 같아야 한다. 시행일(한국 시간 0시) 전이면 서버가 가입을 503으로 막는다. 이 둘은 plan이 확인하지 못한다.
+- 켤 때 기존 경로의 주소는 바뀌지 않는다. **끌 때는 추가됐던 경로가 삭제되므로 `scripts/dev-terraform`이 멈춘다.** 경로 삭제 없이 바로 끄려면 `api_route_keys`에 기본 18개와 추가됐던 경로를 함께 적고 스위치만 끈다. 경로는 남고 서버가 그 기능을 닫는다.
 
 ### 9-3. plan에서 예상되는 변경 (실제 plan은 Owner 승인 자격 증명으로 실행, 현재 NOT_RUN)
 

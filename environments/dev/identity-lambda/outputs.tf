@@ -21,6 +21,6 @@ output "frontend_origins" {
 }
 
 output "route_keys" {
-  description = "Effective exact API route keys (api_route_keys plus the disconnect/handoff route when disconnect_enabled)."
+  description = "Effective exact API route keys (api_route_keys plus the routes added by disconnect_enabled, dev_ai_google.enabled and dev_ai_password_reset.enabled)."
   value       = var.identity_lambda_enabled ? sort(tolist(local.route_keys)) : []
 }
