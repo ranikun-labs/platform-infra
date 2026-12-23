@@ -194,16 +194,162 @@ run "off_with_identity_name_creates_nothing" {
   }
 }
 
-run "on_without_boundary_fails_the_plan" {
+run "boundary_of_another_account_fails_the_plan" {
   command = plan
 
   variables {
-    devai_grant_operator_enabled                = true
-    devai_grant_operator_trusted_principal_arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
-    devai_grant_aurora_host                     = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
-    devai_grant_aurora_database                 = "app"
+    devai_grant_operator_permissions_boundary_arn = "arn:aws:iam::999988887777:policy/dev-boundary/dev-platform-devai-grant-operator"
+    devai_grant_operator_enabled                  = true
+    devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
+    devai_grant_aurora_host                       = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+    devai_grant_aurora_database                   = "app"
+    devai_grant_operator_identity_table_name      = "test-dev-identity"
+    devai_grant_operator_email_hmac_secret_arn    = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"
   }
 
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+# RPL-557: this is how DEV runs. Account-specific inputs are empty and the plan reads them from AWS.
+run "empty_inputs_are_read_from_aws" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
+  assert {
+    condition     = length(aws_iam_role.devai_grant_operator) == 1 && length(aws_iam_role_policy.devai_grant_operator) == 1 && toset(keys(aws_ssm_parameter.devai_grant)) == toset(["aws-account-id", "operator-role-arn", "region", "account-status-table", "handoff-table", "identity-table"])
+    error_message = "With the switch and the identity table name only, 8 resources must be planned: role, policy and 6 parameters (no Aurora pair)."
+  }
+  assert {
+    condition     = jsondecode(aws_iam_role.devai_grant_operator[0].assume_role_policy).Statement[0].Principal.AWS == ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"] && aws_iam_role.devai_grant_operator[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
+    error_message = "Trust and boundary must be exactly the looked-up role and the operator boundary."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.devai_grant_operator[0].policy).Statement : s.Resource if s.Sid == "EmailIndexKeyRead"] == [["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123"]] && length(regexall("aurora", aws_iam_role_policy.devai_grant_operator[0].policy)) == 0
+    error_message = "The secret read must name the looked-up secret, and no Aurora parameter may be readable."
+  }
+  assert {
+    condition     = data.aws_iam_roles.devai_grant_admin_sso[0].path_prefix == "/aws-reserved/sso.amazonaws.com/" && can(regex(data.aws_iam_roles.devai_grant_admin_sso[0].name_regex, "AWSReservedSSO_TestAdmin_0123456789abcdef")) && !can(regex(data.aws_iam_roles.devai_grant_admin_sso[0].name_regex, "AWSReservedSSO_TestReadOnly_0123456789abcdef"))
+    error_message = "The lookup must cover admin SSO roles only."
+  }
+}
+
+run "lookup_without_an_admin_role_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = [] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "lookup_with_two_admin_roles_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef", "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_OtherAdmin_0123456789abcdef"] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "lookup_of_another_account_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = ["arn:aws:iam::999988887777:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "lookup_of_a_non_sso_role_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = ["arn:aws:iam::111122223333:root"] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
+  expect_failures = [aws_iam_role.devai_grant_operator]
+}
+
+run "aurora_host_without_database_fails_the_plan" {
+  command = plan
+  variables {
+    devai_grant_operator_enabled             = true
+    devai_grant_operator_identity_table_name = "test-dev-identity"
+    devai_grant_aurora_host                  = "dev-shared.cluster-example.ap-northeast-2.rds.amazonaws.com"
+  }
+  override_data {
+    target = data.aws_iam_roles.devai_grant_admin_sso[0]
+    values = { arns = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"] }
+  }
+  override_data {
+    target = data.aws_iam_policy.devai_grant_boundary[0]
+    values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator" }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-email-hmac-key-AbC123" }
+  }
   expect_failures = [aws_iam_role.devai_grant_operator]
 }
 
@@ -299,9 +445,13 @@ run "access_helper_rejects_unsupported_condition" {
   expect_failures = [var.policy_json]
 }
 
-# The email HMAC secret ARN is required when on (fail closed), exact, and in this DEV region and account.
-run "on_without_email_hmac_secret_fails_the_plan" {
+# The email HMAC secret ARN is exact and in this DEV region and account, given or looked up.
+run "looked_up_email_hmac_secret_of_another_name_fails_the_plan" {
   command = plan
+  override_data {
+    target = data.aws_secretsmanager_secret.devai_grant_email_hmac[0]
+    values = { arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/devai-signing-key-AbC123" }
+  }
   variables {
     devai_grant_operator_enabled                  = true
     devai_grant_operator_trusted_principal_arns   = ["arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_TestAdmin_0123456789abcdef"]
