@@ -53,7 +53,8 @@ variables {
   db_connection_limit       = 20
   secret_arns               = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
   secret_delivery_ready     = true
-  route_keys                = ["GET /api/v1/finance/health", "POST /api/v1/finance/transactions"]
+  route_path_prefix         = "/finance/"
+  route_keys                = ["GET /finance/journals/{journalId}", "POST /finance/journals/{journalId}/delete"]
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
 }
 
@@ -86,7 +87,7 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "Every route must use AWS_IAM authorization."
   }
   assert {
-    condition     = !contains([for r in aws_apigatewayv2_route.this : r.route_key], "$default") && !contains([for r in aws_apigatewayv2_route.this : r.route_key], "ANY /api/v1/finance/health")
+    condition     = !contains([for r in aws_apigatewayv2_route.this : r.route_key], "$default") && !contains([for r in aws_apigatewayv2_route.this : r.route_key], "ANY /finance/journals/{journalId}")
     error_message = "No $default or ANY route may exist."
   }
   assert {
@@ -114,8 +115,8 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "Invoke permission must be principal apigateway.amazonaws.com with one exact route source each (no * principal, no full-API source)."
   }
   assert {
-    condition     = strcontains(aws_lambda_permission.api["GET /api/v1/finance/health"].source_arn, "/$default/GET/api/v1/finance/health")
-    error_message = "Per-route source ARN must name the exact method and path."
+    condition     = aws_lambda_permission.api["GET /finance/journals/{journalId}"].source_arn == "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/GET/finance/journals/{journalId}"
+    error_message = "Permission source ARN must be the route path as registered, with {journalId} kept literally."
   }
   assert {
     condition     = !strcontains(aws_iam_role_policy.logs[0].policy, "\"*\"") && !strcontains(aws_iam_role_policy.logs[0].policy, "\"Resource\":\"*\"")
@@ -134,8 +135,8 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "DynamoDB grants and the VPC managed policy stay off unless configured."
   }
   assert {
-    condition     = strcontains(output.gateway_invoke_policy_json, "execute-api:Invoke") && strcontains(output.gateway_invoke_policy_json, "/$default/GET/api/v1/finance/health") && !strcontains(output.gateway_invoke_policy_json, "\"*\"")
-    error_message = "Gateway invoke output must list only the exact route ARNs."
+    condition     = strcontains(output.gateway_invoke_policy_json, "execute-api:Invoke") && strcontains(output.gateway_invoke_policy_json, "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/GET/finance/journals/*\"") && strcontains(output.gateway_invoke_policy_json, "/$default/POST/finance/journals/*/delete\"") && !strcontains(output.gateway_invoke_policy_json, "{journalId}") && !strcontains(output.gateway_invoke_policy_json, "\"*\"")
+    error_message = "Gateway invoke output must name each route with {name} slots replaced by * and no bare wildcard resource."
   }
 }
 
@@ -376,4 +377,160 @@ run "dynamodb_step_reuses_the_same_module" {
     condition     = !strcontains(aws_iam_role_policy.dynamodb[0].policy, "\"*\"") && strcontains(aws_iam_role_policy.dynamodb[0].policy, "table/finance-dev-ledger")
     error_message = "DynamoDB grant must name the exact table with no wildcard."
   }
+}
+
+# RPL-643 review fix (route paths): real Gateway-facing addresses, per-product prefix, one-segment {name} variables.
+# Source ARN keeps the registered path (literal {name}); Gateway policy ARN replaces each {name} with *.
+run "carelog_real_addresses_are_accepted" {
+  command = apply
+
+  variables {
+    enabled           = true
+    route_path_prefix = "/api/v1/"
+    route_keys        = ["GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}", "POST /api/v1/relations/{relationPublicId}/journals"]
+  }
+
+  assert {
+    condition     = aws_lambda_permission.api["GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}"].source_arn == "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/GET/api/v1/relations/{relationPublicId}/journals/{journalPublicId}"
+    error_message = "Carelog permission source ARN must keep the registered path literally."
+  }
+  assert {
+    condition     = strcontains(output.gateway_invoke_policy_json, "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/GET/api/v1/relations/*/journals/*\"") && strcontains(output.gateway_invoke_policy_json, "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/POST/api/v1/relations/*/journals\"")
+    error_message = "Carelog Gateway policy ARNs must replace each {name} with *."
+  }
+}
+
+run "route_under_other_prefix_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /api/v1/finance/health"]
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "carelog_internal_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled           = true
+    route_path_prefix = "/api/v1/"
+    route_keys        = ["GET /api/v1/internal/identity/claims"]
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "prefix_without_trailing_slash_is_rejected" {
+  command = plan
+
+  variables {
+    route_path_prefix = "finance"
+  }
+
+  expect_failures = [var.route_path_prefix]
+}
+
+run "proxy_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/{proxy+}"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "trailing_slash_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/journals/"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "empty_segment_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance//journals"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "dot_dot_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/journals/../x"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "star_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/journals/*"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "default_token_route_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/$default"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+run "path_variable_with_hyphen_is_rejected" {
+  command = plan
+
+  variables {
+    enabled    = true
+    route_keys = ["GET /finance/journals/{journal-id}"]
+  }
+
+  expect_failures = [var.route_keys]
+}
+
+# RPL-643 review fix (MINOR): URL passwords without a user name, and pwd= in JDBC style.
+run "userless_url_password_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { FINANCE_DB_URL = "jdbc:postgresql://:hunter2@db.internal:5432/finance" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "pwd_param_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { FINANCE_DB_URL = "jdbc:postgresql://db.internal:5432/finance?user=app&pwd=hunter2" }
+  }
+
+  expect_failures = [var.environment]
 }

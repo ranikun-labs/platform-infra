@@ -54,7 +54,12 @@ locals {
   })
 
   # Route ARN in the HTTP API format: <execution ARN>/<stage>/<METHOD><path>. Stage is $default.
-  route_arn = local.on == 1 ? { for k in var.route_keys : k => "${local.api_exec}/$default/${split(" ", k)[0]}${split(" ", k)[1]}" } : {}
+  # Two ARNs per route (shape from the Lambda API Gateway doc: <api>/<stage>/<METHOD>/<path>; placeholder form for
+  # {name} is NOT confirmed in docs, see docs/product-lambda.md section 4.1):
+  #   source ARN (lambda permission): the route path as registered, {name} kept literally.
+  #   policy ARN (Gateway invoke):    the request path that the caller sends, so every {name} slot is *.
+  route_source_arn = local.on == 1 ? { for k in var.route_keys : k => "${local.api_exec}/$default/${split(" ", k)[0]}${split(" ", k)[1]}" } : {}
+  route_policy_arn = local.on == 1 ? { for k in var.route_keys : k => "${local.api_exec}/$default/${split(" ", k)[0]}${join("/", [for s in split("/", split(" ", k)[1]) : can(regex("^\\{[A-Za-z_][A-Za-z0-9_]*\\}$", s)) ? "*" : s])}" } : {}
 
   gateway_invoke_policy = local.on == 1 ? jsonencode({
     Version = "2012-10-17"
@@ -62,7 +67,7 @@ locals {
       Sid      = "InvokeProductRoutesOnly"
       Effect   = "Allow"
       Action   = ["execute-api:Invoke"]
-      Resource = sort(values(local.route_arn))
+      Resource = sort(values(local.route_policy_arn))
     }]
   }) : null
 }
@@ -174,6 +179,16 @@ resource "aws_lambda_function" "this" {
 
   lifecycle {
     precondition {
+      # Every route sits under this product's Gateway-facing prefix (finance /finance/, carelog /api/v1/).
+      condition     = alltrue([for k in var.route_keys : startswith(split(" ", k)[1], var.route_path_prefix)])
+      error_message = "Every route must start with route_path_prefix (${var.route_path_prefix})."
+    }
+    precondition {
+      # The internal API lives outside the public prefix and must never be registered on the public HTTP API.
+      condition     = alltrue([for k in var.route_keys : !contains(split("/", trimprefix(split(" ", k)[1], var.route_path_prefix)), "internal")])
+      error_message = "A route must not contain an internal path segment."
+    }
+    precondition {
       # Allowlist of non-secret names, set by the product root. Names only appear in the error; values never do.
       condition     = alltrue([for k in keys(var.environment) : contains(var.environment_allowed_keys, k)])
       error_message = "An environment name is not on environment_allowed_keys. Only the product root's non-secret list is accepted (values are not shown)."
@@ -253,5 +268,5 @@ resource "aws_lambda_permission" "api" {
   function_name = aws_lambda_function.this[0].function_name
   qualifier     = aws_lambda_alias.live[0].name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = local.route_arn[each.value]
+  source_arn    = local.route_source_arn[each.value]
 }

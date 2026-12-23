@@ -114,7 +114,7 @@ variable "environment" {
     error_message = "environment names must not look like secrets. Names are checked here; values are not shown."
   }
   validation {
-    condition     = alltrue([for v in values(var.environment) : !can(regex("://[^/\\s@]+:[^/\\s@]*@", v)) && !can(regex("(?i)password=", v))])
+    condition     = alltrue([for v in values(var.environment) : !can(regex("://[^/\\s@]*:[^/\\s@]+@", v)) && !can(regex("(?i)(password|pwd)=", v))])
     error_message = "An environment value contains credentials (URL user:password@ or JDBC password=). Values are not shown. Read secrets through secret_arns, never as environment values."
   }
 }
@@ -197,16 +197,29 @@ variable "dynamodb_table_arns" {
   }
 }
 
+variable "route_path_prefix" {
+  description = "Path prefix every route must start with, as the Gateway forwards it upstream. Finance: /finance/ (Gateway strips /api). Carelog: /api/v1/ (Gateway passes /api/** through). Pinned by the product root."
+  type        = string
+  validation {
+    condition     = can(regex("^/[a-z0-9]+(/[a-z0-9]+)*/$", var.route_path_prefix))
+    error_message = "route_path_prefix must look like /finance/ or /api/v1/ (lowercase segments, leading and trailing slash)."
+  }
+}
+
 variable "route_keys" {
-  description = "Exact route keys, for example GET /api/v1/finance/health. Each route gets AWS_IAM authorization. No ANY, $default, {proxy+} or wildcards."
+  description = "Exact route keys, for example GET /finance/journals/{journalId}. A segment is a literal or one whole {name} variable. No ANY, $default, {proxy+}, *, .., empty segments or trailing slash. The prefix and the internal segment are checked on the function (route_path_prefix)."
   type        = set(string)
   validation {
     condition     = length(var.route_keys) > 0
     error_message = "route_keys must list at least one exact route."
   }
   validation {
-    condition     = alltrue([for k in var.route_keys : can(regex("^(GET|POST|PUT|PATCH|DELETE|OPTIONS) /api/v1/[A-Za-z0-9_./-]+$", k))])
-    error_message = "Each route key must be 'METHOD /api/v1/<exact path>' with METHOD in GET, POST, PUT, PATCH, DELETE, OPTIONS. No braces, ANY, $default or wildcards."
+    condition     = alltrue([for k in var.route_keys : can(regex("^(GET|POST|PUT|PATCH|DELETE|OPTIONS) /([A-Za-z0-9_.-]+|\\{[A-Za-z_][A-Za-z0-9_]*\\})(/([A-Za-z0-9_.-]+|\\{[A-Za-z_][A-Za-z0-9_]*\\}))*$", k))])
+    error_message = "Each route key must be 'METHOD /path' with METHOD in GET, POST, PUT, PATCH, DELETE, OPTIONS. A segment is a literal or one whole {name}. No {proxy+}, ANY, $default, *, empty segments or trailing slash."
+  }
+  validation {
+    condition     = alltrue([for k in var.route_keys : !strcontains(k, "..") && !can(regex("/\\.(/|$)", k))])
+    error_message = "Route keys must not contain .. or a . segment."
   }
 }
 
