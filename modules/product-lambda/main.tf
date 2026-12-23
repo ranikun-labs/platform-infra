@@ -187,7 +187,7 @@ resource "aws_lambda_function" "this" {
   s3_bucket        = var.artifact_s3_bucket
   s3_key           = var.artifact_s3_key
   source_code_hash = var.artifact_source_code_hash
-  # Code ownership: the deploy procedure (docs/dev-release-pipeline.md) moves code and publishes versions. Terraform
+  # Code ownership: the Lambda deploy procedure (RPL-647, PR #147, not yet merged) moves code and publishes versions. Terraform
   # sets the first artifact only; later changes here would fight the deploy tool.
 
   # Off by default: a snapshot can keep secrets loaded during init.
@@ -271,7 +271,7 @@ resource "aws_lambda_function" "this" {
 resource "aws_lambda_alias" "live" {
   count            = local.on
   name             = "live"
-  description      = "API traffic target. Moved by the deploy procedure (docs/dev-release-pipeline.md), not by Terraform after creation."
+  description      = "API traffic target. Moved by the Lambda deploy procedure (RPL-647), not by Terraform after creation."
   function_name    = aws_lambda_function.this[0].function_name
   function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)
 

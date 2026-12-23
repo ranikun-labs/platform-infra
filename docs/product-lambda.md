@@ -64,7 +64,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 ## 3. 되돌리는 순서
 
 1. 호출 경로 먼저: Gateway의 제품 경로를 ECS로 되돌린다. (Gateway 변경, 별도 승인)
-2. 버전 되돌리기: 생성 후 alias와 코드는 배포 절차(`docs/dev-release-pipeline.md`)가 소유한다. Terraform은 `ignore_changes`로 두므로 `alias_version`을 바꿔 apply해도 alias는 움직이지 않는다. 이전 게시 버전으로의 이동은 배포 절차로 한다.
+2. 버전 되돌리기: 생성 후 alias와 코드는 Lambda 배포 절차(RPL-647, PR #147 병합 전)가 소유한다. Terraform은 `ignore_changes`로 두므로 `alias_version`을 바꿔 apply해도 alias는 움직이지 않는다. 이전 게시 버전으로의 이동은 배포 절차로 한다.
 3. 기능 끄기: `enabled = false`로 apply하면 함수, API, 실행 역할과 **CloudWatch 로그 그룹도 삭제된다**. 1번과 2번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
    - 로그가 필요하면(장애 조사, 감사) `enabled = false`를 하지 않는다. 함수를 끄는 대신 1번(Gateway 복귀)만 하고 로그 그룹을 남긴다.
    - 로그 보존 방식(보존 기간, 내보내기, 삭제 전 보관)은 **Owner 미정**이다. 정해질 때까지 로그 그룹을 지우는 apply는 승인 없이 하지 않는다.
@@ -181,7 +181,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 
 **앱으로 전달.** 모듈은 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`(= `db_pool_size`), `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0`, `SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT=60000`을 설정한다. 이 값들은 설정 값이며 측정 결과가 아니다. 앱 쪽 설정(`lambda` 프로파일의 minimum-idle 0, idle-timeout 60초)과 `SPRING_DATASOURCE_HIKARI_*` 우선 규칙은 검수 보고로 전해 받은 내용이고, 이 저장소에서 대조하지 않았다(**UNKNOWN until checked**).
 
-**URL 계약.** PostgreSQL이면 루트가 연결 주소를 검사한다. Finance는 `FINANCE_DB_URL`, Carelog는 `SPRING_DATASOURCE_URL`에 `sslmode=verify-full`과 `sslrootcert=/run/rds-ca.pem`이 query parameter로 있어야 하며, 없으면 plan이 실패한다. 값은 오류에 출력하지 않는다. CA 경로는 ECS Carelog의 `database_tls` 기본값과 같다. Finance ZIP 안의 CA 경로는 Finance Writer가 Carelog와 같은 방식으로 정하는 중이므로, 그 결과가 `/run/rds-ca.pem`과 다르면 이 검사를 함께 고친다(**UNKNOWN**).
+**URL 계약.** PostgreSQL이면 루트가 연결 주소를 검사한다. Finance는 `FINANCE_DB_URL`, Carelog는 `SPRING_DATASOURCE_URL`에 `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`이 query parameter로 있어야 하며, 없으면 plan이 실패한다. 값은 오류에 출력하지 않는다. CA 경로는 Lambda ZIP 루트의 `rds-ca.pem`을 `/var/task/rds-ca.pem`으로 읽는 것으로 확정했다(Carelog `lambda/resources/application-lambda.yml`, Finance `ProtectedValueEnvironmentPostProcessor.kt`). `/run/rds-ca.pem`은 ECS 전용이라 Lambda 루트는 거부한다(시험 있음). ECS 루트(`environments/dev/carelog`)의 `database_tls` 기본값은 바꾸지 않았다.
 
 **Scale-to-Zero와의 관계.** Aurora는 min 0 ACU에서 유휴 시간(900초) 뒤 멈춘다. 연결이 남아 있으면 멈추지 못한다. 최소 유휴 0은 풀이 미리 연결을 만들어 두지 않게 한다. 하지만 최소 유휴 0만으로는 연결이 바로 닫히지 않는다. 그래서 유휴 타임아웃 60초를 함께 둔다(Hikari가 60초 유휴 뒤 연결을 닫는다). 다만 Lambda는 호출 사이에 실행 환경을 얼리므로(freeze), 타임아웃 시계는 실행 환경이 깨어 있는 동안만 돈다. 얼어 있는 동안 열린 연결이 Aurora 자동 중지를 막는지는 **실측 항목(UNKNOWN)**이다. 시험 계획 11절에서 측정한다.
 
@@ -202,6 +202,6 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | DB 연결 | 시험 계정으로 health 경로 호출, 연결 수 측정 | 시작 실패 0, 연결 수 ≤ `db_connection_limit` | 연결 예산 초과, Aurora 재개 실패 | DEV DB 접속 시험 |
 | 사용자 격리 | 시험 사용자 두 명(시험 데이터)으로 각자 자기 데이터만 읽는지, 상대 ID 호출이 거부되는지 | 교차 접근 0건 | 교차 접근 1건이라도 발생 → 즉시 함수 끄기(3절 순서) | 시험 사용자 생성 |
 | 비용 | 시험 기간 Lambda 요청·시간·로그, VPC 엔드포인트 비용을 비용 도구로 확인 | 예상 대비 기록 완료. 금액은 측정 후 기록(NOT_MEASURED) | 예산 알람 초과 | 비용 한도 승인 |
-| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) 배포 절차(`docs/dev-release-pipeline.md`)로 alias를 이전 버전으로 옮겨 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
+| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) Lambda 배포 절차(RPL-647, PR #147 병합 전)로 alias를 이전 버전으로 옮겨 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
 
 **Owner 승인 목록 (실행 전).** DEV 계정에 apply, 시험 계정·시험 사용자 생성, Gateway 라우팅 연결, 비용 한도, Aurora 접속 허용(보안 그룹 규칙), VPC 엔드포인트 생성(고정 비용).
