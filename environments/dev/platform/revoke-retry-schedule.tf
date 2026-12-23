@@ -1,7 +1,7 @@
 # RPL-448 M-20, second part (platform-v2-auth-contract.md §17.2.c.1): EventBridge Scheduler calls the existing OAuth
 # Lambda every 15 minutes so that token revocations that did not finish are found and finished.
 # The first part (GSI revoke-retry-index and the Query grant) is m20_revoke_retry_enabled in dynamodb-platform.tf.
-# Default OFF: nothing is planned. Enablement order and rollback: docs/runbooks/dev-oauth-revoke-retry.md.
+# Variable defaults are OFF; DEV turns it on in dev-pinned.tfvars. Enablement order and rollback: docs/runbooks/dev-oauth-revoke-retry.md.
 #
 # No new function, queue, SNS topic or table. The function itself is deployed by oh-my-ai (server/deploy), not by Terraform.
 
@@ -17,7 +17,7 @@ variable "m20_revoke_retry_schedule_enabled" {
 }
 
 variable "m20_revoke_retry_schedule_active" {
-  description = "RPL-448 M-20: true starts the 15-minute calls. Default false keeps the schedule DISABLED. Set true only after the OAuth function with the scheduled entry is deployed with OAUTH_REVOKE_RETRY_ENABLED=true and checked (runbook). Set back to false to pause without deleting anything."
+  description = "RPL-448 M-20: true starts the 15-minute calls. Default false keeps the schedule DISABLED. Set true only after the OAuth function with the scheduled entry is deployed (runbook). While its switch OAUTH_REVOKE_RETRY_ENABLED is off, a call reads and writes nothing. Set back to false to pause without deleting anything."
   type        = bool
   default     = false
   nullable    = false
@@ -137,7 +137,8 @@ resource "aws_scheduler_schedule" "m20" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.m20_scheduler, aws_lambda_function_event_invoke_config.m20_oauth]
+  # The table is listed so that a single apply starts the calls only after the index is ACTIVE.
+  depends_on = [aws_iam_role_policy.m20_scheduler, aws_lambda_function_event_invoke_config.m20_oauth, aws_dynamodb_table.oauth_state]
 }
 
 # A failed run is not repeated by Lambda: runs would overlap and go over the write limit. The next schedule is the retry.
