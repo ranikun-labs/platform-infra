@@ -21,7 +21,7 @@
 | 값 | 상태 |
 |---|---|
 | Lambda zip (`./gradlew -p platform-core :app:lambdaZip`)와 SHA-256(base64) | platform-services PR 107 병합 후 생성. 배포 경로(직접 zip 또는 S3)는 UNKNOWN |
-| `account_status_clock_skew_seconds` | Owner 결정, 10~300초. 앱에 기본값이 없어 미설정이거나 10 미만이면 시작 실패 |
+| `account_status_clock_skew_seconds` | Owner 결정, 필수 입력, 10~30초. 토큰 회수 시각에 더하는 여유이기도 하다. 10 미만은 앱이 시작하지 않고, 30 초과는 상한 검사가 들어간 앱(RPL-559)부터 시작하지 않는다. 기본값(10)이 없는 앱 버전은 미설정이어도 시작하지 않으므로 항상 넣는다 |
 | `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
 | `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
 | `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
