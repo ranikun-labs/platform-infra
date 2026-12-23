@@ -68,6 +68,35 @@ data "aws_iam_policy_document" "boundary_execution" {
       resources = tolist(var.execution_secret_arns)
     }
   }
+  # RPL-636: SSM parameter reads (ssm:GetParameters on the exact listed ARNs only). Empty list adds no statement.
+  dynamic "statement" {
+    for_each = length(var.execution_ssm_parameter_arns) == 0 ? [] : [1]
+    content {
+      sid       = "ReadFinanceSsmParameters"
+      actions   = ["ssm:GetParameters"]
+      resources = tolist(var.execution_ssm_parameter_arns)
+    }
+  }
+  # Decrypt for the parameter key, only through SSM in this region and only for the listed parameter ARNs (encryption
+  # context). key/* because the account's aws/ssm key ARN is not managed here (same as the platform precedent).
+  dynamic "statement" {
+    for_each = length(var.execution_ssm_parameter_arns) == 0 ? [] : [1]
+    content {
+      sid       = "DecryptSsmParameterKeyViaSsm"
+      actions   = ["kms:Decrypt"]
+      resources = ["arn:aws:kms:${var.region}:${local.acct}:key/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["ssm.${var.region}.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:PARAMETER_ARN"
+        values   = tolist(var.execution_ssm_parameter_arns)
+      }
+    }
+  }
   statement {
     sid       = "DenyIam"
     effect    = "Deny"
@@ -307,6 +336,14 @@ resource "aws_iam_policy" "boundary_execution" {
   description = "Permission boundary (candidate) for the Finance execution role."
   policy      = data.aws_iam_policy_document.boundary_execution.json
   tags        = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
+
+  lifecycle {
+    precondition {
+      # Listed SSM parameters must be in this stack's region and account (no other account or region).
+      condition     = alltrue([for a in var.execution_ssm_parameter_arns : split(":", a)[3] == var.region && split(":", a)[4] == var.aws_account_id])
+      error_message = "Every execution SSM parameter must be in this stack's region and account (values not shown)."
+    }
+  }
 }
 
 resource "aws_iam_policy" "boundary_task" {
