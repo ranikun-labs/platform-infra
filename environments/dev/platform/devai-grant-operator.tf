@@ -8,7 +8,7 @@
 # Evidence (platform-services PR #100 @ 91a0e8c, TrustedDevTarget / DevAiGrantCommand / DynamoAccountStatusMirrorAdapter):
 #   * SSM (JPA mode): the CLI reads exactly seven String parameters under /dev/platform/devai-grant/ (GetParameter, no decryption).
 #   * SSM (DynamoDB mode, PR #111 @ 906e18e, TrustedDevTarget.DYNAMODB_PATHS): six of the seven plus identity-table.
-#     aurora-host and aurora-database are not read in this mode. Both stay planned because the JPA mode still reads them.
+#     aurora-host and aurora-database are not read in this mode. They are planned only when both values are given.
 #   * DynamoDB account-status (PR #111 @ 906e18e, DynamoAccountStatusStoreAdapter.java:66 read, :215 commitOperatorGrant
 #     UpdateItem): GetItem (consistent read) and UpdateItem. The grant transaction has no ConditionCheckItem on account-status.
 #   * DynamoDB identity (PR #111 @ 906e18e, DynamoAccountStatusStoreAdapter.java:217 pendingCheck, :218 audit put):
@@ -31,13 +31,13 @@
 # identity actions. Its identity statement is added only when the identity table name is set there too.
 
 variable "devai_grant_operator_enabled" {
-  description = "RPL-537: creates the DEVAI grant operator role, its inline policy and the seven /dev/platform/devai-grant/* SSM parameters. Default false plans nothing. Enabling needs the Owner Apply gate (README)."
+  description = "RPL-537: creates the DEVAI grant operator role, its inline policy and the /dev/platform/devai-grant/* SSM parameters. Default false plans nothing. Enabling needs the Owner Apply gate (README)."
   type        = bool
   default     = false
 }
 
 variable "devai_grant_operator_trusted_principal_arns" {
-  description = "Owner SSO role ARNs allowed to assume the operator role. Exact ARNs only (AWSReservedSSO_* roles of this DEV account, checked at plan); no wildcard, no root, no user. Required (non-empty) when devai_grant_operator_enabled is true."
+  description = "Owner SSO role ARNs allowed to assume the operator role. Exact ARNs only (AWSReservedSSO_* roles of this DEV account, checked at plan); no wildcard, no root, no user. Empty: the plan looks up the one admin SSO role of this account and fails unless it finds exactly one."
   type        = list(string)
   default     = []
   validation {
@@ -50,7 +50,7 @@ variable "devai_grant_operator_trusted_principal_arns" {
 }
 
 variable "devai_grant_operator_permissions_boundary_arn" {
-  description = "ARN of /dev-boundary/dev-platform-devai-grant-operator (release-boundaries output devai_grant_operator_boundary_arn). Required when devai_grant_operator_enabled is true."
+  description = "ARN of /dev-boundary/dev-platform-devai-grant-operator (release-boundaries output devai_grant_operator_boundary_arn). Null: built from the account ID and the fixed name, and the plan fails if the policy does not exist."
   type        = string
   default     = null
   validation {
@@ -60,7 +60,7 @@ variable "devai_grant_operator_permissions_boundary_arn" {
 }
 
 variable "devai_grant_aurora_host" {
-  description = "Writer endpoint of the DEV Aurora cluster (shared root output database_endpoint). Stored in SSM aurora-host. Required when devai_grant_operator_enabled is true. The cluster lives in another root, so it is passed in, not duplicated."
+  description = "Writer endpoint of the DEV Aurora cluster (shared root output database_endpoint). Stored in SSM aurora-host. Only the CLI JPA mode reads it; empty (with the database) creates neither parameter. The cluster lives in another root, so it is passed in, not duplicated."
   type        = string
   default     = ""
   validation {
@@ -70,7 +70,7 @@ variable "devai_grant_aurora_host" {
 }
 
 variable "devai_grant_aurora_database" {
-  description = "Aurora database name the CLI connects to (shared root database_name). Stored in SSM aurora-database. Required when devai_grant_operator_enabled is true."
+  description = "Aurora database name the CLI connects to (shared root database_name). Stored in SSM aurora-database. Set it together with devai_grant_aurora_host or leave both empty."
   type        = string
   default     = ""
   validation {
@@ -90,7 +90,7 @@ variable "devai_grant_operator_identity_table_name" {
 }
 
 variable "devai_grant_operator_email_hmac_secret_arn" {
-  description = "RPL-537: exact ARN of the DEV secret ranikun/dev/identity/devai-email-hmac-key (created by the identity-lambda root), including the 6-character suffix. find-account reads it. An ARN, not the secret value. Required when devai_grant_operator_enabled is true."
+  description = "RPL-537: exact ARN of the DEV secret ranikun/dev/identity/devai-email-hmac-key (created by the identity-lambda root), including the 6-character suffix. find-account reads it. An ARN, not the secret value. Null: the plan looks the secret up by name (metadata only)."
   type        = string
   default     = null
   validation {
@@ -103,10 +103,36 @@ data "aws_caller_identity" "devai_grant" {
   count = var.devai_grant_operator_enabled ? 1 : 0
 }
 
+# RPL-557: account-specific inputs that were left empty are read from AWS at plan, so no one has to rewrite the secret
+# tfvars. Metadata reads only (ListRoles, GetPolicy, DescribeSecret). An input that is set wins, and its lookup is skipped.
+# The name pattern is broad on purpose (this repository is public). The precondition on the role requires exactly one match,
+# so a second admin SSO role stops the plan instead of being trusted.
+data "aws_iam_roles" "devai_grant_admin_sso" {
+  count       = var.devai_grant_operator_enabled && length(var.devai_grant_operator_trusted_principal_arns) == 0 ? 1 : 0
+  path_prefix = "/aws-reserved/sso.amazonaws.com/"
+  name_regex  = "^AWSReservedSSO_[A-Za-z0-9+=,.@-]*Admin[A-Za-z0-9+=,.@-]*_[0-9a-f]{16}$"
+}
+
+data "aws_iam_policy" "devai_grant_boundary" {
+  count = var.devai_grant_operator_enabled && var.devai_grant_operator_permissions_boundary_arn == null ? 1 : 0
+  arn   = "arn:aws:iam::${local.devai_grant_account_id}:policy/dev-boundary/${local.devai_grant_role_name}"
+}
+
+data "aws_secretsmanager_secret" "devai_grant_email_hmac" {
+  count = var.devai_grant_operator_enabled && var.devai_grant_operator_email_hmac_secret_arn == null ? 1 : 0
+  name  = "ranikun/dev/identity/devai-email-hmac-key"
+}
+
 locals {
   devai_grant_role_name  = "${local.platform_table_env}-platform-devai-grant-operator"
   devai_grant_param_root = "/${local.platform_table_env}/platform/devai-grant"
   devai_grant_account_id = try(data.aws_caller_identity.devai_grant[0].account_id, "")
+
+  # Given value, or the value read from AWS. The preconditions on the role check these, wherever they came from.
+  devai_grant_trusted_arns     = length(var.devai_grant_operator_trusted_principal_arns) > 0 ? var.devai_grant_operator_trusted_principal_arns : sort(flatten(data.aws_iam_roles.devai_grant_admin_sso[*].arns))
+  devai_grant_boundary_arn     = var.devai_grant_operator_permissions_boundary_arn != null ? var.devai_grant_operator_permissions_boundary_arn : one(data.aws_iam_policy.devai_grant_boundary[*].arn)
+  devai_grant_email_secret_arn = var.devai_grant_operator_email_hmac_secret_arn != null ? var.devai_grant_operator_email_hmac_secret_arn : one(data.aws_secretsmanager_secret.devai_grant_email_hmac[*].arn)
+  devai_grant_aurora_params    = var.devai_grant_aurora_host != "" && var.devai_grant_aurora_database != "" ? { "aurora-host" = var.devai_grant_aurora_host, "aurora-database" = var.devai_grant_aurora_database } : {}
 
   # Stored in SSM operator-role-arn. Owner-confirmed form: the IAM role ARN (path /, so name only).
   # PR #100 (HEAD 9618d85, commit 9c04c2b) compares the partition, account and role name of the STS caller with this
@@ -121,13 +147,11 @@ locals {
     "aws-account-id"       = local.devai_grant_account_id
     "operator-role-arn"    = local.devai_grant_operator_role_arn
     "region"               = var.aws_region
-    "aurora-host"          = var.devai_grant_aurora_host
-    "aurora-database"      = var.devai_grant_aurora_database
     "account-status-table" = aws_dynamodb_table.account_status.name
     "handoff-table"        = aws_dynamodb_table.identity_handoff.name
-  }, local.devai_grant_identity_table_name == null ? {} : { "identity-table" = local.devai_grant_identity_table_name }) : {}
+  }, local.devai_grant_aurora_params, local.devai_grant_identity_table_name == null ? {} : { "identity-table" = local.devai_grant_identity_table_name }) : {}
 
-  devai_grant_param_arns = concat([for k in ["aws-account-id", "operator-role-arn", "region", "aurora-host", "aurora-database", "account-status-table", "handoff-table"] :
+  devai_grant_param_arns = concat([for k in concat(["aws-account-id", "operator-role-arn", "region", "account-status-table", "handoff-table"], keys(local.devai_grant_aurora_params)) :
     "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/${k}"],
   local.devai_grant_identity_table_name == null ? [] : ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.devai_grant_param_root}/identity-table"])
 
@@ -204,7 +228,7 @@ locals {
   ] : s if local.devai_grant_identity_table_name != null]
 
   # find-account: the key that turns an email into its index key. Exact ARN; the boundary pins the same secret name.
-  devai_grant_secret_statements = [for arn in compact([var.devai_grant_operator_email_hmac_secret_arn]) : {
+  devai_grant_secret_statements = [for arn in compact([local.devai_grant_email_secret_arn]) : {
     Sid      = "EmailIndexKeyRead"
     Effect   = "Allow"
     Action   = ["secretsmanager:GetSecretValue"]
@@ -217,7 +241,7 @@ locals {
       Sid       = "OwnerSsoRoleAssume"
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
-      Principal = { AWS = var.devai_grant_operator_trusted_principal_arns }
+      Principal = { AWS = local.devai_grant_trusted_arns }
     }]
   }
 
@@ -225,7 +249,7 @@ locals {
     Version = "2012-10-17"
     Statement = concat([
       {
-        # TrustedDevTarget.load: GetParameter on the seven fixed paths. No GetParameters, no path read, no wildcard.
+        # TrustedDevTarget.load: GetParameter on the fixed paths that exist. No GetParameters, no path read, no wildcard.
         Sid      = "GrantTargetParamRead"
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
@@ -279,36 +303,41 @@ resource "aws_iam_role" "devai_grant_operator" {
   path                 = "/"
   max_session_duration = 3600
   assume_role_policy   = jsonencode(local.devai_grant_operator_trust)
-  permissions_boundary = var.devai_grant_operator_permissions_boundary_arn
+  permissions_boundary = local.devai_grant_boundary_arn
   tags                 = var.tags
 
   lifecycle {
     precondition {
-      condition     = var.devai_grant_operator_permissions_boundary_arn != null
-      error_message = "devai_grant_operator_permissions_boundary_arn is required when devai_grant_operator_enabled is true."
+      condition     = coalesce(local.devai_grant_boundary_arn, "unset") == "arn:aws:iam::${local.devai_grant_account_id}:policy/dev-boundary/${local.devai_grant_role_name}"
+      error_message = "The permissions boundary must be the operator boundary of this DEV account."
     }
     # PI98-M01: only SSO roles of this DEV account may assume the role. The account comes from the caller identity, not a literal.
     precondition {
-      condition     = alltrue([for a in var.devai_grant_operator_trusted_principal_arns : try(split(":", a)[4], "") == local.devai_grant_account_id])
-      error_message = "Every devai_grant_operator_trusted_principal_arns entry must belong to the same AWS account as the DEV caller identity (no cross-account principal)."
+      condition     = alltrue([for a in local.devai_grant_trusted_arns : try(split(":", a)[4], "") == local.devai_grant_account_id])
+      error_message = "Every trusted principal must belong to the same AWS account as the DEV caller identity (no cross-account principal)."
+    }
+    # Same form as the variable validation, repeated because a looked-up ARN does not pass through it.
+    precondition {
+      condition     = alltrue([for a in local.devai_grant_trusted_arns : can(regex("^arn:aws:iam::[0-9]{12}:role/aws-reserved/sso\\.amazonaws\\.com/(.+/)?AWSReservedSSO_[A-Za-z0-9_+=,.@-]+$", a)) && !can(regex("[*?]", a))])
+      error_message = "Every trusted principal must be one exact SSO role ARN (no wildcard, no root)."
     }
     precondition {
-      condition     = length(var.devai_grant_operator_trusted_principal_arns) > 0
-      error_message = "devai_grant_operator_trusted_principal_arns needs at least one Owner SSO role ARN when devai_grant_operator_enabled is true."
+      condition     = length(var.devai_grant_operator_trusted_principal_arns) > 0 || length(local.devai_grant_trusted_arns) == 1
+      error_message = "The lookup must find exactly one admin SSO role in this account. With none or several, set devai_grant_operator_trusted_principal_arns."
     }
     precondition {
-      condition     = var.devai_grant_aurora_host != "" && var.devai_grant_aurora_database != ""
-      error_message = "devai_grant_aurora_host and devai_grant_aurora_database are required when devai_grant_operator_enabled is true."
+      condition     = (var.devai_grant_aurora_host == "") == (var.devai_grant_aurora_database == "")
+      error_message = "Set devai_grant_aurora_host and devai_grant_aurora_database together, or leave both empty."
     }
-    # RPL-446: same fail-closed pattern as the Aurora values. Without the identity table the DynamoDB-mode grant cannot run,
+    # RPL-446: fail closed. Without the identity table the DynamoDB-mode grant cannot run,
     # so enabling the role without it is refused at plan (no role, no parameter, no half-set policy).
     precondition {
       condition     = !var.devai_grant_operator_enabled || var.devai_grant_operator_identity_table_name != null
       error_message = "devai_grant_operator_identity_table_name is required when devai_grant_operator_enabled is true."
     }
     precondition {
-      condition     = startswith(coalesce(var.devai_grant_operator_email_hmac_secret_arn, "unset"), "arn:aws:secretsmanager:${var.aws_region}:${local.devai_grant_account_id}:secret:")
-      error_message = "devai_grant_operator_email_hmac_secret_arn is required when devai_grant_operator_enabled is true, and must be in the DEV region and account."
+      condition     = can(regex("^arn:aws:secretsmanager:${var.aws_region}:${local.devai_grant_account_id}:secret:ranikun/dev/identity/devai-email-hmac-key-[A-Za-z0-9]{6}$", local.devai_grant_email_secret_arn))
+      error_message = "The email HMAC secret must be the exact ranikun/dev/identity/devai-email-hmac-key secret in the DEV region and account."
     }
   }
 }
