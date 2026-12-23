@@ -1,0 +1,239 @@
+# Product Lambda (RPL-643). Shape: function + published versions + alias `live` + exec role + log group + dedicated HTTP API.
+# API traffic goes through the alias (SnapStart-compatible). Every route is AWS_IAM; there is no $default route.
+# Rollback: point the alias at an older version (alias_version), or switch the caller back to ECS.
+# Policies are jsonencode locals (plain values), so tests can inspect every statement without a provider call.
+
+locals {
+  on            = var.enabled ? 1 : 0
+  route_set     = var.enabled ? var.route_keys : toset([])
+  log_group     = "/aws/lambda/${var.name}"
+  log_arn       = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
+  api_exec      = one(aws_apigatewayv2_api.this[*].execution_arn)
+  pools         = 2 # connection pools per Lambda instance (fixed in code, see docs/product-lambda.md)
+  secret_prefix = "ranikun/dev/${var.product}/"
+
+  assume_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "LambdaServiceOwnAccount"
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = var.aws_account_id } }
+    }]
+  })
+
+  logs_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "OwnLogGroupOnly"
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = ["${local.log_arn}:*"]
+    }]
+  })
+
+  secrets_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ReadOwnProductSecretsOnly"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = sort(tolist(var.secret_arns))
+    }]
+  })
+
+  dynamodb_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ExactTablesOnly"
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
+      Resource = sort(tolist(var.dynamodb_table_arns))
+    }]
+  })
+
+  # Route ARN in the HTTP API format: <execution ARN>/<stage>/<METHOD><path>. Stage is $default.
+  route_arn = local.on == 1 ? { for k in var.route_keys : k => "${local.api_exec}/$default/${split(" ", k)[0]}${split(" ", k)[1]}" } : {}
+
+  gateway_invoke_policy = local.on == 1 ? jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "InvokeProductRoutesOnly"
+      Effect   = "Allow"
+      Action   = ["execute-api:Invoke"]
+      Resource = sort(values(local.route_arn))
+    }]
+  }) : null
+}
+
+# ---- Logs (own group only, retention set here)
+resource "aws_cloudwatch_log_group" "this" {
+  count             = local.on
+  name              = local.log_group
+  retention_in_days = var.log_retention_days
+  tags              = var.tags
+}
+
+# ---- Execution role: permissions boundary is the existing cap. Inline policies are per concern, exact resources only.
+resource "aws_iam_role" "this" {
+  count                = local.on
+  name                 = "${var.name}-exec"
+  assume_role_policy   = local.assume_policy
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
+}
+
+resource "aws_iam_role_policy" "logs" {
+  count  = local.on
+  name   = "logs"
+  role   = aws_iam_role.this[0].id
+  policy = local.logs_policy
+}
+
+resource "aws_iam_role_policy" "secrets" {
+  count  = local.on == 1 && length(var.secret_arns) > 0 ? 1 : 0
+  name   = "secrets"
+  role   = aws_iam_role.this[0].id
+  policy = local.secrets_policy
+
+  lifecycle {
+    precondition {
+      # A secret of another product (other prefix) must never be readable by this role.
+      condition     = alltrue([for a in var.secret_arns : startswith(split(":secret:", a)[1], local.secret_prefix)])
+      error_message = "Every secret name must start with ${local.secret_prefix} (this product's prefix only)."
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "dynamodb" {
+  count  = local.on == 1 && length(var.dynamodb_table_arns) > 0 ? 1 : 0
+  name   = "dynamodb"
+  role   = aws_iam_role.this[0].id
+  policy = local.dynamodb_policy
+}
+
+# VPC ENI permissions only when Owner approved a managed policy (see docs/product-lambda.md).
+resource "aws_iam_role_policy_attachment" "vpc" {
+  count      = local.on == 1 && var.vpc_execution_policy_arn != null ? 1 : 0
+  role       = aws_iam_role.this[0].name
+  policy_arn = var.vpc_execution_policy_arn
+}
+
+# ---- Function
+resource "aws_lambda_function" "this" {
+  count         = local.on
+  function_name = var.name
+  role          = aws_iam_role.this[0].arn
+  runtime       = var.runtime
+  handler       = var.handler
+  architectures = ["x86_64"]
+  memory_size   = var.memory_mb
+  timeout       = var.timeout_seconds
+  # Abuse and fault-isolation cap. Also bounds DB connections (see precondition).
+  reserved_concurrent_executions = var.reserved_concurrency
+  publish                        = true
+
+  s3_bucket        = var.artifact_s3_bucket
+  s3_key           = var.artifact_s3_key
+  source_code_hash = var.artifact_source_code_hash
+
+  # Off by default: a snapshot can keep secrets loaded during init.
+  snap_start {
+    apply_on = var.snap_start ? "PublishedVersions" : "None"
+  }
+
+  environment {
+    variables = var.environment
+  }
+
+  dynamic "vpc_config" {
+    for_each = length(var.vpc_subnet_ids) > 0 ? [1] : []
+    content {
+      subnet_ids         = sort(tolist(var.vpc_subnet_ids))
+      security_group_ids = sort(tolist(var.vpc_security_group_ids))
+    }
+  }
+
+  tags = var.tags
+
+  depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
+
+  lifecycle {
+    precondition {
+      condition     = var.secret_delivery_ready
+      error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
+    }
+    precondition {
+      # PostgreSQL: 2 pools per instance x reserved concurrency must fit the approved connection budget.
+      condition     = var.db_type != "postgresql" || (local.pools * var.reserved_concurrency <= coalesce(var.db_connection_limit, 0))
+      error_message = "db_type postgresql needs db_connection_limit >= ${local.pools} x reserved_concurrency (${local.pools} pools per instance)."
+    }
+    precondition {
+      condition     = var.db_type != "postgresql" || length(var.secret_arns) > 0
+      error_message = "db_type postgresql needs a DB credential secret ARN in secret_arns."
+    }
+    precondition {
+      condition     = var.db_type != "dynamodb" || length(var.dynamodb_table_arns) > 0
+      error_message = "db_type dynamodb needs at least one exact table ARN in dynamodb_table_arns."
+    }
+    precondition {
+      condition     = length(var.vpc_subnet_ids) == 0 || (var.vpc_execution_policy_arn != null && length(var.vpc_security_group_ids) > 0)
+      error_message = "VPC needs vpc_execution_policy_arn (Owner-approved ENI policy) and at least one security group."
+    }
+  }
+}
+
+resource "aws_lambda_alias" "live" {
+  count            = local.on
+  name             = "live"
+  description      = "API traffic target. Rollback: set alias_version to an older version."
+  function_name    = aws_lambda_function.this[0].function_name
+  function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)
+}
+
+# ---- Dedicated HTTP API (not the shared API). Payload 1.0 matches StreamLambdaHandler (API Gateway REST proxy events).
+resource "aws_apigatewayv2_api" "this" {
+  count         = local.on
+  name          = "${var.name}-api"
+  protocol_type = "HTTP"
+  description   = "Product API for ${var.product} on Lambda (RPL-643). All routes require AWS_IAM."
+  tags          = var.tags
+}
+
+resource "aws_apigatewayv2_stage" "default" {
+  count       = local.on
+  api_id      = aws_apigatewayv2_api.this[0].id
+  name        = "$default"
+  auto_deploy = true
+  tags        = var.tags
+}
+
+resource "aws_apigatewayv2_integration" "this" {
+  count                  = local.on
+  api_id                 = aws_apigatewayv2_api.this[0].id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_alias.live[0].invoke_arn
+  payload_format_version = "1.0"
+  timeout_milliseconds   = 29000
+}
+
+resource "aws_apigatewayv2_route" "this" {
+  for_each           = local.route_set
+  api_id             = aws_apigatewayv2_api.this[0].id
+  route_key          = each.value
+  authorization_type = "AWS_IAM"
+  target             = "integrations/${aws_apigatewayv2_integration.this[0].id}"
+}
+
+# One invoke grant per exact route, scoped to this API's execution ARN and the live alias.
+resource "aws_lambda_permission" "api" {
+  for_each      = local.route_set
+  statement_id  = "AllowApiRoute-${substr(md5(each.value), 0, 16)}"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.this[0].function_name
+  qualifier     = aws_lambda_alias.live[0].name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = local.route_arn[each.value]
+}

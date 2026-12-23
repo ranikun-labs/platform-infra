@@ -1,0 +1,237 @@
+# One product Lambda behind its own HTTP API (RPL-643). Nothing is created while enabled is false.
+# Secret values never enter this module: only exact secret ARNs for read grants. Delivery of values is an Owner gate.
+
+variable "enabled" {
+  description = "Create the Lambda, role, alias, log group and API. Off by default: with false the module creates nothing."
+  type        = bool
+  default     = false
+}
+
+variable "product" {
+  description = "Product key (finance, carelog). Used to scope secret names (ranikun/dev/<product>/...)."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,15}$", var.product))
+    error_message = "product must be 2-16 lowercase letters or digits, starting with a letter."
+  }
+}
+
+variable "name" {
+  description = "Function name, also the prefix of the role, log group and HTTP API."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{2,62}$", var.name))
+    error_message = "name must be 3-63 lowercase letters, digits or hyphens."
+  }
+}
+
+variable "aws_region" {
+  type = string
+}
+
+variable "aws_account_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.aws_account_id))
+    error_message = "aws_account_id must be a 12-digit account ID."
+  }
+}
+
+variable "runtime" {
+  description = "java21 for Finance, java17 for Carelog (measured handler runtimes)."
+  type        = string
+  validation {
+    condition     = contains(["java17", "java21"], var.runtime)
+    error_message = "runtime must be java17 or java21."
+  }
+}
+
+variable "handler" {
+  description = "StreamLambdaHandler::handleRequest. API Gateway payload 1.0 (REST proxy) events only."
+  type        = string
+  validation {
+    condition     = can(regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*::handleRequest$", var.handler))
+    error_message = "handler must be a Java class path ending in ::handleRequest."
+  }
+}
+
+variable "artifact_s3_bucket" {
+  description = "S3 bucket holding the function zip. Zips go through S3 (Finance zip is about 72 MB, above the direct-upload limit)."
+  type        = string
+}
+
+variable "artifact_s3_key" {
+  type = string
+  validation {
+    condition     = can(regex("^[A-Za-z0-9!_.*'()/-]+\\.zip$", var.artifact_s3_key))
+    error_message = "artifact_s3_key must be an S3 key ending in .zip."
+  }
+}
+
+variable "artifact_source_code_hash" {
+  description = "Base64 SHA-256 of the zip. Required so a new artifact publishes a new version."
+  type        = string
+}
+
+variable "memory_mb" {
+  description = "RPL-536 measured value is 1024."
+  type        = number
+  default     = 1024
+  validation {
+    condition     = var.memory_mb >= 512 && var.memory_mb <= 3008
+    error_message = "memory_mb must be between 512 and 3008."
+  }
+}
+
+variable "timeout_seconds" {
+  description = "Kept under the 30 second HTTP API integration limit."
+  type        = number
+  default     = 29
+  validation {
+    condition     = var.timeout_seconds >= 1 && var.timeout_seconds <= 29
+    error_message = "timeout_seconds must be between 1 and 29 (HTTP API integration limit is 30 seconds)."
+  }
+}
+
+variable "snap_start" {
+  description = "SnapStart is off by default: the snapshot can keep secrets loaded at init. Turn on only after an Owner review."
+  type        = bool
+  default     = false
+}
+
+variable "alias_version" {
+  description = "Function version the live alias points to. Null means the latest published version. Set an older version number to roll back through the alias."
+  type        = string
+  default     = null
+}
+
+variable "environment" {
+  description = "Non-secret environment variables only. Keys that look like secrets are rejected."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|password|token|credential|private_key|apikey|api_key)", k))])
+    error_message = "environment must not carry secret-looking keys. Secrets are read through secret_arns, never as environment values."
+  }
+}
+
+variable "permissions_boundary_arn" {
+  description = "Exact dev-boundary policy ARN (policy/dev-boundary/<name>) that caps the execution role. Created by the administrator path, never here."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/[A-Za-z0-9+=,.@_-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be an exact policy/dev-boundary/<name> ARN (no wildcards)."
+  }
+}
+
+variable "reserved_concurrency" {
+  description = "Reserved concurrent executions. Required. For PostgreSQL the module checks 2 pools per instance x this value <= db_connection_limit."
+  type        = number
+  validation {
+    condition     = var.reserved_concurrency >= 1 && var.reserved_concurrency <= 1000
+    error_message = "reserved_concurrency must be between 1 and 1000 (0 would throttle every request)."
+  }
+}
+
+variable "db_type" {
+  description = "none, postgresql (intermediate step on Aurora) or dynamodb (later step)."
+  type        = string
+  default     = "none"
+  validation {
+    condition     = contains(["none", "postgresql", "dynamodb"], var.db_type)
+    error_message = "db_type must be none, postgresql or dynamodb."
+  }
+}
+
+variable "db_connection_limit" {
+  description = "Connection budget the Owner approves for this product on Aurora. Required when db_type is postgresql. Not used for dynamodb."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.db_connection_limit == null ? true : (var.db_connection_limit >= 1 && var.db_connection_limit <= 10000)
+    error_message = "db_connection_limit must be null or between 1 and 10000."
+  }
+}
+
+variable "secret_arns" {
+  description = "Exact Secrets Manager ARNs this product may read (GetSecretValue only). Names must start with ranikun/dev/<product>/. No wildcards."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = alltrue([for a in var.secret_arns : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*]+$", a))])
+    error_message = "Each secret ARN must be an exact Secrets Manager secret ARN without wildcards."
+  }
+}
+
+variable "secret_delivery_ready" {
+  description = "Owner confirms how secret values reach the runtime (today the handler reads env vars, which is unresolved). Must be true before enabled = true."
+  type        = bool
+  default     = false
+}
+
+variable "dynamodb_table_arns" {
+  description = "Exact DynamoDB table ARNs for the later DynamoDB step (GetItem, PutItem, UpdateItem, Query). Empty now."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = alltrue([for a in var.dynamodb_table_arns : can(regex("^arn:aws:dynamodb:[a-z0-9-]+:[0-9]{12}:table/[A-Za-z0-9_.-]+$", a))])
+    error_message = "Each DynamoDB ARN must be an exact table ARN (no index or wildcard)."
+  }
+}
+
+variable "route_keys" {
+  description = "Exact route keys, for example GET /api/v1/finance/health. Each route gets AWS_IAM authorization. No ANY, $default, {proxy+} or wildcards."
+  type        = set(string)
+  validation {
+    condition     = length(var.route_keys) > 0
+    error_message = "route_keys must list at least one exact route."
+  }
+  validation {
+    condition     = alltrue([for k in var.route_keys : can(regex("^(GET|POST|PUT|PATCH|DELETE|OPTIONS) /api/v1/[A-Za-z0-9_./-]+$", k))])
+    error_message = "Each route key must be 'METHOD /api/v1/<exact path>' with METHOD in GET, POST, PUT, PATCH, DELETE, OPTIONS. No braces, ANY, $default or wildcards."
+  }
+}
+
+variable "gateway_role_arn" {
+  description = "Gateway execution role ARN. Used only to shape the invoke policy output. The policy is NOT attached here."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,._/-]+$", var.gateway_role_arn))
+    error_message = "gateway_role_arn must be an IAM role ARN."
+  }
+}
+
+variable "vpc_subnet_ids" {
+  description = "Empty means non-VPC. Setting subnets needs vpc_execution_policy_arn and security groups. No NAT is created."
+  type        = set(string)
+  default     = []
+}
+
+variable "vpc_security_group_ids" {
+  type    = set(string)
+  default = []
+}
+
+variable "vpc_execution_policy_arn" {
+  description = "Managed policy for VPC ENI permissions (for example AWSLambdaVPCAccessExecutionRole). Its wildcard resources are AWS-managed, so it is an Owner-approved attachment, not written here."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.vpc_execution_policy_arn == null ? true : can(regex("^arn:aws:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9/_+=,.@-]+$", var.vpc_execution_policy_arn))
+    error_message = "vpc_execution_policy_arn must be null or an IAM managed policy ARN."
+  }
+}
+
+variable "log_retention_days" {
+  type    = number
+  default = 30
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a value CloudWatch Logs accepts."
+  }
+}
+
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
