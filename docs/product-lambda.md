@@ -29,7 +29,9 @@
 | 경로 | 정확한 route만(`METHOD /api/v1/<path>`) | `ANY`, `$default`, `{proxy+}`, 와일드카드 거부 |
 | 호출 권한 | route마다 1개, 그 API의 실행 ARN과 alias로 한정 | `*` principal과 API 전체 권한 없음 |
 | 실행 역할 | 권한 경계(`dev-boundary`) 적용, 정책은 관심사별 인라인, 자원은 정확한 ARN | 와일드카드 자원 없음(로그 그룹의 `:*`는 예외로 로그 스트림 범위) |
-| 비밀 | ARN과 읽기 권한만. 값은 state와 환경변수에 넣지 않는다 | 비밀 전달 방식 미해결 |
+| 비밀 | ARN과 읽기 권한만. 이 구성은 비밀 값을 받지 않는다 | 비밀 전달 방식 미해결 |
+| 환경변수 | 제품 루트의 비밀 아닌 이름 목록(`environment_allowed_keys`)에 있는 키만 허용. 목록 밖 키는 켜기 단계에서 거부. 값에 `://사용자:비밀번호@` 또는 JDBC `password=`가 있으면 허용된 키라도 거부(오류 메시지에 값을 출력하지 않음) | 이름과 패턴 검사는 비밀을 모두 잡지 못한다. 비밀이 아닌 모양의 값은 통과할 수 있다(알려진 한계) |
+| 비밀 계정·리전 | 비밀 ARN과 DynamoDB 테이블 ARN은 이 스택의 계정과 리전과 같아야 한다. `?`, `*`, `..`, `//` 거부 | 다른 계정·리전 자원 읽기 차단(시험으로 확인) |
 | 비밀 이름 | `ranikun/dev/<제품>/` 접두사만 허용 | 다른 제품 비밀 읽기 차단(시험으로 확인) |
 | 동시성 | 필수 입력. PostgreSQL이면 `2 × reserved_concurrency ≤ db_connection_limit` | 연결 풀 2개 × 동시성이 DB 연결 예산을 넘지 않게 한다 |
 | 비밀 준비 확인 | `secret_delivery_ready = true` 아니면 `enabled = true`가 실패 | 비밀 전달이 준비되지 않은 상태로 켜지지 않게 한다 |
@@ -49,7 +51,9 @@
 
 1. 호출 경로 먼저: Gateway의 제품 경로를 ECS로 되돌린다. (Gateway 변경, 별도 승인)
 2. 버전 되돌리기: `alias_version`에 이전 게시 버전 번호를 넣어 apply한다. alias만 바뀌고 함수 코드는 그대로다.
-3. 기능 끄기: `enabled = false`로 apply하면 함수·API·역할이 삭제된다. 1번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
+3. 기능 끄기: `enabled = false`로 apply하면 함수, API, 실행 역할과 **CloudWatch 로그 그룹도 삭제된다**. 1번과 2번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
+   - 로그가 필요하면(장애 조사, 감사) `enabled = false`를 하지 않는다. 함수를 끄는 대신 1번(Gateway 복귀)만 하고 로그 그룹을 남긴다.
+   - 로그 보존 방식(보존 기간, 내보내기, 삭제 전 보관)은 **Owner 미정**이다. 정해질 때까지 로그 그룹을 지우는 apply는 승인 없이 하지 않는다.
 4. ECS 복귀 확인: ECS 서비스가 그대로 살아 있는지 확인한다(이 구성은 ECS를 바꾸지 않는다).
 
 ## 4. 제한
@@ -59,10 +63,13 @@
 - 예약 동시성은 계정의 미예약 동시성 풀을 줄인다. 계정 한도 값은 확인하지 않았다(UNKNOWN).
 - 각 Lambda 인스턴스는 연결 풀 2개를 쓴다고 가정한다. 실제 풀 크기는 앱 설정으로 확인해야 한다(UNKNOWN).
 - API에 스로틀, 접근 로그, CORS 설정은 넣지 않았다. 브라우저 호출이 필요하면 별도 변경이 필요하다.
+- SnapStart: `snap_start = true`를 막는 승인 장치가 코드에 없다. 켜기 전 Owner 검토는 절차로만 막는다(알려진 한계).
+- 연결 예산: `2 pools × reserved_concurrency ≤ db_connection_limit`은 pools=2를 코드 상수로 가정한다. 앱 설정과 대조하지 않았고, 다른 제품과 ECS의 연결 합계는 보지 않는다.
+- 시험 범위: `terraform test`는 mock provider로 계획 값만 본다. 실제 IAM 평가, 실제 API Gateway 라우팅, 실제 Secrets Manager 조회는 확인하지 않았다.
 
 ## 5. 켜기 전 필요한 것 (순서대로)
 
-1. **비밀 전달 방식(차단 항목).** 현재 핸들러는 환경변수로 비밀을 읽는다. 이 구성은 환경변수에 비밀을 넣지 않으므로 전달 경로가 정해질 때까지 `enabled = true`가 실패한다. Owner가 방식(예: 실행 시 비밀 조회 또는 ECS와 같은 주입)을 정하고 `secret_delivery_ready`를 true로 바꿔야 한다.
+1. **비밀 전달 방식(차단 항목).** 현재 핸들러는 환경변수로 비밀을 읽는다. 이 구성은 비밀 값을 받지 않고, 환경변수는 비밀 아닌 이름 목록과 값 검사만 통과시키므로 전달 경로가 정해질 때까지 `enabled = true`가 실패한다. Owner가 방식(예: 실행 시 비밀 조회 또는 ECS와 같은 주입)을 정하고 `secret_delivery_ready`를 true로 바꿔야 한다.
 2. **권한 경계 정책(차단 항목).** 제품별 `dev-boundary` 정책 ARN이 있어야 한다. Finance 부트스트랩의 실행 경계(`…-execution`)는 ECS 실행 역할용 내용(이미지 pull, ECS 로그 스트림)이라 Lambda 실행 역할에 그대로 쓰면 권한이 맞지 않는다. Carelog ECS 경계는 tfvars로 지정되는 값이며, Lambda용 경계는 저장소에서 확인하지 않았다(NOT_CHECKED). Owner 또는 관리자 경로에서 Lambda용 경계를 정한 뒤 ARN을 넣는다.
 3. **Owner 값.** 예약 동시성, Aurora 연결 예산(`db_connection_limit`, Aurora `max_connections` 확인 필요), route 목록(제품 검토), 비밀 ARN 목록을 정한다.
 4. **VPC 연결(Aurora 접속에 필수).** 현재 구성은 non-VPC다. Aurora에 닿으려면 다음이 필요하다.
@@ -90,9 +97,10 @@
 
 ## 8. 검증(이번 변경)
 
-- `modules/product-lambda`: `terraform test` 9건 통과(mock provider, AWS 호출 0).
+- `modules/product-lambda`: `terraform test` 21건 통과(mock provider, AWS 호출 0).
 - `environments/dev/finance-lambda`: `terraform test` 3건 통과.
 - `environments/dev/carelog-lambda`: `terraform test` 3건 통과.
+- 검수 수정 전후: 이전 HEAD에서는 ENCRYPTION_KEY, DATABASE_URL(계정정보 포함), 허용 키의 계정정보 URL이 모두 통과했다(시험이 "Missing expected failure"로 실패). 수정 후에는 모두 거부된다.
 - `terraform fmt -check -recursive`: 저장소 전체 통과.
 - CI(`terraform-validate.yml`): 두 루트를 matrix에 추가하고 모듈 시험 단계를 추가했다. 기존 항목은 바꾸지 않았다. apply 워크플로에는 넣지 않았다.
 - 실행하지 않음(NOT_RUN): 실제 AWS plan·apply, backend 연결, Gateway 연결 시험, 실제 호출 시험.
