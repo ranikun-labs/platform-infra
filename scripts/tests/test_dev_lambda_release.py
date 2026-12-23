@@ -468,6 +468,9 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertIn("ref: ${{ job.workflow_sha }}", text)
         self.assertIn("WORKFLOW_SHA: ${{ job.workflow_sha }}", text)
         self.assertIn("WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}", text)
+        # The ZIP file name is checked before the path is written to GITHUB_ENV.
+        check = text.index(r"^[A-Za-z0-9._-]+\.zip$")
+        self.assertLess(check, text.index('>> "$GITHUB_ENV"'))
         self.assertNotIn("platform_infra_read_token", text)
         for name in ("gate", "release", "rollback"):
             self.assertIn("WORKFLOW_REPOSITORY", text)
