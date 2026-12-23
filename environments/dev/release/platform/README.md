@@ -240,3 +240,40 @@ aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readon
 - 꺼진 상태(disabled) 리소스 0개와 출력 null: `disabled_creates_nothing`으로 확인 (plan 기준, 실제 `plan` 요약 0/0/0은 NOT_RUN).
 - 인바운드 0: 정적 확인 (파일에 `ingress` 블록과 인바운드 규칙 리소스가 없다). mock plan에서는 SG `ingress` 집합이 알려지지 않아 테스트로 단정하지 않는다.
 - NOT_RUN: 실제 AWS plan·apply, 실제 DEV DB 연결과 checksum 대조, 실제 RunTask, 실제 RDS CA 번들 다운로드.
+
+# DEV release/platform: Finance DB Flyway 기록 1회 점검, DB 사용자 없이 (RPL-343)
+
+## 목적과 조건
+- 위 "Flyway 기록 읽기 전용 점검"과 같은 질문을 DB 사용자를 새로 만들지 않고 한 번 확인한다 (`finance-db-oneshot-check.tf`).
+- **"최소 읽기 권한"과 다른 점**: 기존 공용 DEV 관리자 비밀로 접속한다. 이 계정은 쓰기도 할 수 있다. 그래서 켜기와 실행은 Owner가 이 차이를 알고 승인한 뒤에만 한다.
+- 기본값은 꺼짐이고, 꺼져 있으면 리소스가 0개다. 켜면 태스크 정의 1개만 생긴다. 새 역할·보안그룹·로그 그룹·비밀은 만들지 않는다.
+
+## 쓰기를 막는 두 겹
+1. 읽기 전용 트랜잭션: `START TRANSACTION READ ONLY`. 세션 기본값도 읽기 전용이다.
+2. 권한 낮추기: 접속 직후 `SET LOCAL ROLE pg_read_all_data`로 바꾼다. 이후에는 읽기 권한만 있다.
+- 둘 중 하나라도 확인되지 않으면 조회하지 않고 `VERDICT=FAIL`로 끝난다. 관리자 권한으로 계속하는 대체 경로는 없다.
+- RDS 관리자가 `pg_read_all_data`로 바꿀 수 있는지는 AWS 문서에서 확인하지 못했다 (UNKNOWN). 거부되면 `permission denied to set role "pg_read_all_data"`로 실패한다. 이때 SQL을 고쳐 다시 실행하지 말고 Owner에게 보고한다.
+- `pg_read_all_data`는 모든 표를 읽을 수 있는 역할이다. 조회 대상을 `flyway_schema_history` 하나로 제한하는 것은 권한이 아니라 고정된 SQL이다.
+- 두 겹 모두 SQL이 고정돼 있다는 전제에 기댄다. SQL 변경은 권한 변경과 같은 깊이로 검수한다.
+
+## 입력 (`finance_db_oneshot_check`, sensitive)
+- `db_host`, `db_name`, `schema_name`: Finance 앱의 실제 접속 설정과 같은 값.
+- `admin_secret_arn`: `ranikun/dev/shared-db-admin`의 정확한 ARN만 받는다. JSON 키는 `username`, `password`다.
+- `execution_role_arn`, `log_group_name`: 기존 Finance 실행 역할과 로그 그룹만 받는다.
+- `security_group_id`: 이미 DB에 허용된 Finance 보안그룹. RunTask에 넘길 값이다.
+
+## 실행 (Owner 승인 후에만, 1회)
+```bash
+aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-oneshot-check --launch-type FARGATE --count 1 \
+  --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<FINANCE_SG_ID>],assignPublicIp=ENABLED}"
+```
+- 로그: `/ecs/ranikun-finance-dev-api`의 `db-oneshot-check/` 스트림.
+- 성공 기준: 종료 코드 0, `VERDICT=PASS`, 첫 줄 `TARGET`의 host·db·schema가 Finance 앱의 실제 접속 설정과 같다.
+- `missing:`은 스키마나 표가 없다는 뜻이고, `gate:`는 안전 조건이 맞지 않아 멈췄다는 뜻이다. 접속 시간 초과(60초)는 DB가 깨어나는 중이거나 보안그룹이 막은 것이다.
+- `--overrides`로 명령이나 환경변수를 바꿔 실행하지 않는다.
+- 되돌리기: `finance_db_oneshot_check_enabled = false`로 적용하면 태스크 정의가 해제된다. DB에는 되돌릴 것이 없다.
+
+## 검증
+- `terraform test`: 전체 34개 통과 (기존 27개 + 1회 점검 7개).
+- 실제 PostgreSQL 16 재현 (`tests/finance-db-oneshot-repro.sh`, 로컬 Docker, CI에는 없음): 35개 경우 모두 기대와 일치. superuser가 아니라 RDS 관리자와 비슷하게 만든 계정을 썼고, 그 계정의 역할 구성은 가정이다.
+- NOT_RUN: 실제 AWS plan·apply, RunTask, 실제 DB 접속, 실제 RDS에서의 역할 전환.
