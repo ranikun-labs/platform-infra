@@ -40,7 +40,7 @@ case "$operation" in
   apply) [[ $# -eq 4 ]] || usage ;;
   *) usage ;;
 esac
-case "$root" in shared|platform|carelog|finance|identity-lambda|devai-alarms) ;; *) usage ;; esac
+case "$root" in shared|platform|carelog|finance|identity-lambda|devai-alarms|operator-audit) ;; *) usage ;; esac
 : "${DEV_AWS_ACCOUNT_ID:?DEV_AWS_ACCOUNT_ID is required}"
 : "${DEV_AWS_ROLE_NAME:?DEV_AWS_ROLE_NAME is required}"
 : "${DEV_STATE_BUCKET:?DEV_STATE_BUCKET is required}"
