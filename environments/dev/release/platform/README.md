@@ -128,8 +128,8 @@
 ## Finance 전용 DB 계정 1회 생성·삭제 (RPL-343, `finance-runtime-db-role.tf`)
 - Finance 앱이 공용 DEV 관리자 대신 `finance_runtime` 계정을 쓰게 한다. 표 6개에 필요한 읽기·쓰기만 있고, 표 변경(DDL)과 Flyway 기록 표 권한은 없다.
 - `finance_runtime_db_role.action`이 `""`(기본)이면 리소스가 0개다. `create`나 `drop`이면 태스크 정의 1개만 생긴다. 실행은 Owner 승인 후 RunTask 1회다.
-- **이 태스크는 관리자 비밀로 공용 DB에 쓴다.** 한 트랜잭션이라 권한이 목록과 하나라도 다르면 전부 취소된다.
-- 먼저 할 것: 비밀 `ranikun/dev/finance/db-app`(JSON `username`=`finance_runtime`, `password`=영문·숫자·`_`·`-` 32자 이상)를 만들고, Finance 실행 역할의 권한 경계와 정책 양쪽에 ARN을 넣는다.
+- **이 태스크는 관리자 비밀로 공용 DB에 쓴다.** 한 트랜잭션이라 권한이 목록과 하나라도 다르면 전부 취소된다. 모두에게 열려 있어 이 계정도 쓸 수 있는 시퀀스나 `SECURITY DEFINER` 함수가 있어도 취소된다(시스템 스키마 제외).
+- 먼저 할 것: 비밀 `ranikun/dev/finance/db-runtime`(JSON `username`=`finance_runtime`, `password`=영문·숫자·`_`·`-` 32자 이상)를 새로 만들고, Finance 실행 역할의 권한 경계와 정책 양쪽에 ARN을 넣는다.
 - 순서: `create`로 적용(추가 1, 변경 0, 삭제 0) → 출력된 ARN으로 1회 실행 → 종료 코드 0과 `VERDICT=PASS` 확인 → `""`로 적용(삭제 1).
 - 되돌리기: 앱을 이전 비밀로 되돌리고 태스크를 멈춘다 → `drop`으로 같은 순서. 데이터는 지우지 않는다. 열린 접속이나 다른 권한이 남아 있으면 실패하고 아무것도 바꾸지 않는다.
 - `login check`에서 실패하면 계정은 이미 만들어진 상태다. `drop` 후 비밀을 고치고 다시 `create`한다.
