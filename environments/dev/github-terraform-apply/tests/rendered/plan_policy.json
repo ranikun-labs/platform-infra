@@ -152,10 +152,23 @@
       "Sid": "DenySecretAndParameterValues",
       "Effect": "Deny",
       "Action": [
-        "ssm:GetParameter*",
+        "ssm:GetParameter?*",
         "secretsmanager:GetSecretValue"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyParameterReadExceptOwnTargets",
+      "Effect": "Deny",
+      "Action": "ssm:GetParameter",
+      "NotResource": [
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/region",
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/operator-role-arn",
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/identity-table",
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/handoff-table",
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/aws-account-id",
+        "arn:aws:ssm:ap-northeast-2:123456789012:parameter/dev/platform/devai-grant/account-status-table"
+      ]
     }
   ]
 }
