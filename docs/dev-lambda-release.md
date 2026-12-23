@@ -33,11 +33,11 @@
 
 호출자는 같은 실행(run) 안에서 ZIP을 아티팩트로 올린 뒤 이 워크플로를 호출한다. 입력은 `product`, `mode=release`, `test_sha`(호출자 커밋 전체 SHA), `artifact_name`, `artifact_sha256`(ZIP의 SHA-256 소문자 hex 64자)다.
 
-1. 게이트: 스위치, 모드, 제품 허용 목록, 호출 저장소, `test_sha == github.sha`를 확인한다. 실패하면 OIDC 전에 멈춘다.
-2. 환경 승인: 작업이 `dev-lambda-<제품>` environment에 묶인다. 필수 검토자는 environment 설정에서 정한다.
-3. OIDC: 릴리스 역할을 맡는다(허용 계정 한정).
+1. 게이트(environment 없는 `gate` 작업): 스위치, 모드, 제품 허용 목록, 호출 저장소, 배포 ref(`refs/heads/dev`), 이벤트(`push`), `test_sha == github.sha`, 스크립트 체크아웃이 이 워크플로의 커밋(`github.workflow_sha`)과 같은지 확인한다. 실패하면 승인도 OIDC도 없이 멈춘다. 스위치가 꺼져 있으면 여기서 `OFF`로 끝난다.
+2. 환경 승인: 릴리스·되돌리기 작업이 `dev-lambda-<제품>` environment에 묶인다. 필수 검토자는 environment 설정에서 정한다.
+3. 같은 게이트를 한 번 더 확인한 뒤 OIDC로 릴리스 역할을 맡는다(허용 계정 한정).
 4. 아티팩트 수신: 같은 실행의 아티팩트 한 개(파일 한 개, `.zip`)만 받는다.
-5. ZIP 검사: SHA-256이 입력과 같은지, ZIP 구조가 맞는지, 압축 해제 크기 합계가 250 MiB 이하인지 본다. 하나라도 틀리면 S3에 올리지 않는다.
+5. ZIP 검사: 파일명이 `^[A-Za-z0-9._-]+\.zip$`인지, SHA-256이 입력과 같은지, ZIP 구조가 맞는지, 압축 해제 크기 합계가 250 MiB 이하인지 본다. 하나라도 틀리면 S3에 올리지 않는다.
 6. S3: `dev-lambda/<제품>/<커밋 SHA>/<SHA-256>.zip` 불변 키에 보관한다. 같은 키가 이미 있으면 해시 메타데이터가 같을 때만 재사용하고, 다르면 덮어쓰지 않고 실패한다. 버킷 버저닝이 꺼져 있으면 실패한다(고정 객체 버전이 필요하다). 업로드에는 S3 체크섬(SHA-256)을 함께 보낸다.
 7. 이전 버전 기록: 현재 alias `live`의 버전(예: 5)을 되돌리기 목표로 기록한다. 숫자 게시 버전이 아니면(예: `$LATEST`) 여기서 멈춘다.
 8. 코드 갱신: 함수의 `RevisionId`를 조건으로 `update-function-code`를 고정 S3 객체 버전으로 실행한다. 상태가 `Successful`이 될 때까지 기다린다.
@@ -45,10 +45,13 @@
 10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다.
 11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다.
 12. 상태 확인: alias가 새 버전을 가리키고, 그 코드 해시가 맞고, 상태가 `Active`인지 본다.
-13. 실패 시 되돌리기: 12단계가 실패하면 기록해 둔 이전 버전(5)으로 alias를 되돌린다. 되돌린 뒤 같은 확인을 한다. 결과는 **실패**로 보고한다(exit 1).
-14. 되돌리기도 실패하면 exit 2와 `ROLLBACK FAILED` 문구를 출력한다. 현재 alias가 어느 버전인지 적고 사람이 확인해야 한다.
+13. 실패 시 되돌리기: 12단계가 실패하면 alias를 다시 읽는다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1).
+14. alias가 다른 버전(예: 7)을 가리키면 건드리지 않는다. exit 2와 `Manual check required`를 출력한다(다른 주체의 변경을 덮지 않는다).
+15. 되돌리기 쓰기가 오류를 내도, 다시 읽었을 때 목표 버전이고 `Active`면 성공으로 처리한다. 그렇지 않으면 exit 2와 `ROLLBACK FAILED`를 출력하고 사람이 확인한다.
 
 결과를 모르는 쓰기 단계(S3 업로드, `update-function-code`, `publish-version`, `update-alias`)는 자동으로 다시 실행하지 않는다. alias는 다시 읽어서 상태만 판단한다. 충돌 메시지(PreconditionFailed)로 거절되면 alias는 건드리지 않고 실패로 끝낸다.
+
+스크립트 체크아웃 확인: 스크립트는 이 워크플로가 실행된 커밋(`github.workflow_sha`)과 같은 체크아웃에서만 돈다. 호출자가 옛 스크립트를 고를 수 없다.
 
 ## 4. 되돌리기 전용 실행
 
@@ -72,15 +75,23 @@
 | alias 읽기·전환 | `lambda:GetAlias`, `lambda:UpdateAlias` | 제품 함수 ARN의 alias `live` |
 | 아티팩트 쓰기 | `s3:PutObject` | `arn:aws:s3:::<버킷>/dev-lambda/<제품>/*` |
 | 아티팩트 읽기(해시·버전 확인, 코드 갱신이 읽음) | `s3:GetObject`, `s3:GetObjectVersion` | 같은 접두사 |
+| 함수 대기 | `lambda:GetFunction` | 제품 함수 ARN (`wait function-updated-v2`) |
 
 - 삭제 권한(`s3:DeleteObject`, `lambda:DeleteFunction` 등)은 주지 않는다.
 - 권한 경계(`dev-boundary`)가 위 작업을 막지 않는지 확인한다.
-- 신뢰 정책: OIDC `sub`이 `repo:<호출 저장소>:environment:dev-lambda-<제품>`인 경우만 허용한다. 재사용 워크플로이므로 `job_workflow_ref`(platform-infra의 `dev-lambda-release.yml`)도 함께 확인할 조건으로 넣는다. 실제 토큰 클레임은 아직 확인하지 않았다(NOT_RUN).
+- 역할 ARN, 버킷 이름, 계정 ID는 저장소 변수로 고정한다. 와일드카드 계정·버킷은 쓰지 않는다.
+- 신뢰 정책(켜기 전 필수, 만들지 않음): 아래 조건을 모두 넣는다.
+  - `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs/finance-harness-be:environment:dev-lambda-finance` 또는 `repo:ranikun-labs/carelog-be:environment:dev-lambda-carelog` (제품별 한 개씩, 와일드카드 금지)
+  - `token.actions.githubusercontent.com:job_workflow_ref` = `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 커밋 SHA 또는 승인된 ref>` 고정 (와일드카드 금지)
+  - `aud` = `sts.amazonaws.com`
+  - 실제 토큰 클레임은 아직 확인하지 않았다(NOT_RUN). 켜기 전에 한 번 실행해 값을 확인한다.
 
-### 5.2 S3 버킷 (`DEV_LAMBDA_ARTIFACT_BUCKET`)
+### 5.2 S3 버킷 (`DEV_LAMBDA_ARTIFACT_BUCKET`, 켜기 전 필수, 만들지 않음)
 
+- 계정: `DEV_AWS_ACCOUNT_ID`의 DEV 계정 한 곳. 리전: `AWS_REGION`과 같은 리전.
 - 버저닝 켜기(필수). 버저닝이 꺼져 있으면 릴리스가 실패한다.
-- 퍼블릭 접근 차단, 기본 암호화 켜기.
+- 퍼블릭 접근 차단 4개 옵션 모두 켜기, 기본 암호화 켜기.
+- 릴리스 역할 외에는 이 접두사(`dev-lambda/`)에 쓰기 권한을 주지 않는다.
 - 수명 규칙(이전 객체 보관 기간)은 Owner가 정한다. 되돌리기는 게시된 Lambda 버전을 쓰므로 S3 객체를 지우면 안 된다.
 
 ### 5.3 호출 저장소 변수와 environment
@@ -91,20 +102,36 @@
 | `DEV_LAMBDA_RELEASER_ROLE_ARN` | 변수 | 5.1의 역할 ARN |
 | `DEV_LAMBDA_ARTIFACT_BUCKET` | 변수 | 5.2의 버킷 이름 |
 | `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 변수 | 기존 값 재사용 |
-| `platform_infra_read_token` | secret(호출자가 넘김) | `ranikun-labs/platform-infra` 읽기 전용 토큰. 스크립트 체크아웃에만 쓴다. 비밀값이므로 Owner 확인 대상 |
-| `dev-lambda-finance`, `dev-lambda-carelog` | environment | 필수 검토자 설정. GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400) |
+| `dev-lambda-finance`, `dev-lambda-carelog` | environment | 필수 검토자 설정, 배포 브랜치 `dev`로 제한(7절). GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400) |
+
+스크립트는 공개 저장소 `ranikun-labs/platform-infra`에서 토큰 없이 체크아웃한다. 비밀 값이 필요 없다.
 
 ## 6. 되돌리기 요약
 
-- 자동: 12단계 실패 시 같은 실행이 이전 버전으로 되돌린다. 되돌림 성공 = 실패 보고(exit 1).
+- 자동: 12단계 실패 시 같은 실행이 이 실행이 게시한 버전일 때만 이전 버전으로 되돌린다. 되돌림 성공 = 실패 보고(exit 1).
+- 다른 버전이면 건드리지 않는다(exit 2, `Manual check required`).
 - 수동: `mode=rollback`으로 원하는 게시 버전을 지정한다.
-- 되돌리기 실패: exit 2와 `ROLLBACK FAILED`. 사람이 alias 상태를 확인하고 되돌림을 한다.
+- 되돌리기 쓰기 오류 뒤 다시 읽어 목표 버전이고 `Active`면 성공. 그 밖에는 exit 2와 `ROLLBACK FAILED`.
 
-## 7. 켜기 전 필요한 것
+## 7. 켜기 전 필수 (AWS·GitHub 설정은 이번 변경에서 만들지 않았다)
 
+배포 조건(코드가 강제하는 부분):
+- 호출 저장소: `ranikun-labs/finance-harness-be`(finance) 또는 `ranikun-labs/carelog-be`(carelog)만.
+- 배포 ref: `refs/heads/dev`만. 두 저장소의 실제 배포 워크플로(`dev-release.yml`)가 `push` on `dev`로 돌므로 그에 맞춘다.
+- 이벤트: `push`만. `workflow_dispatch`로 릴리스하지 않는다(수동 재실행이 필요하면 Owner가 따로 정한다).
+- 스크립트 커밋: 체크아웃 커밋 = `github.workflow_sha`.
+
+설정 조건(사람이 만든다):
+1. GitHub environment `dev-lambda-finance`, `dev-lambda-carelog`(호출 저장소마다): 필수 검토자, 배포 브랜치 `dev`만 허용(deployment branch rule).
+2. 신뢰 정책: 5.1절의 `sub`, `job_workflow_ref`(고정 SHA 또는 승인된 ref), `aud`를 모두 넣는다.
+3. S3 버킷: 5.2절 조건 전부.
+4. 역할·버킷·계정 ARN은 저장소 변수로만 넘기고 와일드카드를 쓰지 않는다.
+5. 호출 저장소의 변수: `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전까지 미설정), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`.
+
+절차 조건:
 1. Owner 승인(켜기는 Owner 확인 대상). 실제 AWS 실행 전 별도 승인이 필요하다.
 2. 소유권 결정(아래 8절)을 반영하는 Terraform 변경을 먼저 머지한다. 이 변경이 없으면 다음 `terraform plan`이 릴리스 결과를 되돌린다.
-3. 5.1 역할, 5.2 버킷, 5.3 변수·environment·secret을 만든다.
+3. 5.1 역할, 5.2 버킷, 5.3 변수·environment를 만든다.
 4. 제품 저장소에 호출 워크플로를 붙인다. ZIP을 만들고 아티팩트로 올린 뒤 이 워크플로를 호출한다. 이 호출 워크플로는 아직 없다.
 5. 첫 실행은 DEV에서 Owner가 지켜본 상태로 한다. 이전 alias 버전이 있는지 먼저 확인한다.
 
@@ -147,16 +174,18 @@ resource "aws_lambda_alias" "live" {
 
 | 명령 | 목적 |
 |---|---|
-| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`로 27개 시험(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
+| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`로 시험 33개(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
 | `bash -n scripts/dev-lambda-release/*.sh` | 문법 |
 | `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/dev-lambda-release.yml'))"` | YAML 문법 |
-| `python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v` | 역할을 맡는 워크플로 목록 계약에 새 워크플로를 추가(아래 10절) |
+| `python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v` | DEV 규칙(`dev_files`)과 역할을 맡는 워크플로 목록에 새 워크플로를 넣고 기존 규칙을 그대로 통과 |
 
 ## 10. 보호 대상과 남은 주의점
 
 - `.github/scripts/test_plan_destroy_gate.py`의 `role-to-assume:` 목록에 `.github/workflows/dev-lambda-release.yml`을 추가했다. 이는 OIDC 역할을 맡는 워크플로 목록을 넓히는 **보호 규칙 변경**이다. `.github/workflows/**`와 함께 Owner 확인 대상이다.
 - 재사용 워크플로는 `.github/workflows/**`(신뢰 루트)에 속하므로 병합은 Owner 확인을 거친다.
 - 워크플로는 `actions/download-artifact`를 쓰지 않는다. 저장소에서 검증된 고정 SHA를 찾지 못했기 때문이다. 대신 `gh run download`(같은 실행 안에서, `actions: read` 권한)로 받는다.
+- `dev_files()`에도 새 워크플로를 넣어 기존 DEV 규칙(예: `secrets[` 금지)을 그대로 적용한다. 규칙은 완화하지 않았다.
+- 비밀 값을 쓰지 않는다. 호출자가 넘길 토큰도 없다.
 
 ## 11. 아직 안 되는 일 (NOT_RUN 포함)
 

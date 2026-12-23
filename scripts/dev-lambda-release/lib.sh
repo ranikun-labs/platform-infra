@@ -7,6 +7,7 @@
 # Retry rule: a write whose result is unknown is never retried. The code re-reads state once and stops.
 
 LAMBDA_RELEASE_ALIAS="live"
+LAMBDA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAMBDA_RELEASE_KEY_PREFIX="dev-lambda"
 
 die() {
@@ -39,6 +40,13 @@ resolve_product() {
 validate_gate() {
   resolve_product "${PRODUCT:-}"
   [[ "${CALLER_REPOSITORY:-}" == "$ALLOWED_REPO" ]] || die "caller repository is not allowed for this product"
+  # Deploy ref and event: the product repositories deploy from a push to dev only (dev-release.yml in each repo).
+  [[ "${CALLER_REF:-}" == "refs/heads/dev" ]] || die "caller ref must be refs/heads/dev"
+  [[ "${EVENT_NAME:-}" == "push" ]] || die "caller event must be push"
+  # The checked-out scripts must be the commit of the reusable workflow that is running (no caller-chosen old scripts).
+  [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "workflow SHA is missing or invalid"
+  [[ "$(git -C "$LAMBDA_ROOT" rev-parse HEAD 2>/dev/null || true)" == "$WORKFLOW_SHA" ]] \
+    || die "checked-out scripts are not the reusable workflow commit"
   case "${MODE:-}" in
     release)
       [[ "${TEST_SHA:-}" =~ ^[0-9a-f]{40}$ && "${TEST_SHA:-}" == "${CALLER_SHA:-}" ]] \
@@ -118,21 +126,31 @@ verify_live() {
   [[ "$state" == "Active" && "$code" == "$expect_b64" ]]
 }
 
-# rollback_to target: moves the alias back to a published version. Uses a fresh RevisionId (no stale value).
-# Returns 0 only when the alias is verified at target and Active. Returns 2 otherwise and prints the state seen.
+# rollback_to target [only_if_at]: moves the alias to target.
+# only_if_at (optional): the version this run published. The alias is written only while it still points there.
+# Writes use the RevisionId read immediately before, so a change between read and write is refused by AWS.
+# Return codes: 0 = alias verified at target and Active. 3 = alias is elsewhere, not touched (manual check).
+# 2 = rollback failed (manual action). After a failed write the alias is re-read once: at target and Active = success.
 rollback_to() {
-  local target="$1" state
+  local target="$1" only_if_at="${2:-}" state
   if ! alias_read; then
-    echo "ROLLBACK FAILED: could not read alias $LAMBDA_RELEASE_ALIAS. Check it manually (not retried)." >&2
+    echo "ROLLBACK FAILED: could not read alias $LAMBDA_RELEASE_ALIAS. Manual action required (not retried)." >&2
     return 2
+  fi
+  if [[ -n "$only_if_at" && "$ALIAS_VERSION" != "$only_if_at" ]]; then
+    echo "Manual check required: alias $LAMBDA_RELEASE_ALIAS is at $ALIAS_VERSION, not at $only_if_at published by this run. Not touched." >&2
+    return 3
   fi
   if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$LAMBDA_RELEASE_ALIAS" \
       --function-version "$target" --revision-id "$ALIAS_REV" --output json >/dev/null 2>&1; then
-    if alias_read; then
-      echo "ROLLBACK FAILED: update-alias to $target failed; alias $LAMBDA_RELEASE_ALIAS is at $ALIAS_VERSION. Manual action required (not retried)." >&2
-    else
-      echo "ROLLBACK FAILED: update-alias to $target failed and the alias could not be read. Manual action required (not retried)." >&2
+    if alias_read && [[ "$ALIAS_VERSION" == "$target" ]]; then
+      state="$(fn_config "$LAMBDA_RELEASE_ALIAS" State 2>/dev/null || true)"
+      if [[ "$state" == "Active" ]]; then
+        info "revert write reported an error, but the alias is at $target and Active; treated as success"
+        return 0
+      fi
     fi
+    echo "ROLLBACK FAILED: update-alias to $target failed; alias $LAMBDA_RELEASE_ALIAS is at ${ALIAS_VERSION:-unknown}. Manual action required (not retried)." >&2
     return 2
   fi
   if alias_read && [[ "$ALIAS_VERSION" == "$target" ]]; then

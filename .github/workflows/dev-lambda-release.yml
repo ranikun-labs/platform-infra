@@ -1,7 +1,7 @@
 name: Release development Lambda (reusable)
 
 # Reusable workflow (workflow_call only). Off by default: when the caller repository variable
-# DEV_LAMBDA_RELEASE_ENABLED is not 'true', the gate job ends the run without requesting any OIDC token.
+# DEV_LAMBDA_RELEASE_ENABLED is not 'true', the gate job ends the run without any environment, OIDC token or AWS call.
 # Logic lives in scripts/dev-lambda-release/*.sh; steps and prerequisites: docs/dev-lambda-release.md (RPL-647).
 # The calling run uploads the zip as an artifact before it calls this workflow (artifact_name, same run only).
 
@@ -32,10 +32,6 @@ on:
         description: Published version number the live alias points to. Rollback mode only. $LATEST is refused.
         default: ''
         type: string
-    secrets:
-      platform_infra_read_token:
-        description: Read-only token for ranikun-labs/platform-infra, used only to check out the release scripts. Required when enabled.
-        required: false
 
 permissions: {}
 
@@ -45,31 +41,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # No environment, no AWS role. Every refusal (repository, ref, event, SHA, mode) happens here, before any approval or OIDC.
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      enabled: ${{ steps.switch.outputs.enabled }}
+      enabled: ${{ steps.gate.outputs.enabled }}
     steps:
-      - name: Switch and mode check (no secret, no OIDC)
-        id: switch
+      - name: Check out release scripts (public repository, pinned to this workflow's commit)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ranikun-labs/platform-infra
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Gate (switch, allowlist, repository, ref, event, SHA, mode)
+        id: gate
         env:
-          ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
+          LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
+          PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}
-        run: |
-          set -euo pipefail
-          case "$MODE" in
-            release|rollback) ;;
-            *) echo "FAIL: mode must be release or rollback" >&2; exit 1 ;;
-          esac
-          if [[ "$ENABLED" == "true" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "OFF: DEV_LAMBDA_RELEASE_ENABLED is not true. Nothing runs and no AWS credential is requested."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
+          CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          TEST_SHA: ${{ inputs.test_sha }}
+          CALLER_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: bash scripts/dev-lambda-release/gate.sh
 
   release:
     needs: gate
@@ -82,21 +81,23 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - name: Check out release scripts (pinned to this workflow's commit)
+      - name: Check out release scripts (public repository, pinned to this workflow's commit)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: ranikun-labs/platform-infra
           ref: ${{ github.workflow_sha }}
-          token: ${{ secrets.platform_infra_read_token }}
           persist-credentials: false
-      - name: Allowlist, repository, SHA and mode check (before any AWS credential)
+      - name: Gate again (before any AWS credential)
         env:
           LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
           PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: bash scripts/dev-lambda-release/gate.sh
       - name: Configure AWS credentials (release role)
         uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
@@ -118,14 +119,17 @@ jobs:
           zip_file="$(find "$dir" -type f -name '*.zip')"
           [[ -n "$zip_file" ]] || { echo "FAIL: artifact file must be a .zip" >&2; exit 1; }
           echo "ZIP_PATH=$zip_file" >> "$GITHUB_ENV"
-      - name: Release (digest and size check, pinned S3 object, publish, alias with RevisionId, revert on failure)
+      - name: Release (digest and size check, pinned S3 object, publish, alias with RevisionId, revert only own version)
         env:
           LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
           PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           EXPECTED_SHA256: ${{ inputs.artifact_sha256 }}
           ARTIFACT_BUCKET: ${{ vars.DEV_LAMBDA_ARTIFACT_BUCKET }}
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -141,21 +145,23 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Check out release scripts (pinned to this workflow's commit)
+      - name: Check out release scripts (public repository, pinned to this workflow's commit)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: ranikun-labs/platform-infra
           ref: ${{ github.workflow_sha }}
-          token: ${{ secrets.platform_infra_read_token }}
           persist-credentials: false
-      - name: Allowlist, repository, SHA and mode check (before any AWS credential)
+      - name: Gate again (before any AWS credential)
         env:
           LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
           PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: bash scripts/dev-lambda-release/gate.sh
       - name: Configure AWS credentials (release role)
         uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
@@ -169,8 +175,11 @@ jobs:
           PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           ROLLBACK_VERSION: ${{ inputs.rollback_version }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: bash scripts/dev-lambda-release/rollback.sh

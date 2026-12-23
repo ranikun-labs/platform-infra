@@ -23,6 +23,9 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts" / "dev-lambda-release"
 
 SHA_A = "a" * 40
+HEAD_SHA = __import__("subprocess").run(
+    ["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+).stdout.strip()
 FN = "ranikun-finance-dev-lambda"
 BUCKET = "example-dev-lambda-artifacts"
 REGION = "ap-northeast-2"
@@ -115,6 +118,9 @@ class ReleaseScriptTest(unittest.TestCase):
             "EXPECTED_SHA256": self.sha,
             "ARTIFACT_BUCKET": BUCKET,
             "AWS_REGION": REGION,
+            "CALLER_REF": "refs/heads/dev",
+            "EVENT_NAME": "push",
+            "WORKFLOW_SHA": HEAD_SHA,
             "HOME": str(self.tmp),
         }
         env.update(extra)
@@ -388,6 +394,67 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("ROLLBACK FAILED", proc.stderr)
         self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    # ---- review fixes (RPL-647 second round)
+
+    def test_other_version_after_switch_is_not_reverted(self):
+        # Reads: prev 5, pre-switch 5, after switch someone else set 7, rollback read 7. Only our switch may be written.
+        script = self.happy_script()
+        script["lambda get-function-configuration q=live query=[State,CodeSha256]"] = [_resp(out="Active\tWRONG")]
+        script["lambda get-alias"] = [
+            _resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out="7\tREVZ"), _resp(out="7\tREVZ"),
+        ]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("Manual check required", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_rollback_write_error_then_reread_at_target_and_active_is_success(self):
+        script = {
+            "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
+            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
+            "lambda update-alias": [_resp(rc=1, err="throttled")],
+        }
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_zip_name_outside_the_allowed_pattern_is_refused_before_aws(self):
+        bad = self.tmp / "bad name.zip"
+        bad.write_bytes(self.zip_path.read_bytes())
+        sha = hashlib.sha256(bad.read_bytes()).hexdigest()
+        proc = self.run_script("release.sh", self.happy_script(), ZIP_PATH=str(bad), EXPECTED_SHA256=sha)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_only_refs_heads_dev_and_push_pass_the_gate(self):
+        for env in ({"CALLER_REF": "refs/heads/feature/x"}, {"EVENT_NAME": "workflow_dispatch"}):
+            with self.subTest(env=env):
+                proc = self.run_script("release.sh", self.happy_script(), **env)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(self.calls(), [])
+
+    def test_checked_out_scripts_must_be_the_reusable_workflow_commit(self):
+        proc = self.run_script("release.sh", self.happy_script(), WORKFLOW_SHA="0" * 40)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("reusable workflow", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_workflow_structure_gate_has_no_environment_and_no_token_secret(self):
+        import yaml
+
+        text = (REPO / ".github" / "workflows" / "dev-lambda-release.yml").read_text()
+        self.assertNotIn("platform_infra_read_token", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("secrets[", text)
+        wf = yaml.safe_load(text)
+        jobs = wf["jobs"]
+        self.assertNotIn("environment", jobs["gate"])
+        for job in ("release", "rollback"):
+            self.assertIn("environment", jobs[job])
+            self.assertEqual(jobs[job]["needs"], "gate")
+        self.assertIn("ref: ${{ github.workflow_sha }}", text)
 
     # ---- helpers and static checks
 
