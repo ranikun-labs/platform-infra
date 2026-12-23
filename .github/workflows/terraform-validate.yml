@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, identity-lambda, devai-alarms, operator-audit, github-repo-settings, platform-infra-self, release/platform, release/carelog, release/finance, release-boundaries]
+        root: [shared, platform, carelog, finance, finance-bootstrap, github-terraform-apply, ecs-wake, identity-lambda, devai-alarms, operator-audit, github-repo-settings, platform-infra-self, release/platform, release/carelog, release/finance, release-boundaries, finance-lambda, carelog-lambda]
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
@@ -64,6 +64,12 @@ jobs:
       - name: Test shared Quick Tunnel rule module
         if: matrix.root == 'platform'
         working-directory: modules/gateway-quick-tunnel-rules
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+      - name: Test product Lambda module (default off, IAM-only routes, least privilege, cap and secret gates)
+        if: matrix.root == 'finance-lambda'
+        working-directory: modules/product-lambda
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
