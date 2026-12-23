@@ -48,3 +48,9 @@ variable "db_cluster_identifier" {
     error_message = "db_cluster_identifier must be a lowercase RDS cluster identifier."
   }
 }
+
+variable "db_applied_sha_ssm_enabled" {
+  description = "Add GetParameter on the core and finance applied-SHA parameters to their deploy boundaries (RPL-636). Off by default: boundaries are unchanged."
+  type        = bool
+  default     = false
+}
