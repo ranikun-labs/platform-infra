@@ -21,7 +21,7 @@
 | 값 | 상태 |
 |---|---|
 | Lambda zip (`./gradlew -p platform-core :app:lambdaZip`)와 SHA-256(base64) | platform-services PR 107 병합 후 생성. 배포 경로(직접 zip 또는 S3)는 UNKNOWN |
-| `account_status_clock_skew_seconds` | Owner 결정. 앱에 기본값이 없어 미설정이면 시작 실패 |
+| `account_status_clock_skew_seconds` | Owner 결정, 10~300초. 앱에 기본값이 없어 미설정이거나 10 미만이면 시작 실패 |
 | `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
 | `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
 | `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
@@ -60,7 +60,7 @@
 - 필수 또는 기능 스위치: `identity_lambda_enabled`, `lambda_filename`, `lambda_source_code_hash`, `api_id`, `permissions_boundary_arn`
 - 테이블·저장소 이름: `identity_table_name`, `create_identity_table`, `account_status_table_name`, `handoff_table_name`
 - 실행 설정: `lambda_memory_mb`, `lambda_timeout_seconds`, `lambda_reserved_concurrency`, `account_status_clock_skew_seconds`, `log_retention_days`
-- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `dev_ai_signup_enabled`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
+- 연동: `api_route_keys`, `frontend_origins`, `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`, `dev_ai_auth`, `dev_ai_signup_enabled`, `dev_ai_google`, `dev_ai_terms`, `dev_ai_privacy_notice_version`, `dev_ai_disconnect_audience`, `dev_ai_password_reset`, `disconnect_enabled`, `create_upstash_secret`, `extra_environment`, `tags`
 - `aws_account_id`는 스크립트가 넣으므로 tfvars에 쓰지 않는다. `aws_region`은 tfvars에서 준다.
 
 `permissions_boundary_arn`은 운영 세션이 상한 정책을 만든 뒤에만 넣을 수 있다(DEC-085). 정책이 없으면 plan하지 말고 먼저 운영 세션에 요청한다.
@@ -167,6 +167,24 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
   - 근거: platform-services `DevAiDisconnectHttpConfiguration.java:62-83`(OPTIONS permitAll), `DevAiDisconnectDynamoFlowTest.java:318-330`, oh-my-ai-fe `disconnect-handoff.ts:180-199`.
 - 앱 쪽 보안 계약 검증 전에는 켜지 않는다. Open Beta 전 활성화 조건이다.
 
+### 9-2-1. 약관·Google·비밀번호 재설정 입력 (RPL-557, RPL-631)
+
+모두 기본은 비움 또는 꺼짐이다. 기본값이면 환경변수와 경로가 바뀌지 않는다. 형식 규칙과 경로는 platform-services PR #165(검수 HEAD `4397b86763a1aa8a523ba7c56dff3e30aad95406`)의 `TermsCatalog`, 설정 클래스, 컨트롤러를 따른다.
+
+배포할 커밋은 병합 뒤 platform-services `dev`의 실제 SHA로 확인한다(병합하면 SHA가 바뀔 수 있다).
+
+| 변수 | 값 형식 | 넣거나 켜면 |
+|---|---|---|
+| `dev_ai_terms` | `버전\|yyyy-MM-dd\|reagree` 또는 `버전\|yyyy-MM-dd\|notice`. 여러 개는 오래된 순서로 `;`로 잇는다. 예: `1.0\|2026-01-01\|reagree` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_TERMS`. 지난 버전은 지우지 않는다 |
+| `dev_ai_privacy_notice_version` | 영문·숫자·`.`·`_`·`-` 1~32자 | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION`. 약관과 함께 넣거나 함께 비운다 |
+| `dev_ai_disconnect_audience` | 정확히 `devai-identity-disconnect` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE`. 경로는 추가되지 않는다 |
+| `dev_ai_password_reset` | `{ enabled = true, daily_mail_limit = <1 이상 정수> }` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_ENABLED`, `_DAILYMAILLIMIT`와 경로 4개 |
+| `dev_ai_google.enabled` | `true` | 기존 Google 환경변수와 경로 10개(`google/signup` 계열 6개, `consent/email-code` 계열 4개) |
+
+- 가입(`dev_ai_signup_enabled`)을 켜려면 약관과 고지 버전이 필요하다. Google을 켜려면 여기에 `dev_ai_disconnect_audience`도 필요하다. 빠지면 plan이 실패한다.
+- 약관 버전은 웹 화면이 보내는 버전과 같아야 한다. 시행일(한국 시간 0시) 전이면 서버가 가입을 503으로 막는다. 이 둘은 plan이 확인하지 못한다.
+- 켤 때 기존 경로의 주소는 바뀌지 않는다. **끌 때는 추가됐던 경로가 삭제되므로 `scripts/dev-terraform`이 멈춘다.** 경로 삭제 없이 바로 끄려면 `api_route_keys`에 기본 18개와 추가됐던 경로를 함께 적고 스위치만 끈다. 경로는 남고 서버가 그 기능을 닫는다.
+
 ### 9-3. plan에서 예상되는 변경 (실제 plan은 Owner 승인 자격 증명으로 실행, 현재 NOT_RUN)
 
 | 항목 | 예상 | 비고 |
@@ -220,7 +238,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 ## 10. 신규 가입 스위치 (RPL-450)
 
-이메일 인증을 마친 계정에는 이용 자격이 자동으로 생긴다. 그래서 일반 공개 전에는 신규 가입을 닫아 두고 DEV 시험 때만 연다.
+이메일 인증을 마친 계정에는 이용 자격이 자동으로 생긴다. 가입을 연 뒤에는 상시 개방이 원칙이다. 시험이 끝났다는 이유로 닫지 않으며, 아래 비상 닫기는 비상 수단이다. 연 뒤에는 이 루트의 모든 plan에 `dev_ai_signup_enabled=true`를 유지한다. 빠지면 기본값 `false`가 적용돼 가입이 닫힌다.
 
 - 변수: `dev_ai_signup_enabled`(기본 `false`, 가입 닫힘). `null`도 닫힘이다. 앱에는 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`로 전달한다.
 - 앱은 이 값이 없거나 이름이 틀리면 가입을 연다. 그래서 `dev_ai_auth.enabled=true`이면 이 루트가 `true` 또는 `false`를 항상 명시해 보낸다. 이 변경을 처음 apply하면 열려 있던 가입이 닫힌다.
@@ -231,27 +249,84 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - 켜기와 끄기 모두 apply 직후 `live` alias가 가리키는 함수 버전의 설정에서 이름 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 값(`true` 또는 `false`)이 정확한지 읽기 전용으로 확인한다. 이 항목 하나만 조회하고 다른 환경변수 값은 출력하거나 기록하지 않는다. 다르거나 없으면 가입이 열린 것으로 보고 아래 비상 닫기를 바로 시작한다.
 - 가입 스위치 커밋을 되돌려 apply하거나 `live`를 이 값이 없는 이전 버전으로 옮기면 가입이 다시 열린다. 이 커밋은 되돌리지 않고, 버전을 옮긴 뒤에도 같은 설정 확인을 한다.
 
+켜기 전 확인(plan이 확인하지 못한다):
+
+- `dev_ai_terms`에서 시행 중인 가장 최근 버전이 배포된 웹 화면이 보내는 약관 버전과 같다. 다르면 가입이 모두 거절된다.
+- 그 버전의 시행일(한국 시간 0시)이 지났다. 시행 중인 버전이 하나도 없으면 가입이 503이다.
+- 배포된 서버가 약관 동의와 Google 가입 확인을 지원하는 버전이다.
+- Google을 켜기 전에 연결 해제 기능(`disconnect_enabled`)이 `true`로 적용돼 있다.
+
 시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply → 위 설정 확인이다):
 
 1. 시험 전 이용 자격 계정 목록을 승인된 읽기 방법으로 남긴다. 목록은 저장소·Jira·채팅에 쓰지 않는다.
 2. 켜기: `dev_ai_signup_enabled=true`. 예상 변경은 함수와 alias 수정 2건, 삭제 0건이다.
 3. 시험: 시험 계정으로 가입, 이메일 인증, 로그인을 확인한다.
-4. 끄기: `dev_ai_signup_enabled=false`. 가입 요청이 503 `temporarily_unavailable`이고 기존 계정의 로그인·갱신이 되는지 확인한다. 시작 로그 `dev-ai signup switch applied: signupEnabled=false`도 확인한다.
+4. 끄기(닫아야 할 때만): `dev_ai_signup_enabled=false`. 가입 요청이 503 `temporarily_unavailable`이고 기존 계정의 로그인·갱신이 되는지 확인한다. 시작 로그 `dev-ai signup switch applied: signupEnabled=false`도 확인한다.
 5. 목록 대조: 끈 직후가 아니라, 끄기 확인 시점부터 `code_ttl_seconds`(현재 900초)가 지난 뒤에 목록을 다시 만들어 1번과 비교한다. 모르는 계정이 있으면 Owner에게 보고한 뒤 이용 자격을 회수한다. 공개할 때 다시 부여할 수 있게 회수한 계정을 비공개 위치에 기록한다(저장소·Jira·채팅에는 쓰지 않는다).
 
-비상 닫기(끄기가 적용되지 않거나 값이 틀릴 때):
+비상 닫기 1순위(새 가입만 막을 때):
 
 1. Owner에게 바로 알리고 비상 apply 승인을 받는다. 승인 기록 번호를 정한다.
-2. 이 루트(`environments/dev/identity-lambda`)의 `api_route_keys`에서 아래 6개를 뺀 나머지 12개를 넣는다. platform 루트가 아니다.
+2. 마지막으로 적용한 tfvars에서 `dev_ai_signup_enabled=false` 하나만 바꾼다. 이 스위치 하나로 이메일 가입과 Google 신규 가입이 모두 막힌다.
+3. plan을 만든다. 예상은 함수와 alias 수정 2건, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다.
+4. Owner가 plan을 확인한 뒤 apply하고 위의 설정 확인을 한다. 가입 요청이 503이고 기존 계정의 로그인·갱신이 되는지 확인한다.
+5. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
+
+- 계속되는 것: 기존 계정의 비밀번호 로그인과 Google 로그인, 갱신·로그아웃, 동의와 연결, 연결 해제, 비밀번호 재설정.
+- 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, `dev_ai_signup_enabled=true`로 되돌려 별도 plan과 Owner 승인으로 적용한다.
+
+비상 닫기 2순위(Google 로그인까지 멈춰야 할 때):
+
+가입과 Google 스위치를 함께 끄고 경로는 남긴다. 삭제가 없어 `scripts/dev-terraform`이 멈추지 않는다. 비밀번호 재설정은 계정을 만들지 않으므로 그대로 둔다.
+
+1. Owner에게 바로 알리고 비상 apply 승인을 받는다. 승인 기록 번호를 정한다.
+2. 마지막으로 적용한 tfvars를 비공개 위치에 복사해 두고, 아래 세 입력만 한 번에 바꾼다. 약관, 고지 버전, 해제 대상, 재설정, `disconnect_enabled`는 바꾸지 않는다.
+
+```hcl
+dev_ai_signup_enabled = false
+
+dev_ai_google = {
+  create_secret = true  # 유지한다. false면 Secret 삭제가 plan에 생긴다
+  enabled       = false
+  client_id     = "<기존 값>"
+  # redirect_uri를 직접 넣었다면 그 값도 유지한다
+}
+
+api_route_keys = [
+  # 기존 api_route_keys를 모두 적는다(따로 넣지 않았다면 variables.tf의 기본 18개). 그 아래에 Google 경로 10개를 더한다.
+  "GET /api/v1/auth/dev-ai/google/signup",
+  "OPTIONS /api/v1/auth/dev-ai/google/signup",
+  "POST /api/v1/auth/dev-ai/google/signup/confirm",
+  "OPTIONS /api/v1/auth/dev-ai/google/signup/confirm",
+  "POST /api/v1/auth/dev-ai/google/signup/disconnect-access",
+  "OPTIONS /api/v1/auth/dev-ai/google/signup/disconnect-access",
+  "POST /api/v1/auth/dev-ai/consent/email-code/request",
+  "OPTIONS /api/v1/auth/dev-ai/consent/email-code/request",
+  "POST /api/v1/auth/dev-ai/consent/email-code/confirm",
+  "OPTIONS /api/v1/auth/dev-ai/consent/email-code/confirm",
+]
+```
+
+3. plan을 만든다. 예상은 함수와 alias 수정 2건, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다. Google이 원래 꺼져 있었다면 Google 경로 10개를 더하지 않는다(더하면 추가 10건이 생긴다).
+4. Owner가 plan을 확인한 뒤 apply하고, 위의 설정 확인을 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 `PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED`에 대해 한다. 둘 다 `false`여야 한다.
+5. 가입 요청이 503, Google 시작 경로가 404이고 기존 계정의 비밀번호 로그인·갱신이 되는지 확인한다.
+6. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
+
+- 계속되는 것: 기존 계정의 비밀번호 로그인·갱신·로그아웃, 비밀번호 재설정, 이미 만든 AI 연결.
+- 멈추는 것: 새 가입, Google 로그인(이미 연결된 계정의 새 로그인 포함), Google 로그인 이용자의 새 AI 연결. Google로 이미 로그인한 세션의 갱신은 계속된다.
+- Google 이용자는 새로 로그인할 수 없어 연결 해제도 시작할 수 없다. 그동안의 해제 요청은 운영자가 기존 회수 절차로 처리한다. 회수하면 Dev AI 이용 자격도 함께 사라진다. 이용자에게 알리고 동의를 받은 뒤 처리하며, 다시 쓰려면 재부여가 필요하다.
+- 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, 보관한 tfvars의 세 입력으로 되돌려 별도 plan과 Owner 승인으로 적용한다. 예상은 다시 수정 2건, 추가 0건, 삭제 0건이다.
+
+스위치 값이 적용되지 않을 때의 마지막 수단(경로 삭제):
+
+1. 위 입력에서 `dev_ai_google.enabled=false`를 유지하고, `api_route_keys`에서 계정 생성에 쓰이는 아래 8개를 뺀다. Google이 원래 꺼져 있었다면 `google/signup/confirm` 2개는 없으므로 6개다.
    - `POST`, `OPTIONS` `/api/v1/auth/dev-ai/signup`
    - `POST`, `OPTIONS` `/api/v1/auth/dev-ai/email-verification/request`
    - `GET` `/api/v1/auth/dev-ai/google/start`
    - `GET` `/api/v1/auth/dev-ai/google/callback`
-3. `scripts/dev-terraform plan`은 삭제를 막는다. 위 6개 주소(`aws_apigatewayv2_route.identity["<메서드> <경로>"]`)를 각각 `--allow-delete-address`로 지정하고 `--approval-ref`를 붙인다. 그 외 삭제·교체는 0이어야 한다. Owner가 plan을 확인한 뒤 apply한다.
-4. 가입, 코드 발송, Google 경로가 Lambda에 닿지 않고 기존 계정의 비밀번호 로그인·갱신이 되는지 확인한다. platform 루트의 Tunnel 라우트가 있으면 빠진 경로가 Gateway로 넘어가므로 9-4절대로 함께 확인한다.
-5. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
-
-- 영향: 이미 연결된 계정을 포함해 Google 로그인이 모두 멈춘다. 비밀번호 로그인·갱신·로그아웃, 동의와 연결 경로는 남는다.
-- 복구: 스위치 값이 `false`인 것을 설정에서 확인한 뒤에만 별도 plan과 Owner 승인으로 6개 경로를 되돌린다.
+   - `POST`, `OPTIONS` `/api/v1/auth/dev-ai/google/signup/confirm`
+2. 이 주소(`aws_apigatewayv2_route.identity["<메서드> <경로>"]`)만 각각 `--allow-delete-address`로 지정하고 `--approval-ref`를 붙인다. 그 외 삭제·교체는 0이어야 한다. Owner가 plan을 확인한 뒤 apply한다.
+3. 뺀 경로가 Lambda에 닿지 않는지 확인한다. platform 루트의 Tunnel 라우트가 있으면 9-4절대로 함께 확인한다.
+4. 두 스위치 값이 `false`인 것을 설정에서 확인한 뒤에만 별도 plan과 Owner 승인으로 경로를 되돌린다.
 
 실제 plan·apply와 DEV 시험은 NOT_RUN이다. 배포된 Lambda가 이 스위치를 지원하는 버전인지도 켜고 끄기 전에 확인한다(지원하지 않는 버전은 값을 무시한다).

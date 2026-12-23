@@ -349,6 +349,33 @@ run "rejects_clock_skew_out_of_range" {
   expect_failures = [var.account_status_clock_skew_seconds]
 }
 
+# The app refuses to start below 10 (contract O-2).
+run "rejects_clock_skew_below_minimum" {
+  command = plan
+
+  variables {
+    account_status_clock_skew_seconds = 9
+  }
+  expect_failures = [var.account_status_clock_skew_seconds]
+}
+
+run "accepts_minimum_clock_skew" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 10
+    api_id                            = "abc123"
+  }
+
+  assert {
+    condition     = local.environment.PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS == "10"
+    error_message = "10 seconds, the app minimum, must be accepted and sent."
+  }
+}
+
 run "identity_table_reused_gets_grant" {
   # Reused table (create_identity_table = false): the item grant must still attach.
   command = plan
@@ -659,6 +686,9 @@ run "google_enabled_wires_client_and_secret" {
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_disconnect_audience        = "devai-identity-disconnect"
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -742,6 +772,9 @@ run "google_enabled_requires_dev_ai_auth" {
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_disconnect_audience        = "devai-identity-disconnect"
     dev_ai_google = {
       create_secret = true
       enabled       = true
@@ -761,6 +794,9 @@ run "google_enabled_without_fe_origin_rejected" {
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_disconnect_audience        = "devai-identity-disconnect"
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1149,6 +1185,8 @@ run "signup_true_opens" {
     lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
     dev_ai_signup_enabled             = true
     dev_ai_auth = {
       enabled                 = true

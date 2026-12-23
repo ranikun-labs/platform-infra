@@ -89,13 +89,13 @@ variable "lambda_reserved_concurrency" {
 }
 
 variable "account_status_clock_skew_seconds" {
-  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled."
+  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled. 10 to 300 seconds; the app also fails at startup below 10."
   type        = number
   default     = null
-  # The contract states no upper bound. 0..300 is a conservative Draft guard (RPL-446); confirm against the in-force contract.
+  # Lower bound 10: the app refuses to start below it (IdentityAccountStatusProperties, contract O-2). The contract states no upper bound; 300 is a conservative guard of this root (RPL-446).
   validation {
-    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 0 && var.account_status_clock_skew_seconds <= 300)
-    error_message = "account_status_clock_skew_seconds must be between 0 and 300 seconds."
+    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 10 && var.account_status_clock_skew_seconds <= 300)
+    error_message = "account_status_clock_skew_seconds must be between 10 and 300 seconds. The app fails at startup below 10."
   }
 }
 
@@ -183,10 +183,90 @@ variable "dev_ai_auth" {
 
 # The app treats a missing value as true (signup open), so this root always sends the key while Dev AI is on.
 variable "dev_ai_signup_enabled" {
-  description = "PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED (RPL-450). false (default) closes new Dev AI accounts: signup, the signup email code request, and Google sign-in that would create an account. Login, refresh and logout of existing accounts keep working. Set true only for an approved DEV test window."
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED (RPL-450). false (default) closes new Dev AI accounts: signup, the signup email code request, and Google sign-in that would create an account. Login, refresh and logout of existing accounts keep working. Once the launch conditions are met and the Owner approves, set true and keep true in every later plan: signup stays open. Going back to false is an emergency measure (runbook dev-identity-lambda-e2e.md section 10)."
   type        = bool
   default     = false
   nullable    = false # null must mean closed, not a missing key
+}
+
+# Terms and privacy notice versions (RPL-557). The rules copy TermsCatalog.parse in platform-services: a value the app refuses at startup is refused here at plan.
+variable "dev_ai_terms" {
+  description = <<-EOT
+    PLATFORM_IDENTITY_DEVAIAUTH_TERMS. Terms versions, oldest first, joined with ";". Each entry is version|yyyy-MM-dd|reagree or version|yyyy-MM-dd|notice.
+    The date is the effective date at 00:00 Korea time. Never remove a past version. Null or blank (default) sends no key.
+    Set together with dev_ai_privacy_notice_version. Required for dev_ai_signup_enabled and dev_ai_google.enabled.
+    Whether a version is already in effect is not checked here: before the first effective date the app answers signup with 503.
+  EOT
+  type        = string
+  default     = null
+  validation {
+    condition     = (try(trimspace(var.dev_ai_terms), "") == "") == (try(trimspace(var.dev_ai_privacy_notice_version), "") == "")
+    error_message = "Set dev_ai_terms and dev_ai_privacy_notice_version together or leave both null (the app refuses to start with only one)."
+  }
+  validation {
+    # formatdate parses the date, so 2026-02-30 is refused as well as a wrong shape.
+    condition = try(trimspace(var.dev_ai_terms), "") == "" ? true : alltrue([
+      for e in split(";", var.dev_ai_terms) :
+      can(regex("^[A-Za-z0-9._-]{1,32}\\|[0-9]{4}-[0-9]{2}-[0-9]{2}\\|(reagree|notice)$", trim(e, " \t\r\n"))) &&
+      can(formatdate("YYYY-MM-DD", "${split("|", e)[1]}T00:00:00Z"))
+    ])
+    error_message = "Each dev_ai_terms entry must be version|yyyy-MM-dd|reagree or version|yyyy-MM-dd|notice with a real calendar date, joined with ; and no trailing ;. A version is 1-32 chars of letters, digits, . _ -."
+  }
+  validation {
+    # yyyy-MM-dd sorts as text, so "strictly later each time" is the same as "equal to its sorted distinct list".
+    condition = try(trimspace(var.dev_ai_terms), "") == "" ? true : try(
+      length(distinct([for e in split(";", var.dev_ai_terms) : split("|", trim(e, " \t\r\n"))[0]])) == length(split(";", var.dev_ai_terms)) &&
+      join(",", sort(distinct([for e in split(";", var.dev_ai_terms) : split("|", e)[1]]))) == join(",", [for e in split(";", var.dev_ai_terms) : split("|", e)[1]]),
+      false
+    )
+    error_message = "dev_ai_terms versions must be unique and each effective date must be later than the one before."
+  }
+}
+
+variable "dev_ai_privacy_notice_version" {
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION. Version of the privacy notice the signup screen shows. Set together with dev_ai_terms. Null or blank (default) sends no key."
+  type        = string
+  default     = null
+  validation {
+    condition     = try(trimspace(var.dev_ai_privacy_notice_version), "") == "" ? true : can(regex("^[A-Za-z0-9._-]{1,32}$", var.dev_ai_privacy_notice_version))
+    error_message = "dev_ai_privacy_notice_version must be 1-32 chars of letters, digits, . _ -."
+  }
+}
+
+variable "dev_ai_disconnect_audience" {
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE. Audience of the disconnect-only Access. Exactly devai-identity-disconnect, or null (default, sends no key). Required for dev_ai_google.enabled. Independent of disconnect_enabled, which adds the handoff route."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.dev_ai_disconnect_audience == null || var.dev_ai_disconnect_audience == "devai-identity-disconnect"
+    error_message = "dev_ai_disconnect_audience must be null or exactly devai-identity-disconnect."
+  }
+}
+
+variable "dev_ai_password_reset" {
+  description = <<-EOT
+    Password reset (RPL-631), PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_*. Off by default: no key is sent (the app default is off) and no route is added.
+    enabled: sends ENABLED=true and DAILYMAILLIMIT, and adds the password-reset request and confirm routes. Needs dev_ai_auth.enabled.
+    daily_mail_limit: total reset mails per day. No default in the app or here (Owner value). A whole number of 1 or more, required when enabled.
+  EOT
+  type = object({
+    enabled          = optional(bool, false)
+    daily_mail_limit = optional(number)
+  })
+  default  = {}
+  nullable = false
+  validation {
+    condition     = !var.dev_ai_password_reset.enabled || var.dev_ai_password_reset.daily_mail_limit != null
+    error_message = "dev_ai_password_reset.enabled = true needs daily_mail_limit (the app fails at startup without it)."
+  }
+  validation {
+    # Upper bound = Java Integer, the type the app reads.
+    condition = var.dev_ai_password_reset.daily_mail_limit == null ? true : (
+      var.dev_ai_password_reset.daily_mail_limit >= 1 && var.dev_ai_password_reset.daily_mail_limit <= 2147483647 &&
+      floor(var.dev_ai_password_reset.daily_mail_limit) == var.dev_ai_password_reset.daily_mail_limit
+    )
+    error_message = "dev_ai_password_reset.daily_mail_limit must be a whole number of 1 or more."
+  }
 }
 
 variable "disconnect_enabled" {
@@ -202,6 +282,7 @@ variable "dev_ai_google" {
     Google login settings (PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_*). Off by default.
     create_secret: creates the empty Secrets Manager shell ranikun/dev/identity/devai-google-oauth-client (no value).
     enabled: sets ENABLED=true and the CLIENTID, CLIENTSECRETID (shell ARN) and REDIRECTURI keys. Needs create_secret, client_id and dev_ai_auth.enabled.
+    enabled also adds the Google signup-confirm and connect-confirm routes, and needs dev_ai_terms and dev_ai_disconnect_audience.
     client_id is not a secret. redirect_uri defaults to the DEV API callback and must be https.
   EOT
   type = object({
@@ -264,6 +345,7 @@ variable "api_route_keys" {
     Exact route keys sent to the Lambda. Only the paths listed here reach the Lambda; there is no catch-all.
     Default = the 18 paths of the Dev AI contract as implemented in platform-services (POST+OPTIONS for the 8 POST paths, GET for the 2 Google paths).
     The disconnect/handoff route is NOT in this list; it is added in locals only when disconnect_enabled is true.
+    The Google signup-confirm, connect-confirm and password-reset routes are NOT in this list either; dev_ai_google.enabled and dev_ai_password_reset.enabled add them.
     Forbidden: ANY, {proxy+}, $default, wildcards, query strings. Methods allowed: GET, POST, PUT, PATCH, DELETE, OPTIONS.
   EOT
   type        = list(string)
