@@ -58,9 +58,9 @@ run "schedule_default_off_plans_nothing" {
       length(aws_scheduler_schedule.m20) == 0 && length(aws_scheduler_schedule_group.m20) == 0 &&
       length(aws_iam_role.m20_scheduler) == 0 && length(aws_iam_role_policy.m20_scheduler) == 0 &&
       length(aws_lambda_function_event_invoke_config.m20_oauth) == 0 && length(aws_cloudwatch_log_metric_filter.m20) == 0 &&
-      length(aws_cloudwatch_metric_alarm.m20_stuck) == 0 && length(aws_cloudwatch_metric_alarm.m20_missed) == 0 && length(aws_cloudwatch_metric_alarm.m20_errors) == 0
+      length(aws_cloudwatch_metric_alarm.m20_stuck) == 0 && length(aws_cloudwatch_metric_alarm.m20_missed) == 0 && length(aws_cloudwatch_metric_alarm.m20_errors) == 0 && length(aws_cloudwatch_metric_alarm.m20_blocked) == 0 && output.m20_scheduler_policy_json == null
     )
-    error_message = "Default must create nothing of the schedule."
+    error_message = "Default must create nothing of the schedule and set no output."
   }
 }
 
@@ -118,20 +118,41 @@ run "schedule_is_created_paused" {
     error_message = "Only schedules of this group in this account may use the role."
   }
   assert {
-    condition     = toset([for f in aws_cloudwatch_log_metric_filter.m20 : f.log_group_name]) == toset(["/aws/lambda/dev-platform-oauth"]) && length(aws_cloudwatch_log_metric_filter.m20) == 4
-    error_message = "The four filters must read the OAuth function log group."
+    condition     = toset([for f in aws_cloudwatch_log_metric_filter.m20 : f.log_group_name]) == toset(["/aws/lambda/dev-platform-oauth"]) && length(aws_cloudwatch_log_metric_filter.m20) == 6
+    error_message = "The six filters must read the OAuth function log group."
   }
   assert {
     condition     = aws_cloudwatch_log_metric_filter.m20["run"].pattern == "revoke_retry_run" && aws_cloudwatch_log_metric_filter.m20["stuck-log"].pattern == "revoke_retry_stuck" && aws_cloudwatch_log_metric_filter.m20["invalid-scope"].pattern == "revoke_retry_invalid_scope" && can(regex(trim(aws_cloudwatch_log_metric_filter.m20["stuck-run"].pattern, "%"), "\"deferred\":0,\"stuck\":2,")) && !can(regex(trim(aws_cloudwatch_log_metric_filter.m20["stuck-run"].pattern, "%"), "\"deferred\":3,\"stuck\":0,\"alarmFailed\":1"))
     error_message = "The stuck pattern must match stuck > 0 and must not match stuck = 0."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.m20_missed[0].treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.m20_missed[0].metric_name == "Runs" && aws_cloudwatch_metric_alarm.m20_stuck[0].metric_name == "NeedsAttention" && toset([for k, f in aws_cloudwatch_log_metric_filter.m20 : f.metric_transformation[0].name if k != "run"]) == toset(["NeedsAttention"])
+    condition     = aws_cloudwatch_metric_alarm.m20_missed[0].treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.m20_missed[0].metric_name == "Runs" && aws_cloudwatch_metric_alarm.m20_stuck[0].metric_name == "NeedsAttention" && toset([for k, f in aws_cloudwatch_log_metric_filter.m20 : f.metric_transformation[0].name if contains(["stuck-log", "stuck-run", "invalid-scope"], k)]) == toset(["NeedsAttention"])
     error_message = "No run data must count as a missed run."
   }
   assert {
-    condition     = alltrue([for a in [aws_cloudwatch_metric_alarm.m20_stuck[0], aws_cloudwatch_metric_alarm.m20_missed[0], aws_cloudwatch_metric_alarm.m20_errors[0]] : startswith(a.alarm_name, "dev-devai-") && length(coalesce(a.alarm_actions, [])) == 0])
+    condition     = alltrue([for a in [aws_cloudwatch_metric_alarm.m20_stuck[0], aws_cloudwatch_metric_alarm.m20_missed[0], aws_cloudwatch_metric_alarm.m20_errors[0], aws_cloudwatch_metric_alarm.m20_blocked[0]] : startswith(a.alarm_name, "dev-devai-") && length(coalesce(a.alarm_actions, [])) == 0])
     error_message = "Alarm names must pass the topic policy, and by default no notification is sent."
+  }
+}
+
+run "blocked_and_errors_alarm_on_repeat" {
+  command = plan
+  variables {
+    m20_revoke_retry_enabled          = true
+    m20_revoke_retry_schedule_enabled = true
+  }
+  assert {
+    condition = alltrue([
+      for k, field in { throttled = "throttled", postpone-failed = "postponeFailed" } :
+      aws_cloudwatch_log_metric_filter.m20[k].metric_transformation[0].name == "Blocked" &&
+      can(regex(trim(aws_cloudwatch_log_metric_filter.m20[k].pattern, "%"), "\"failed\":0,\"${field}\":1,\"raced\":0")) &&
+      !can(regex(trim(aws_cloudwatch_log_metric_filter.m20[k].pattern, "%"), "\"failed\":2,\"${field}\":0,\"raced\":3"))
+    ])
+    error_message = "The blocked patterns must match a value above 0 and must not match 0."
+  }
+  assert {
+    condition     = alltrue([for a in [aws_cloudwatch_metric_alarm.m20_blocked[0], aws_cloudwatch_metric_alarm.m20_errors[0]] : a.period == 900 && a.evaluation_periods == 3 && a.datapoints_to_alarm == 2 && a.treat_missing_data == "notBreaching"]) && aws_cloudwatch_metric_alarm.m20_blocked[0].metric_name == "Blocked"
+    error_message = "Both alarms must need 2 of 3 windows."
   }
 }
 
@@ -148,7 +169,7 @@ run "active_starts_schedule_and_notifies" {
     error_message = "Active must start the schedule and the missed-run alarm."
   }
   assert {
-    condition     = alltrue([for a in [aws_cloudwatch_metric_alarm.m20_stuck[0], aws_cloudwatch_metric_alarm.m20_missed[0], aws_cloudwatch_metric_alarm.m20_errors[0]] : one(a.alarm_actions) == "arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"])
+    condition     = alltrue([for a in [aws_cloudwatch_metric_alarm.m20_stuck[0], aws_cloudwatch_metric_alarm.m20_missed[0], aws_cloudwatch_metric_alarm.m20_errors[0], aws_cloudwatch_metric_alarm.m20_blocked[0]] : one(a.alarm_actions) == "arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"])
     error_message = "Notify must use the existing topic only."
   }
 }
