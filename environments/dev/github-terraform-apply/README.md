@@ -13,7 +13,7 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 | DEV CI (`DEV_TERRAFORM_CI_ROLE_ARN`) | `plan` job on pushes to `main` (`dev-plan`, lock writes and `plans/` writes). 후속 변경(RPL-499): 트리거 기준은 `dev`로 바뀐다. 전환 순서와 동결 구간은 `docs/dev-terraform-operator.md` | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | AdministratorAccess |
 | DEV CI | `apply` job after approval (`dev-infra-apply`, main only until the operations session changes the environment policy to `dev`; 후속 변경 RPL-499) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-infra-apply` | AdministratorAccess |
 | GitHub repo settings state (`ranikun-dev-github-settings-state`, `dev-github-settings` environment) | settings state read/write (`dev/github-repo-settings`), and the approved settings plan files under `plans/github-settings/` (Put and Get only, platform-infra#68) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-github-settings` | Inline policy only: state object and lock, own-prefix ListBucket, `plans/github-settings/*` Put and Get |
-| DEV plan-only (`ranikun-dev-terraform-plan`, RPL-499, DEV only) | `plan` job after the workflow switch (`dev-plan`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess, with explicit Deny on IAM writes, `sts:AssumeRole`, state writes, reads outside the state keys, data-body reads and secret/SSM values. Allowed: state read, lock write, `plans/` write |
+| DEV plan-only (`ranikun-dev-terraform-plan`, RPL-499, DEV only) | `plan` job after the workflow switch (`dev-plan`) | `repo:ranikun-labs@211108135/platform-infra@1416285118:environment:dev-plan` | ReadOnlyAccess, with explicit Deny on IAM writes, `sts:AssumeRole`, state writes, reads outside the state keys, data-body reads and secret/SSM values (six named SSM parameters excepted). Allowed: state read, lock write, `plans/` write |
 
 - `aud` = `sts.amazonaws.com`. Trust has no `ref` condition. The two `sub` values are one `StringEquals` list (OR), each exact, no wildcard, all for this repository only. Pull request runs and `workflow_dispatch` have no trusted subject, so they get no AWS credentials (2026-12-08 C안).
 - The `sub` carries immutable IDs in the form GitHub issues (owner 211108135, repository 1416285118). They are derived in `main.tf`, not taken as input.
@@ -36,11 +36,16 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
   - `s3:GetObject*` denied on every object (any bucket) except the state objects `dev/platform`, `dev/shared` and their `.tflock` objects.
   - `s3:ListBucket` on the state bucket denied unless the prefix is `dev/platform` or `dev/shared`. A request without a prefix is denied.
   - `s3:PutObject` and `s3:DeleteObject` denied on the state bucket except the two `.tflock` objects and `plans/`. The lock objects get Put and Delete through an Allow. `plans/` gets Put only.
-- Explicit Deny also covers: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:GetSecretValue`, `ssm:GetParameter*`, and data-body reads: `kms:Decrypt`, DynamoDB `GetItem`/`BatchGetItem`/`Query`/`Scan`/`PartiQLSelect`/`GetRecords` (Streams; `ExecuteStatement` is an API name, not an IAM action, so it is not listed), CloudWatch Logs `GetLogEvents`/`FilterLogEvents`/`StartQuery`/`GetQueryResults`, `ec2:GetPasswordData`, ECR `BatchGetImage`/`GetDownloadUrlForLayer`, `sqs:ReceiveMessage`, Kinesis `GetRecords`/`GetShardIterator`, `athena:GetQueryResults`.
+- Explicit Deny also covers: IAM write actions and `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:GetSecretValue`, SSM value reads (`ssm:GetParameter*`, except the six names below), and data-body reads: `kms:Decrypt`, DynamoDB `GetItem`/`BatchGetItem`/`Query`/`Scan`/`PartiQLSelect`/`GetRecords` (Streams; `ExecuteStatement` is an API name, not an IAM action, so it is not listed), CloudWatch Logs `GetLogEvents`/`FilterLogEvents`/`StartQuery`/`GetQueryResults`, `ec2:GetPasswordData`, ECR `BatchGetImage`/`GetDownloadUrlForLayer`, `sqs:ReceiveMessage`, Kinesis `GetRecords`/`GetShardIterator`, `athena:GetQueryResults`.
 - Boundary: the same `ci_boundary`. It allows everything, so it only adds its policy-edit Deny. The inline Deny statements are the real limit.
 - Lock: the backend uses `use_lockfile = true`, so the lock is `<state key>.tflock`. There is no DynamoDB lock table. Checked in `environments/dev/{platform,shared}/versions.tf`.
-- Secrets and SSM: no resource or data source in the `platform` and `shared` roots or `modules/` reads a secret or SSM value. The Deny is unconditional and no read is narrowed.
-- Data-body reads: the data sources in `platform` and `shared` are `aws_caller_identity` and `aws_iam_policy_document` only. Checked by grep on 2026-12-11. The Denies do not break refresh of those roots, as far as code shows. Live plan is the real check.
+- Secrets: no resource or data source in the `platform` and `shared` roots or `modules/` reads a secret value. The Deny is unconditional. `platform` looks up one secret ARN by name (metadata only).
+- SSM (RPL-557): Terraform reads every `aws_ssm_parameter` it owns with `ssm:GetParameter` on each plan. `platform` owns six under `/dev/platform/devai-grant/`: `account-status-table`, `aws-account-id`, `handoff-table`, `identity-table`, `operator-role-arn`, `region`. They are plain `String` values, not secrets. Only `ssm:GetParameter` on these six exact names is left out of the Deny.
+  - Still denied: every other name, `GetParameters`, `GetParametersByPath`, `GetParameterHistory`.
+  - Apply order: this root **before** the parameters are created. Otherwise every later `platform` plan fails with AccessDenied. To take the exception back, remove the parameters first.
+  - A new `aws_ssm_parameter` in `platform` or `shared` needs its exact name added here first. A test compares this list with the operator parameters.
+  - Expected plan of this change: `0 to add, 1 to change, 0 to destroy` (`aws_iam_role_policy.plan`). Pass the same variable values as the last apply of this root, above all `plan_role_split_enabled`: leaving it out after the split puts the plan job back into the admin trust. Any change to `aws_iam_role.ci`: stop.
+- Data-body reads: the data sources in `platform` and `shared` read metadata only (caller identity, policy documents, IAM role and policy lookups, `DescribeSecret`). The Denies do not break refresh of those roots, as far as code shows. Live plan is the real check.
 - KMS: the state bucket uses SSE-S3 (AES256). No KMS key is needed to read state, so `kms:Decrypt` is denied. The value comes from `s3api get-bucket-encryption` on 2026-12-11, as reported by the coordinator. This writer session made no AWS call, so it was not re-checked here.
 
 **Known limits (not removed by this change):**
@@ -83,6 +88,8 @@ This root creates one OIDC role. It is applied **once, by an administrator, by h
 | `s3:ListBucket` with prefix `env:/` (backend workspace listing, `Workspaces()`) | Allowed |
 | `dynamodb:PartiQLSelect` on any table | Denied |
 | `dynamodb:Scan` on any table | Denied |
+| `ssm:GetParameter` on `/dev/platform/devai-grant/region` | Allowed (not found before the platform apply) |
+| `ssm:GetParameter` on `/dev/platform/oauth/cookie-keys`, `ssm:GetParametersByPath` on `/dev/platform/devai-grant` | Denied |
 | `logs:GetLogEvents` on any log group | Denied |
 | `ec2:DescribeInstances` / `ecs:DescribeServices` (describe) | Allowed |
 | `s3:PutObject` on `<state key>.tflock` | Allowed |

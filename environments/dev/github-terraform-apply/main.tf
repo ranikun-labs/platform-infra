@@ -265,9 +265,14 @@ resource "aws_iam_role_policy" "github_settings_state" {
 #     Checked: environments/dev/{platform,shared}/versions.tf (key and use_lockfile). No DynamoDB lock table.
 #   * Plan files: the plan job uploads plans/<root>/<run>-<attempt>.tfplan (.github/actions/dev-terraform-plan/action.yml).
 #     Checked: the only plan root names are platform and shared (action rejects other roots).
-#   * Secrets and SSM: no data source or resource in environments/dev/{platform,shared} or modules/ reads a secret value
-#     or an SSM parameter value. So the Deny on those reads is unconditional, and no read is narrowed.
-#   * Data-body reads: the data sources in platform and shared are aws_caller_identity and aws_iam_policy_document only.
+#   * Secrets: no data source or resource in environments/dev/{platform,shared} or modules/ reads a secret value, so that
+#     Deny is unconditional. The platform root looks up the ARN of one secret by name (DescribeSecret, metadata only).
+#   * SSM: refresh of an aws_ssm_parameter calls ssm:GetParameter. The platform root owns exactly six (RPL-557, the operator
+#     CLI target: account ID, role ARN, region, table names; type String, no secret). Only GetParameter on those six exact
+#     names is left out of the Deny. Every other name and every other read (GetParameters, GetParametersByPath,
+#     GetParameterHistory) stays denied. A new aws_ssm_parameter in platform or shared breaks the next plan until it is added.
+#   * Data-body reads: the data sources in platform and shared read metadata only (caller identity, policy documents, IAM
+#     role and policy lookups, DescribeSecret).
 #     The resources that refresh could read bodies from are DynamoDB tables (DescribeTable), log groups, SQS queues
 #     (attributes only), and ECR repositories (no image reads). No plan root needs a Denied read. Checked 2026-12-11 by grep.
 #   * KMS: the state bucket uses SSE-S3 (AES256), so no KMS key is needed to read state. Value confirmed on 2026-12-11
@@ -286,6 +291,11 @@ locals {
   ]
   plan_lock_arns  = [for k in local.plan_state_keys : "arn:aws:s3:::${local.github_settings_bucket}/${k}.tflock"]
   plan_state_arns = [for k in local.plan_state_keys : "arn:aws:s3:::${local.github_settings_bucket}/${k}"]
+  # Same names as devai_grant_params in environments/dev/platform/devai-grant-operator.tf (checked by a test).
+  plan_readable_parameter_arns = [
+    for n in ["account-status-table", "aws-account-id", "handoff-table", "identity-table", "operator-role-arn", "region"] :
+    "arn:aws:ssm:${var.aws_region}:${local.acct}:parameter/dev/platform/devai-grant/${n}"
+  ]
   plan_file_arns = [
     "arn:aws:s3:::${local.github_settings_bucket}/plans/platform/*",
     "arn:aws:s3:::${local.github_settings_bucket}/plans/shared/*",
@@ -412,12 +422,20 @@ data "aws_iam_policy_document" "plan" {
     ]
     resources = ["*"]
   }
-  # Secret and parameter values. No plan root reads them (see the header of this block).
+  # Secret and parameter values (see the header of this block). "?*" needs at least one more character, so it covers
+  # GetParameters, GetParametersByPath, GetParameterHistory and any later GetParameter<x>, but not GetParameter itself.
   statement {
     sid       = "DenySecretAndParameterValues"
     effect    = "Deny"
-    actions   = ["secretsmanager:GetSecretValue", "ssm:GetParameter*"]
+    actions   = ["secretsmanager:GetSecretValue", "ssm:GetParameter?*"]
     resources = ["*"]
+  }
+  # GetParameter is denied on everything except the six parameters the platform root owns (NotResource only, exact names).
+  statement {
+    sid           = "DenyParameterReadExceptOwnTargets"
+    effect        = "Deny"
+    actions       = ["ssm:GetParameter"]
+    not_resources = local.plan_readable_parameter_arns
   }
 }
 

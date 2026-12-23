@@ -7,7 +7,9 @@ Re-render after changing main.tf.
 Run: python3 -m unittest discover -s .github/scripts -p 'test_bootstrap_policies.py' -v
 """
 
+import fnmatch
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -338,7 +340,8 @@ class PlanRolePolicyTest(unittest.TestCase):
     def test_secret_and_parameter_values_are_denied(self):
         deny = self.statements["DenySecretAndParameterValues"]
         self.assertEqual(deny["Effect"], "Deny")
-        self.assertEqual(sorted(as_list(deny["Action"])), ["secretsmanager:GetSecretValue", "ssm:GetParameter*"])
+        self.assertEqual(sorted(as_list(deny["Action"])), ["secretsmanager:GetSecretValue", "ssm:GetParameter?*"])
+        self.assertEqual(deny["Resource"], "*")
 
     def test_s3_grants_are_limited_to_the_platform_and_shared_state_lock_and_plans(self):
         allowed_resources = []
@@ -367,6 +370,72 @@ class PlanRolePolicyTest(unittest.TestCase):
         self.assertEqual(st["Resource"], PLAN_BUCKET_ARN)
         for prefix in st["Condition"]["StringLike"]["s3:prefix"]:
             self.assertTrue(prefix.startswith(("dev/platform", "dev/shared", "env:/")), prefix)
+
+
+class PlanRoleParameterReadTest(unittest.TestCase):
+    """RPL-557: Terraform reads the six operator parameters it owns with ssm:GetParameter on every plan. Nothing else opens."""
+
+    PREFIX = f"arn:aws:ssm:ap-northeast-2:{ACCOUNT}:parameter"
+    NAMES = ["account-status-table", "aws-account-id", "handoff-table", "identity-table", "operator-role-arn", "region"]
+
+    def setUp(self):
+        self.doc = load_fixture("plan_policy")
+
+    def denied(self, action, resource):
+        """IAM wildcard match of the Deny statements. A statement with a Condition is not counted as a Deny."""
+        def hit(patterns, value):
+            return any(fnmatch.fnmatchcase(value.lower(), p.lower()) for p in as_list(patterns))
+        for st in self.doc["Statement"]:
+            if st["Effect"] != "Deny" or "Condition" in st or not hit(st["Action"], action):
+                continue
+            if hit(st["Resource"], resource) if "Resource" in st else not hit(st["NotResource"], resource):
+                return True
+        return False
+
+    def test_exception_is_six_exact_names_of_this_account_and_region(self):
+        st = next(st for st in self.doc["Statement"] if st["Sid"] == "DenyParameterReadExceptOwnTargets")
+        self.assertEqual((st["Effect"], as_list(st["Action"])), ("Deny", ["ssm:GetParameter"]))
+        self.assertNotIn("Resource", st)
+        self.assertNotIn("Condition", st)
+        expected = [f"{self.PREFIX}/dev/platform/devai-grant/{n}" for n in self.NAMES]
+        self.assertEqual(sorted(as_list(st["NotResource"])), sorted(expected))
+        self.assertFalse([r for r in as_list(st["NotResource"]) if "*" in r or "?" in r])
+
+    def test_only_get_parameter_on_the_six_names_is_not_denied(self):
+        for name in self.NAMES:
+            arn = f"{self.PREFIX}/dev/platform/devai-grant/{name}"
+            self.assertFalse(self.denied("ssm:GetParameter", arn), name)
+            for action in ("ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"):
+                self.assertTrue(self.denied(action, arn), (action, name))
+
+    def test_every_other_parameter_stays_denied(self):
+        paths = [
+            "/dev/platform/devai-grant", "/dev/platform/devai-grant/", "/dev/platform/devai-grant/*",
+            "/dev/platform/devai-grant/aurora-host", "/dev/platform/devai-grant/region2",
+            "/dev/platform/devai-grant/region/x", "/dev/platform/devai-grant-2/region",
+            "/dev/platform/oauth/provider-jwk", "/dev/platform/oauth/cookie-keys", "/prod/platform/devai-grant/region", "/*", "*",
+        ]
+        arns = [self.PREFIX + p for p in paths] + [
+            f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/dev/platform/devai-grant/region",
+            "arn:aws:ssm:ap-northeast-2:999988887777:parameter/dev/platform/devai-grant/region", "*",
+        ]
+        for arn in arns:
+            for action in ("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"):
+                self.assertTrue(self.denied(action, arn), (action, arn))
+
+    def test_secret_values_and_kms_stay_denied_on_everything(self):
+        for action in ("secretsmanager:GetSecretValue", "kms:Decrypt"):
+            self.assertTrue(self.denied(action, "arn:aws:any:ap-northeast-2:1:x"), action)
+
+    def test_names_match_the_parameters_the_plan_roots_own(self):
+        dev = Path(__file__).resolve().parents[2] / "environments" / "dev"
+        text = (dev / "platform" / "devai-grant-operator.tf").read_text()
+        block = text[text.index("devai_grant_params = "):text.index("devai_grant_param_arns = ")]
+        self.assertEqual(sorted(set(re.findall(r'"([a-z-]+)" += ', block))), self.NAMES)
+        # Any other aws_ssm_parameter in a plan root or module would hit the Deny on its second plan.
+        owners = [f.name for d in (dev / "platform", dev / "shared", dev.parents[1] / "modules")
+                  for f in d.rglob("*.tf") if ".terraform" not in f.parts and 'resource "aws_ssm_parameter"' in f.read_text()]
+        self.assertEqual(owners, ["devai-grant-operator.tf"])
 
 
 class PlanRoleEffectiveScopeTest(unittest.TestCase):
