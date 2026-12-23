@@ -1,6 +1,6 @@
 # Product Lambda (RPL-643). Shape: function + published versions + alias `live` + exec role + log group + dedicated HTTP API.
 # API traffic goes through the alias (SnapStart-compatible). Every route is AWS_IAM; there is no $default route.
-# Rollback: point the alias at an older version (alias_version), or switch the caller back to ECS.
+# Rollback after creation: the deploy procedure moves the alias to an older version, or the caller goes back to ECS.
 # Policies are jsonencode locals (plain values), so tests can inspect every statement without a provider call.
 
 locals {
@@ -11,14 +11,23 @@ locals {
   api_exec      = one(aws_apigatewayv2_api.this[*].execution_arn)
   secret_prefix = "ranikun/dev/${var.product}/"
 
-  # Environment the module generates (never from the product root): the protected-value location map (ARNs and
-  # property names only, never values), and the Hikari pool settings. Pool size is an input; idle minimum is 0 so an
-  # idle Lambda instance holds no connection. Spring relaxed-binding names, to be checked against the app config.
+  # Names the module owns. The product root may not set them, whether or not they are generated for this stack.
+  reserved_env_names = [
+    "APP_PROTECTED_VALUE_REFS",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE",
+    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE",
+    "SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT",
+  ]
+
+  # Generated environment (values only from inputs; never secret values). Pool size is an input. Minimum idle 0 and
+  # idle timeout 60 s ask Hikari to close unused connections; this is a setting, not a measured result. Lambda freezes
+  # an idle environment, so the timeout runs only while it is thawed. Effect on Aurora auto-pause is UNKNOWN until measured.
   generated_env = merge(
     length(var.protected_value_refs) > 0 ? { APP_PROTECTED_VALUE_REFS = jsonencode(var.protected_value_refs) } : {},
     var.db_type == "postgresql" && var.db_pool_size != null ? {
       SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = tostring(var.db_pool_size)
       SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE      = "0"
+      SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT      = "60000"
     } : {}
   )
 
@@ -178,6 +187,8 @@ resource "aws_lambda_function" "this" {
   s3_bucket        = var.artifact_s3_bucket
   s3_key           = var.artifact_s3_key
   source_code_hash = var.artifact_source_code_hash
+  # Code ownership: the deploy procedure (docs/dev-release-pipeline.md) moves code and publishes versions. Terraform
+  # sets the first artifact only; later changes here would fight the deploy tool.
 
   # Off by default: a snapshot can keep secrets loaded during init.
   snap_start {
@@ -201,6 +212,8 @@ resource "aws_lambda_function" "this" {
   depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
 
   lifecycle {
+    ignore_changes = [s3_key, source_code_hash]
+
     precondition {
       # Every route sits under this product's Gateway-facing prefix (finance /finance/, carelog /api/v1/).
       condition     = alltrue([for k in var.route_keys : startswith(split(" ", k)[1], var.route_path_prefix)])
@@ -221,9 +234,9 @@ resource "aws_lambda_function" "this" {
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
     }
     precondition {
-      # Environment names the module generates must not also come from the product root.
-      condition     = length(setintersection(keys(var.environment), keys(local.generated_env))) == 0
-      error_message = "environment must not set names the module generates (pool size, idle minimum, protected-value refs)."
+      # Reserved names are rejected whether or not they would be generated for this stack.
+      condition     = length(setintersection(keys(var.environment), local.reserved_env_names)) == 0
+      error_message = "environment must not set module-owned names (protected-value refs, Hikari pool settings). Values are not shown."
     }
     precondition {
       # Protected values: every ARN named in the location map must be one of the exact secret_arns (read grant).
@@ -258,9 +271,13 @@ resource "aws_lambda_function" "this" {
 resource "aws_lambda_alias" "live" {
   count            = local.on
   name             = "live"
-  description      = "API traffic target. Rollback: set alias_version to an older version."
+  description      = "API traffic target. Moved by the deploy procedure (docs/dev-release-pipeline.md), not by Terraform after creation."
   function_name    = aws_lambda_function.this[0].function_name
   function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)
+
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 # ---- Dedicated HTTP API (not the shared API). Payload 1.0 matches StreamLambdaHandler (API Gateway REST proxy events).

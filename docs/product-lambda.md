@@ -64,7 +64,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 ## 3. 되돌리는 순서
 
 1. 호출 경로 먼저: Gateway의 제품 경로를 ECS로 되돌린다. (Gateway 변경, 별도 승인)
-2. 버전 되돌리기: `alias_version`에 이전 게시 버전 번호를 넣어 apply한다. alias만 바뀌고 함수 코드는 그대로다.
+2. 버전 되돌리기: 생성 후 alias와 코드는 배포 절차(`docs/dev-release-pipeline.md`)가 소유한다. Terraform은 `ignore_changes`로 두므로 `alias_version`을 바꿔 apply해도 alias는 움직이지 않는다. 이전 게시 버전으로의 이동은 배포 절차로 한다.
 3. 기능 끄기: `enabled = false`로 apply하면 함수, API, 실행 역할과 **CloudWatch 로그 그룹도 삭제된다**. 1번과 2번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
    - 로그가 필요하면(장애 조사, 감사) `enabled = false`를 하지 않는다. 함수를 끄는 대신 1번(Gateway 복귀)만 하고 로그 그룹을 남긴다.
    - 로그 보존 방식(보존 기간, 내보내기, 삭제 전 보관)은 **Owner 미정**이다. 정해질 때까지 로그 그룹을 지우는 apply는 승인 없이 하지 않는다.
@@ -127,7 +127,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - `environments/dev/carelog-lambda`: `terraform test` 3건 통과.
 - 검수 수정 전후: 이전 HEAD에서는 ENCRYPTION_KEY, DATABASE_URL(계정정보 포함), 허용 키의 계정정보 URL이 모두 통과했다(시험이 "Missing expected failure"로 실패). 수정 후에는 모두 거부된다.
 - `terraform fmt -check -recursive`: 저장소 전체 통과.
-- CI(`terraform-validate.yml`): 두 루트를 matrix에 추가하고 모듈 시험 단계를 추가했다. 기존 항목은 바꾸지 않았다. apply 워크플로에는 넣지 않았다.
+- CI(`terraform-validate.yml`): 두 루트를 matrix에 추가했다. 모듈 시험 단계는 matrix의 `finance-lambda` 항목에서만 한 번 실행된다(`if: matrix.root == 'finance-lambda'`). 다른 항목에서는 모듈 시험이 돌지 않는다. 기존 항목은 바꾸지 않았다. apply 워크플로에는 넣지 않았다.
 - 실행하지 않음(NOT_RUN): 실제 AWS plan·apply, backend 연결, Gateway 연결 시험, 실제 호출 시험.
 
 ## 9. 비밀값 전달 (protected values)
@@ -138,7 +138,8 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - 위치로 쓰는 모든 ARN은 `secret_arns`에 정확히 같은 문자열로 있어야 한다(함수 precondition).
 - `secret_arns`의 모든 이름은 `ranikun/dev/<제품>/` 접두사로 시작해야 한다(정책 precondition). 그래서 위치 맵도 같은 제품 안으로 제한된다.
 - ARN은 와일드카드(`*`, `?`)와 `..`, `//`를 거부한다. 속성 이름은 Spring 속성 형식만 허용한다.
-- 위치 맵 키가 생성 이름(`APP_PROTECTED_VALUE_REFS`, `SPRING_DATASOURCE_HIKARI_*`)과 겹치면 거부한다.
+- 제품 루트의 `environment`에 모듈 소유 이름(`APP_PROTECTED_VALUE_REFS`, `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`, `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE`, `SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT`)을 넣으면, 위치 맵과 풀 설정이 생성되는지와 무관하게 거부한다. 두 루트의 허용 목록에는 이 이름을 넣지 않는다.
+- 이름에 `secret`, `passw`, `pwd`, `private_key`, `signing_key`, `credential`, `api_key`, 또는 `_KEY`로 끝나는 이름(예: `JWT_KEY`)은 허용 목록에 있어도 평문 `environment`로 거부한다.
 
 **권한.**
 - 읽기: `secretsmanager:GetSecretValue`를 `secret_arns`의 정확한 ARN에만 준다. 와일드카드 자원 없음.
@@ -178,9 +179,11 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - `reserved_concurrency × db_pool_size ≤ db_connection_limit`. 예약 동시성은 동시에 뜰 수 있는 실행 환경 수의 상한이다.
 - PostgreSQL이면 VPC 입력(서브넷, SG, ENI 관리형 정책)도 필수다. Aurora가 private이기 때문이다.
 
-**앱으로 전달.** 풀 크기는 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`, 최소 유휴는 `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0`으로 모듈이 설정한다. 이름은 Spring 상대 바인딩 규칙을 따른 것이고, 앱 설정 파일과 맞는지는 **UNKNOWN**이다.
+**앱으로 전달.** 모듈은 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`(= `db_pool_size`), `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0`, `SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT=60000`을 설정한다. 이 값들은 설정 값이며 측정 결과가 아니다. 앱 쪽 설정(`lambda` 프로파일의 minimum-idle 0, idle-timeout 60초)과 `SPRING_DATASOURCE_HIKARI_*` 우선 규칙은 검수 보고로 전해 받은 내용이고, 이 저장소에서 대조하지 않았다(**UNKNOWN until checked**).
 
-**Scale-to-Zero와의 관계.** Aurora는 min 0 ACU에서 유휴 시간 뒤 멈춘다. 그런데 Lambda 실행 환경이 연결을 들고 있으면 DB는 연결이 있는 동안 멈추지 못한다. 그래서 풀의 최소 유휴를 0으로 두어 쓰지 않는 실행 환경이 연결을 잡지 않게 한다. 남은 기준(**확인 필요, UNKNOWN**): 마지막 요청 뒤 Hikari가 유휴 연결을 닫는 시간(앱 기본값), Lambda가 실행 환경을 정리하는 시점(AWS 관리). 두 값이 Aurora 자동 일시 중지 시간(900초)보다 짧은지 확인해야 한다.
+**URL 계약.** PostgreSQL이면 루트가 연결 주소를 검사한다. Finance는 `FINANCE_DB_URL`, Carelog는 `SPRING_DATASOURCE_URL`에 `sslmode=verify-full`과 `sslrootcert=/run/rds-ca.pem`이 query parameter로 있어야 하며, 없으면 plan이 실패한다. 값은 오류에 출력하지 않는다. CA 경로는 ECS Carelog의 `database_tls` 기본값과 같다. Finance ZIP 안의 CA 경로는 Finance Writer가 Carelog와 같은 방식으로 정하는 중이므로, 그 결과가 `/run/rds-ca.pem`과 다르면 이 검사를 함께 고친다(**UNKNOWN**).
+
+**Scale-to-Zero와의 관계.** Aurora는 min 0 ACU에서 유휴 시간(900초) 뒤 멈춘다. 연결이 남아 있으면 멈추지 못한다. 최소 유휴 0은 풀이 미리 연결을 만들어 두지 않게 한다. 하지만 최소 유휴 0만으로는 연결이 바로 닫히지 않는다. 그래서 유휴 타임아웃 60초를 함께 둔다(Hikari가 60초 유휴 뒤 연결을 닫는다). 다만 Lambda는 호출 사이에 실행 환경을 얼리므로(freeze), 타임아웃 시계는 실행 환경이 깨어 있는 동안만 돈다. 얼어 있는 동안 열린 연결이 Aurora 자동 중지를 막는지는 **실측 항목(UNKNOWN)**이다. 시험 계획 11절에서 측정한다.
 
 **RDS Proxy.** 이번 구성에 넣지 않았다. 필요해지는 조건: 동시 실행 수 × 풀 크기가 예산을 넘고 예산을 올릴 수 없을 때, 또는 콜드 시작 때 연결 폭주가 Aurora를 압박할 때. 충돌 가능성: 프록시는 DB 쪽 연결 수를 줄이지만 비용과 별도 VPC 구성이 든다. 0 ACU 자동 일시 중지와 조합하면 재개 지연과 프록시 연결 유지 정책을 함께 확인해야 한다(확인 필요, UNKNOWN).
 
@@ -190,7 +193,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 
 ## 11. DEV 실제 검증 계획
 
-원칙: **실제 사용자 데이터에 시험 데이터를 넣지 않는다.** 시험은 시험 전용 계정과 시험 전용 데이터로만 한다. 아래 항목은 이 PR에서 실행하지 않았다(NOT_RUN).
+원칙: **실제 사용자 데이터에 시험 데이터를 넣지 않는다.** DEV DB에는 실제 사용자가 있을 수 있다. 그래서 검증은 **읽기**와 **전용 시험 식별자**로만 한다. 시험 데이터 쓰기는 별도 Owner 승인 없이는 하지 않는다. 아래 항목은 이 PR에서 실행하지 않았다(NOT_RUN).
 
 | 항목 | 방법 | 통과 기준 | 중단 조건 | 필요한 Owner 승인 |
 |---|---|---|---|---|
@@ -199,6 +202,6 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | DB 연결 | 시험 계정으로 health 경로 호출, 연결 수 측정 | 시작 실패 0, 연결 수 ≤ `db_connection_limit` | 연결 예산 초과, Aurora 재개 실패 | DEV DB 접속 시험 |
 | 사용자 격리 | 시험 사용자 두 명(시험 데이터)으로 각자 자기 데이터만 읽는지, 상대 ID 호출이 거부되는지 | 교차 접근 0건 | 교차 접근 1건이라도 발생 → 즉시 함수 끄기(3절 순서) | 시험 사용자 생성 |
 | 비용 | 시험 기간 Lambda 요청·시간·로그, VPC 엔드포인트 비용을 비용 도구로 확인 | 예상 대비 기록 완료. 금액은 측정 후 기록(NOT_MEASURED) | 예산 알람 초과 | 비용 한도 승인 |
-| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) alias를 이전 버전으로 바꿔 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
+| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) 배포 절차(`docs/dev-release-pipeline.md`)로 alias를 이전 버전으로 옮겨 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
 
 **Owner 승인 목록 (실행 전).** DEV 계정에 apply, 시험 계정·시험 사용자 생성, Gateway 라우팅 연결, 비용 한도, Aurora 접속 허용(보안 그룹 규칙), VPC 엔드포인트 생성(고정 비용).

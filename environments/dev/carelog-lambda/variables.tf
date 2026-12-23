@@ -126,6 +126,14 @@ variable "alias_version" {
 variable "environment" {
   type    = map(string)
   default = {}
+  # DB connection contract: verify-full with the RDS CA path, as query parameters. Value is never shown in errors.
+  validation {
+    condition = !contains(keys(var.environment), "SPRING_DATASOURCE_URL") || (
+      can(regex("[?&]sslmode=verify-full(&|$)", lookup(var.environment, "SPRING_DATASOURCE_URL", ""))) &&
+      can(regex("[?&]sslrootcert=/run/rds-ca\\.pem(&|$)", lookup(var.environment, "SPRING_DATASOURCE_URL", "")))
+    )
+    error_message = "SPRING_DATASOURCE_URL must carry sslmode=verify-full and sslrootcert=/run/rds-ca.pem as query parameters. The value is not shown."
+  }
 }
 
 variable "log_retention_days" {
