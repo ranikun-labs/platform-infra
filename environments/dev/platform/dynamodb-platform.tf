@@ -67,8 +67,8 @@ resource "aws_dynamodb_table" "identity_handoff" {
 
 # RPL-448 M-20 1차 분할 (§17.2.c.1): sparse GSI revoke-retry-index on oauth-state. Default OFF.
 # When false, no attribute definition and no index is planned, so the table stays exactly as on main.
-# Only RevokeRetry marker rows carry retryPending and nextAt (§17.2.c). Scheduler, alarms and the drain
-# function are NOT in this switch (2차 범위, 함수 ARN 확정 후).
+# Only RevokeRetry marker rows carry retryPending and nextAt (§17.2.c). The schedule and its
+# alarms are NOT in this switch: see revoke-retry-schedule.tf (2차).
 variable "m20_revoke_retry_enabled" {
   description = "RPL-448 M-20 1차: adds the sparse revoke-retry-index GSI on oauth-state (§17.2.c.1). Default false. Off plans no change."
   type        = bool

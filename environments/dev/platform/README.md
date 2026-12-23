@@ -60,6 +60,10 @@ Operational notes for idle scale-to-zero:
 - The ceiling is in release-boundaries (`dev-platform-lambda`, `LambdaOauthSsmParamRead` and `LambdaOauthSsmKmsDecrypt`). Apply that boundary first (administrator local apply, Owner Gate), then platform.
 - Known limitation: whether the `kms:EncryptionContext:PARAMETER_ARN` condition matches live SSM decrypt calls is UNKNOWN until tested in DEV.
 
+## OAuth revoke-retry schedule (RPL-448 M-20, off by default)
+
+`revoke-retry-schedule.tf` calls the OAuth function every 15 minutes to finish token revocations that failed. Turn it on only after the server with the scheduled entry is deployed. Order, alarms, cost and rollback: [runbook](../../../docs/runbooks/dev-oauth-revoke-retry.md).
+
 ## DevAI MCP Private Beta: table and Lambda roles (off by default)
 
 - What this adds, only when `beta_infra_enabled = true`:
