@@ -270,12 +270,13 @@ resource "aws_ecs_task_definition" "finance_db_check" {
     name      = "finance-db-readonly-check"
     image     = var.finance_db_readonly_check.image
     essential = true
+    # First line: TARGET host, db, schema and user, so the log shows which database was checked. Never the password.
     # Order: fetch the RDS CA bundle (fail-closed), then one psql session (ON_ERROR_STOP=1) with the READ ONLY transaction
     # and the gate. Output goes to a file first so the verdict is computed from the rows: VERDICT=PASS only when psql exits 0,
     # all rows are PASS and the PASS count equals the expected count. Otherwise VERDICT=FAIL and the task exits 1.
     # Password: injected by ECS from SSM Parameter Store into PGPASSWORD. It is not in this task definition, state or logs.
     # Output: Flyway version, checksum, success and PASS/FAIL per row. No other data, no PII.
-    command = ["sh", "-c", "wget -q -O /tmp/rds-ca.pem \"$RDS_CA_URL\" && psql -X -q -A -t -F '|' -v ON_ERROR_STOP=1 -c \"$SESSION_SQL\" > /tmp/flyway-check.out; rc=$?; cat /tmp/flyway-check.out; pass=$(grep -c '|PASS$' /tmp/flyway-check.out); fail=$(grep -c '|FAIL$' /tmp/flyway-check.out); if [ $rc -eq 0 ] && [ \"$pass\" = \"${length(local.finance_expected)}\" ] && [ \"$fail\" = 0 ]; then echo 'VERDICT=PASS'; else echo 'VERDICT=FAIL'; exit 1; fi"]
+    command = ["sh", "-c", "echo \"TARGET host=$PGHOST db=$PGDATABASE schema=$TARGET_SCHEMA user=$PGUSER\"; wget -q -O /tmp/rds-ca.pem \"$RDS_CA_URL\" && psql -X -q -A -t -F '|' -v ON_ERROR_STOP=1 -c \"$SESSION_SQL\" > /tmp/flyway-check.out; rc=$?; cat /tmp/flyway-check.out; pass=$(grep -c '|PASS$' /tmp/flyway-check.out); fail=$(grep -c '|FAIL$' /tmp/flyway-check.out); if [ $rc -eq 0 ] && [ \"$pass\" = \"${length(local.finance_expected)}\" ] && [ \"$fail\" = 0 ]; then echo 'VERDICT=PASS'; else echo 'VERDICT=FAIL'; exit 1; fi"]
     environment = [
       { name = "PGHOST", value = var.finance_db_readonly_check.db_host },
       { name = "PGUSER", value = var.finance_db_readonly_check.expected_db_user },
@@ -283,7 +284,10 @@ resource "aws_ecs_task_definition" "finance_db_check" {
       { name = "PGDATABASE", value = var.finance_db_readonly_check.db_name },
       { name = "PGSSLMODE", value = "verify-full" },
       { name = "PGSSLROOTCERT", value = "/tmp/rds-ca.pem" },
-      { name = "PGCONNECT_TIMEOUT", value = "10" },
+      # The DEV Aurora cluster pauses when idle and takes about 15s to wake up (RPL-437). One long wait, no retry loop.
+      { name = "PGCONNECT_TIMEOUT", value = "60" },
+      # Only for the TARGET line. libpq does not read it.
+      { name = "TARGET_SCHEMA", value = var.finance_db_readonly_check.schema_name },
       { name = "RDS_CA_URL", value = local.finance_check_ca_url },
       { name = "SESSION_SQL", value = local.finance_check_session_sql },
     ]

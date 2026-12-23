@@ -199,6 +199,14 @@ run "gate_query_and_verdict" {
     error_message = "Only the exact row Flyway writes when it creates the schema may be left out of the count."
   }
   assert {
+    condition     = startswith(jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].command[2], "echo \"TARGET host=$PGHOST db=$PGDATABASE schema=$TARGET_SCHEMA user=$PGUSER\"; wget ") && !strcontains(jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].command[2], "PGPASSWORD")
+    error_message = "The command must print the target (host, db, schema, user) before the download and the connection, and never use the password."
+  }
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "TARGET_SCHEMA"] == ["finance"] && [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "PGCONNECT_TIMEOUT"] == ["60"]
+    error_message = "TARGET_SCHEMA must be the checked schema, and the connect timeout must cover a paused Aurora cluster (60s)."
+  }
+  assert {
     condition     = can(regex("\\('1', 1099700561\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('2', -1888573139\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('3', -2035693257\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('4', 364885604\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('5', 882677658\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The expected list must contain V1..V5 with the agreed checksums."
   }

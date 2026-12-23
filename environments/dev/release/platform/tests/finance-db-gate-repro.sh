@@ -7,6 +7,7 @@
 # Replaced locally (the only differences from the real task):
 #   - RDS_CA_URL points to a local plain-HTTP server with a throwaway CA. The HTTPS download itself is not covered.
 #     The DB connection still uses verify-full TLS against that CA.
+#   - One case reaches the DB through a local relay that waits 15 seconds, like an Aurora cluster that is waking up.
 #   - PGPASSWORD is a random local value instead of the SSM parameter. PGDATABASE is one database per case.
 #
 # Usage: FINANCE_MIGRATIONS_DIR=<finance-harness-be>/src/main/resources/db/migration bash tests/finance-db-gate-repro.sh
@@ -23,7 +24,7 @@ MIGRATIONS="$(cd "$FINANCE_MIGRATIONS_DIR" && pwd)"
 ID="findbgate-$$"
 WORK="$(mktemp -d)"
 cleanup() {
-  docker rm -f "$ID-pg" "$ID-ca" >/dev/null 2>&1 || true
+  docker rm -f "$ID-pg" "$ID-ca" "$ID-slow" >/dev/null 2>&1 || true
   docker network rm "$ID" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -91,7 +92,7 @@ mkdir "$WORK/tls"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=repro-ca" -keyout ca.key -out ca.pem
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=other-ca" -keyout other.key -out other.pem
   openssl req -newkey rsa:2048 -nodes -subj "/CN=finance-db.local.test" -keyout server.key -out server.csr
-  printf 'subjectAltName=DNS:finance-db.local.test\n' > san
+  printf 'subjectAltName=DNS:finance-db.local.test,DNS:slow-db.local.test\n' > san
   openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile san -out server.crt
 ) 2>/dev/null
 chmod -R a+rX "$WORK/tls"; chmod 755 "$WORK"; chmod a+r "$WORK/tls/server.key"
@@ -104,6 +105,10 @@ docker run -d --name "$ID-pg" --network "$ID" --network-alias finance-db.local.t
 docker run -d --name "$ID-ca" --network "$ID" --network-alias ca -v "$WORK/tls:/tls:ro" "$IMAGE" sh -c \
   'serve() { while :; do { printf "HTTP/1.0 200 OK\r\nContent-Length: %s\r\n\r\n" "$(wc -c < "$2")"; cat "$2"; } | nc -l -p "$1" >/dev/null; done; }
    serve 8080 /tls/ca.pem & serve 8081 /tls/other.pem' >/dev/null
+
+# Stand-in for a paused Aurora: accepts the TCP connection, then answers only after 15 seconds.
+docker run -d --name "$ID-slow" --network "$ID" --network-alias slow-db.local.test "$IMAGE" sh -c \
+  'while :; do nc -l -p 5432 -e sh -c "sleep 15; exec nc finance-db.local.test 5432"; done' >/dev/null
 
 sql() { docker exec -i -e PGOPTIONS="-c client_min_messages=warning" "$ID-pg" psql -X -q -At -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "$2"; }
 # TCP only: the image's first-boot server listens on the socket alone.
@@ -138,9 +143,9 @@ sql base_created "SELECT installed_rank, version, type, checksum, success FROM f
 
 # --- Cases.
 FAILS=0; N=0
-CA_URL=http://ca:8080/ca.pem; PASSWORD="$READ_PW"; EXTRA=()
+CA_URL=http://ca:8080/ca.pem; PASSWORD="$READ_PW"; EXTRA=(); HOST=finance-db.local.test; DBUSER=finance_readonly
 run_case() { # $1 = label, $2 = pass|fail, $3 = text the output must contain, $4 = base database, $5 = SQL before, $6 = SQL to undo role changes
-  local label="$1" want="$2" text="$3" base="$4" before="${5:-}" undo="${6:-}" db rc out got=fail ok=MISMATCH schema=finance
+  local label="$1" want="$2" text="$3" base="$4" before="${5:-}" undo="${6:-}" db rc out got=fail ok=MISMATCH schema=finance start=$SECONDS
   N=$((N + 1)); db="case$N"
   [ "$base" != base_public ] || schema=public
   sql postgres "CREATE DATABASE $db TEMPLATE $base"
@@ -155,6 +160,10 @@ run_case() { # $1 = label, $2 = pass|fail, $3 = text the output must contain, $4
   if [ "$got" = "$want" ] && grep -qF -- "$text" <<<"$out"; then
     if [ "$want" = pass ] || { [ "$rc" != 0 ] && grep -qx 'VERDICT=FAIL' <<<"$out"; }; then ok=OK; fi
   fi
+  # Every run must name its target first and must never print the password.
+  [ "$(head -n 1 <<<"$out")" = "TARGET host=$HOST db=$db schema=$schema user=$DBUSER" ] || ok=MISMATCH
+  if grep -qF -- "$PASSWORD" <<<"$out" && [ "$PASSWORD" != wrong ]; then ok=MISMATCH; fi
+  LAST_SECONDS=$((SECONDS - start))
   [ "$ok" = OK ] || { FAILS=$((FAILS + 1)); printf '%s\n' "$out" | sed 's/^/    /'; }
   printf '%-52s want=%s got=%s rc=%s %s\n' "$label" "$want" "$got" "$rc" "$ok"
 }
@@ -198,17 +207,20 @@ run_case "CREATEDB"                                  fail "gate: privileged role
 run_case "no SELECT on the history table"            fail "gate: USAGE on the schema and SELECT" base "REVOKE SELECT ON $H FROM $U"
 run_case "no USAGE on the schema"                    fail "gate: USAGE on the schema and SELECT" base "REVOKE USAGE ON SCHEMA finance FROM $U"
 run_case "no CONNECT on the database"                fail "permission denied for database" base "REVOKE CONNECT ON DATABASE @DB@ FROM PUBLIC"
-PASSWORD="$ADMIN_PW"; EXTRA=(-e PGUSER=postgres)
+PASSWORD="$ADMIN_PW"; EXTRA=(-e PGUSER=postgres); DBUSER=postgres
 run_case "another DB user"                           fail "gate: session user is not the expected" base
-PASSWORD=wrong; EXTRA=()
+PASSWORD=wrong; EXTRA=(); DBUSER=finance_readonly
 run_case "wrong password"                            fail "password authentication failed" base
 PASSWORD="$READ_PW"; CA_URL=http://ca:9/ca.pem
 run_case "CA download fails"                         fail "wget:" base
 CA_URL=http://ca:8081/ca.pem
 run_case "server certificate from another CA"        fail "certificate verify failed" base
-CA_URL=http://ca:8080/ca.pem; EXTRA=(-e PGHOST=wrong-host.local.test)
+CA_URL=http://ca:8080/ca.pem; EXTRA=(-e PGHOST=wrong-host.local.test); HOST=wrong-host.local.test
 run_case "server certificate for another host"       fail "does not match host name" base
-EXTRA=()
+EXTRA=(-e PGHOST=slow-db.local.test); HOST=slow-db.local.test
+run_case "DB answers after 15 seconds"               pass "5|5|882677658|t|PASS" base
+echo "  took ${LAST_SECONDS}s"
+[ "$LAST_SECONDS" -gt 10 ] || { echo "  expected more than 10s"; FAILS=$((FAILS + 1)); }
 
 echo "cases: $N, mismatches: $FAILS"
 [ "$FAILS" -eq 0 ]

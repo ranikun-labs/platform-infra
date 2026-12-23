@@ -183,13 +183,13 @@
 - 나머지(`vpc_id`, `vpc_cidr_ipv4`, `subnet_ids`, `db_security_group_id`, `db_host`, `db_name`, `db_port`, `image`, `execution_permissions_boundary_arn`, `log_retention_days`)는 Core 점검과 같다.
 
 ## 점검 내용 (컨테이너 명령 순서)
-1. `wget`으로 RDS CA 번들을 받는다 (실패하면 중단).
-2. psql 1회 세션(`ON_ERROR_STOP=1`, `START TRANSACTION READ ONLY`, `lock_timeout` 3초, `statement_timeout` 30초).
+1. 점검 대상(`TARGET` host·db·schema·user)을 한 줄 출력한다. 비밀번호는 출력하지 않는다. 이어서 `wget`으로 RDS CA 번들을 받는다 (실패하면 중단).
+2. psql 1회 세션(`ON_ERROR_STOP=1`, `START TRANSACTION READ ONLY`, 접속 대기 60초, `lock_timeout` 3초, `statement_timeout` 30초).
 3. 게이트(`DO` 블록): 세션 사용자 = `expected_db_user`, 슈퍼유저·CREATEROLE·CREATEDB 없음, 역할 멤버십 0개, 스키마 USAGE와 `flyway_schema_history` SELECT 있음(없으면 실패), 스키마 소유 없음, CREATE 없음, 스키마 테이블·컬럼에 쓰기 권한 없음. 하나라도 어기면 중단한다.
 4. 쿼리 1개: `flyway_schema_history`를 `installed_rank` 순으로 읽고, 행마다 기대 목록(version·checksum·success=true)과 비교해 PASS/FAIL을 붙인다. 행 수와 distinct version 수가 기대 개수와 같아야 PASS다.
    - Flyway가 스키마를 직접 만들었으면 버전 없는 첫 행(type=SCHEMA, rank 0, checksum 없음)이 하나 있다. 이 행만 `SCHEMA`로 출력하고 개수에서 뺀다. 버전이 없는 다른 행(반복 실행 스크립트, 기준선 등)은 FAIL이다.
 5. 출력을 파일에 모아 `VERDICT=PASS`(psql 종료 0 + PASS 행 수 = 기대 개수 + FAIL 행 0개)이거나 `VERDICT=FAIL`(종료 코드 1)을 로그에 남긴다.
-- 출력에는 rank·버전·checksum·success·판정(PASS/FAIL/SCHEMA)만 나온다. 업무 데이터 행은 조회하지 않는다.
+- 출력에는 점검 대상 한 줄과 rank·버전·checksum·success·판정(PASS/FAIL/SCHEMA)만 나온다. 업무 데이터 행은 조회하지 않는다.
 
 ## DB 사용자 생성 SQL (예시, 실제 이름은 자리표시자 대신 Owner가 정한다)
 ```sql
@@ -207,12 +207,20 @@ GRANT SELECT ON <schema_name>.flyway_schema_history TO <readonly_user>;
 - 이름 예: `/dev/finance/db-check/password` (실제 이름은 Owner가 정한다). SecureString으로 만들고, 값은 이 저장소·PR·로그에 쓰지 않는다.
 - 태스크는 ECS `secrets`로 `PGPASSWORD`에만 주입한다. 태스크 정의에는 값이 없다.
 
+## 순서 (단계마다 Owner 승인)
+1. **DB 사용자 생성**: 위 SQL로 읽기 전용 사용자를 만들고 비밀번호를 SSM 파라미터에 넣는다.
+2. **Apply**: 켜는 plan이 추가 9, 변경 0, 삭제 0일 때만 적용한다. 다르면 중단하고 보고한다.
+3. **DB 접근 허용**: Finance 서비스의 기존 보안그룹이 이미 DB에 허용돼 있으면, RunTask에 점검 보안그룹 대신 그 보안그룹을 넘겨 공용 변경을 생략할 수 있다. 아니면 shared 루트의 `database_ingress_security_group_ids`에 점검 보안그룹 허용 규칙 1개가 필요하다. 실제 허용 여부는 UNKNOWN이다.
+4. **실행 1회**: 아래 RunTask를 한 번 실행하고 로그로 판정한다.
+
 ## 실행 (Owner 승인 후에만, RunTask)
 ```bash
 aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readonly-check --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<CHECK_SG_ID>],assignPublicIp=ENABLED}"
 ```
 - 성공 기준: 종료 코드 0이고 로그에 `VERDICT=PASS`가 있다. 로그는 `aws logs tail /ecs/dev-finance-db-readonly-check --since 30m`.
+- 성공으로 보려면 로그 첫 줄 `TARGET host=… db=… schema=… user=…`의 host·db·schema가 Finance 앱의 실제 접속 설정과 같아야 한다. 다르면 다른 DB를 본 것이므로 PASS여도 인정하지 않는다. user는 점검 전용 사용자다.
+- 접속 시간 초과(60초)의 원인은 둘 중 하나다: DB가 멈췄다가 깨어나는 중이거나, 보안그룹이 막고 있다.
 - `VERDICT=FAIL`, 게이트 실패, CA 다운로드 실패, 파라미터 읽기 실패는 모두 실패로 보고 중단한다.
 - 실행 권한(`ecs:RunTask`, `iam:PassRole`, 로그 읽기)은 Owner가 정한 범위로 따로 준다.
 
@@ -224,9 +232,10 @@ aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readon
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
 - `terraform test` (mock provider, AWS 호출 없음): 전체 27개 통과 (contract 4개 + Core 14개 + Finance 9개).
-- 실제 PostgreSQL 16 재현 (`tests/finance-db-gate-repro.sh`, 로컬 Docker, AWS 호출 없음, CI에는 없음): 42개 경우 모두 기대와 일치 (mismatches 0).
+- 실제 PostgreSQL 16 재현 (`tests/finance-db-gate-repro.sh`, 로컬 Docker, AWS 호출 없음, CI에는 없음): 43개 경우 모두 기대와 일치 (mismatches 0).
   - terraform이 만든 태스크 정의에서 이미지·명령·SQL을 그대로 꺼내 실행하고, V1~V5는 실제 Flyway로 적용한다.
   - 로컬에서 바꾼 것: CA 파일은 로컬 HTTP 서버에서 받고(HTTPS 다운로드는 확인 범위 밖), DB 인증서는 임시로 만든 것이다. DB 연결의 `verify-full` 검사는 그대로 동작한다.
+  - 접속에 15초가 걸리는 경우도 통과한다. Aurora가 깨어나는 상황을 로컬에서 흉내 낸 것이다.
   - 실행: `FINANCE_MIGRATIONS_DIR=<finance-harness-be>/src/main/resources/db/migration bash tests/finance-db-gate-repro.sh`
 - 꺼진 상태(disabled) 리소스 0개와 출력 null: `disabled_creates_nothing`으로 확인 (plan 기준, 실제 `plan` 요약 0/0/0은 NOT_RUN).
 - 인바운드 0: 정적 확인 (파일에 `ingress` 블록과 인바운드 규칙 리소스가 없다). mock plan에서는 SG `ingress` 집합이 알려지지 않아 테스트로 단정하지 않는다.
