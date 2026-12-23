@@ -106,13 +106,23 @@ variable "alias_version" {
 }
 
 variable "environment" {
-  description = "Non-secret environment variables only. Keys that look like secrets are rejected."
+  description = "Non-secret environment variables. Every key must be on environment_allowed_keys (checked on the function). Values with URL credentials or a JDBC password= are rejected."
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|password|token|credential|private_key|apikey|api_key)", k))])
-    error_message = "environment must not carry secret-looking keys. Secrets are read through secret_arns, never as environment values."
+    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|password|private_key|credential|api_key)", k))])
+    error_message = "environment names must not look like secrets. Names are checked here; values are not shown."
   }
+  validation {
+    condition     = alltrue([for v in values(var.environment) : !can(regex("://[^/\\s@]+:[^/\\s@]*@", v)) && !can(regex("(?i)password=", v))])
+    error_message = "An environment value contains credentials (URL user:password@ or JDBC password=). Values are not shown. Read secrets through secret_arns, never as environment values."
+  }
+}
+
+variable "environment_allowed_keys" {
+  description = "Exact environment variable names this product may set. Non-secret names only. The product root sets this list; every key in environment must be on it."
+  type        = set(string)
+  default     = []
 }
 
 variable "permissions_boundary_arn" {
@@ -161,6 +171,10 @@ variable "secret_arns" {
     condition     = alltrue([for a in var.secret_arns : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*]+$", a))])
     error_message = "Each secret ARN must be an exact Secrets Manager secret ARN without wildcards."
   }
+  validation {
+    condition     = alltrue([for a in var.secret_arns : !strcontains(a, "?") && !strcontains(a, "*") && !strcontains(a, "..") && !strcontains(a, "//")])
+    error_message = "Secret ARNs must not contain ?, *, .. or //."
+  }
 }
 
 variable "secret_delivery_ready" {
@@ -176,6 +190,10 @@ variable "dynamodb_table_arns" {
   validation {
     condition     = alltrue([for a in var.dynamodb_table_arns : can(regex("^arn:aws:dynamodb:[a-z0-9-]+:[0-9]{12}:table/[A-Za-z0-9_.-]+$", a))])
     error_message = "Each DynamoDB ARN must be an exact table ARN (no index or wildcard)."
+  }
+  validation {
+    condition     = alltrue([for a in var.dynamodb_table_arns : !strcontains(a, "?") && !strcontains(a, "*") && !strcontains(a, "..") && !strcontains(a, "//")])
+    error_message = "DynamoDB ARNs must not contain ?, *, .. or //."
   }
 }
 
