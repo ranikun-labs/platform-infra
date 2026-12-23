@@ -36,6 +36,7 @@ module "product" {
   db_connection_limit       = var.db_connection_limit
   secret_arns               = var.secret_arns
   secret_delivery_ready     = var.secret_delivery_ready
+  route_path_prefix         = "/finance/"
   route_keys                = var.route_keys
   gateway_role_arn          = var.gateway_role_arn
   vpc_subnet_ids            = var.vpc_subnet_ids

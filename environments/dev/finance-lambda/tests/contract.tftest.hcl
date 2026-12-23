@@ -44,7 +44,7 @@ variables {
   permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-execution"
   reserved_concurrency      = 10
   db_connection_limit       = 20
-  route_keys                = ["GET /api/v1/finance/health"]
+  route_keys                = ["GET /finance/journals/{journalId}"]
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
 }
 

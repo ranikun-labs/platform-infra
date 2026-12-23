@@ -67,7 +67,7 @@ variable "secret_delivery_ready" {
 }
 
 variable "route_keys" {
-  description = "Exact Finance route keys (METHOD /api/v1/<path>). Owner-reviewed list."
+  description = "Exact Finance route keys under /finance/ as the Gateway forwards them (Gateway strips /api). Example: GET /finance/journals/{journalId}. Owner-reviewed list."
   type        = set(string)
 }
 

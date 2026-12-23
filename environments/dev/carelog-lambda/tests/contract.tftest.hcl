@@ -44,7 +44,7 @@ variables {
   permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-execution"
   reserved_concurrency      = 10
   db_connection_limit       = 20
-  route_keys                = ["GET /api/v1/carelog/health"]
+  route_keys                = ["GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}"]
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
 }
 

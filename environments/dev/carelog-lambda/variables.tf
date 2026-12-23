@@ -67,7 +67,7 @@ variable "secret_delivery_ready" {
 }
 
 variable "route_keys" {
-  description = "Exact Carelog route keys (METHOD /api/v1/<path>). Owner-reviewed list."
+  description = "Exact Carelog route keys under /api/v1/ as the Gateway forwards them (Gateway passes /api/** through). Example: GET /api/v1/relations/{relationPublicId}/journals/{journalPublicId}. Owner-reviewed list."
   type        = set(string)
 }
 
