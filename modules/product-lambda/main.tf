@@ -1,6 +1,6 @@
 # Product Lambda (RPL-643). Shape: function + published versions + alias `live` + exec role + log group + dedicated HTTP API.
 # API traffic goes through the alias (SnapStart-compatible). Every route is AWS_IAM; there is no $default route.
-# Rollback after creation: the deploy procedure moves the alias to an older version, or the caller goes back to ECS.
+# Rollback: point the alias at an older version (alias_version), or switch the caller back to ECS.
 # Policies are jsonencode locals (plain values), so tests can inspect every statement without a provider call.
 
 locals {
@@ -187,8 +187,6 @@ resource "aws_lambda_function" "this" {
   s3_bucket        = var.artifact_s3_bucket
   s3_key           = var.artifact_s3_key
   source_code_hash = var.artifact_source_code_hash
-  # Code ownership: the Lambda deploy procedure (RPL-647, PR #147, not yet merged) moves code and publishes versions. Terraform
-  # sets the first artifact only; later changes here would fight the deploy tool.
 
   # Off by default: a snapshot can keep secrets loaded during init.
   snap_start {
@@ -212,8 +210,6 @@ resource "aws_lambda_function" "this" {
   depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
 
   lifecycle {
-    ignore_changes = [s3_key, source_code_hash]
-
     precondition {
       # Every route sits under this product's Gateway-facing prefix (finance /finance/, carelog /api/v1/).
       condition     = alltrue([for k in var.route_keys : startswith(split(" ", k)[1], var.route_path_prefix)])
@@ -271,13 +267,9 @@ resource "aws_lambda_function" "this" {
 resource "aws_lambda_alias" "live" {
   count            = local.on
   name             = "live"
-  description      = "API traffic target. Moved by the Lambda deploy procedure (RPL-647), not by Terraform after creation."
+  description      = "API traffic target. Rollback: set alias_version to an older version."
   function_name    = aws_lambda_function.this[0].function_name
   function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)
-
-  lifecycle {
-    ignore_changes = [function_version]
-  }
 }
 
 # ---- Dedicated HTTP API (not the shared API). Payload 1.0 matches StreamLambdaHandler (API Gateway REST proxy events).

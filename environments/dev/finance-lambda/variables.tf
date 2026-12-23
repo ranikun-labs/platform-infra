@@ -128,11 +128,17 @@ variable "environment" {
   default = {}
   # DB connection contract: verify-full with the RDS CA path, as query parameters. Value is never shown in errors.
   validation {
+    # Structure, not substring: one '?', query split on '&', key compared case-insensitively, each of sslmode and
+    # sslrootcert exactly once with the exact value, and no bypass key (ssl, sslfactory, sslfactoryarg, sslhostnameverifier).
     condition = !contains(keys(var.environment), "FINANCE_DB_URL") || (
-      can(regex("[?&]sslmode=verify-full(&|$)", lookup(var.environment, "FINANCE_DB_URL", ""))) &&
-      can(regex("[?&]sslrootcert=/var/task/rds-ca\\.pem(&|$)", lookup(var.environment, "FINANCE_DB_URL", "")))
+      length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) == 2 &&
+      length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslmode"]) == 1 &&
+      length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslmode" && join("=", slice(split("=", p), 1, length(split("=", p)))) == "verify-full"]) == 1 &&
+      length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslrootcert"]) == 1 &&
+      length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if lower(split("=", p)[0]) == "sslrootcert" && join("=", slice(split("=", p), 1, length(split("=", p)))) == "/var/task/rds-ca.pem"]) == 1 &&
+      length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if contains(["ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier"], lower(split("=", p)[0]))]) == 0
     )
-    error_message = "FINANCE_DB_URL must carry sslmode=verify-full and sslrootcert=/var/task/rds-ca.pem (the CA bundle inside the Lambda ZIP) as query parameters. The value is not shown."
+    error_message = "FINANCE_DB_URL must have one '?', exactly one sslmode=verify-full and one sslrootcert=/var/task/rds-ca.pem query parameter, and no other ssl parameter (ssl, sslfactory, sslfactoryarg, sslhostnameverifier). The value is not shown."
   }
 }
 

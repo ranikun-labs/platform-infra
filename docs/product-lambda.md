@@ -64,7 +64,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 ## 3. 되돌리는 순서
 
 1. 호출 경로 먼저: Gateway의 제품 경로를 ECS로 되돌린다. (Gateway 변경, 별도 승인)
-2. 버전 되돌리기: 생성 후 alias와 코드는 Lambda 배포 절차(RPL-647, PR #147 병합 전)가 소유한다. Terraform은 `ignore_changes`로 두므로 `alias_version`을 바꿔 apply해도 alias는 움직이지 않는다. 이전 게시 버전으로의 이동은 배포 절차로 한다.
+2. 버전 되돌리기: `alias_version`에 이전 게시 버전 번호를 넣어 apply한다. alias만 바뀌고 함수 코드는 그대로다. 이 PR에서는 `ignore_changes`를 두지 않았으므로 Terraform이 alias와 코드를 계속 소유한다. 배포 절차(RPL-647)가 병합된 뒤 별도 PR에서 코드와 alias의 소유를 배포 도구로 옮긴다. 옮기기 전에는 배포 절차를 켜지 않는다.
 3. 기능 끄기: `enabled = false`로 apply하면 함수, API, 실행 역할과 **CloudWatch 로그 그룹도 삭제된다**. 1번과 2번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
    - 로그가 필요하면(장애 조사, 감사) `enabled = false`를 하지 않는다. 함수를 끄는 대신 1번(Gateway 복귀)만 하고 로그 그룹을 남긴다.
    - 로그 보존 방식(보존 기간, 내보내기, 삭제 전 보관)은 **Owner 미정**이다. 정해질 때까지 로그 그룹을 지우는 apply는 승인 없이 하지 않는다.
@@ -202,6 +202,6 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | DB 연결 | 시험 계정으로 health 경로 호출, 연결 수 측정 | 시작 실패 0, 연결 수 ≤ `db_connection_limit` | 연결 예산 초과, Aurora 재개 실패 | DEV DB 접속 시험 |
 | 사용자 격리 | 시험 사용자 두 명(시험 데이터)으로 각자 자기 데이터만 읽는지, 상대 ID 호출이 거부되는지 | 교차 접근 0건 | 교차 접근 1건이라도 발생 → 즉시 함수 끄기(3절 순서) | 시험 사용자 생성 |
 | 비용 | 시험 기간 Lambda 요청·시간·로그, VPC 엔드포인트 비용을 비용 도구로 확인 | 예상 대비 기록 완료. 금액은 측정 후 기록(NOT_MEASURED) | 예산 알람 초과 | 비용 한도 승인 |
-| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) Lambda 배포 절차(RPL-647, PR #147 병합 전)로 alias를 이전 버전으로 옮겨 확인 | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
+| 되돌리기 | (a) Gateway를 ECS로 되돌려 ECS 응답 확인 (b) `alias_version`으로 alias를 이전 버전으로 옮겨 확인(배포 절차 RPL-647은 병합 뒤에 쓴다) | 두 경로 모두 Owner가 정한 시간 안에 복구 | 되돌리기 실패 → ECS 경로를 유지하고 Lambda 경로를 막는다 | Gateway 변경, alias 변경 |
 
 **Owner 승인 목록 (실행 전).** DEV 계정에 apply, 시험 계정·시험 사용자 생성, Gateway 라우팅 연결, 비용 한도, Aurora 접속 허용(보안 그룹 규칙), VPC 엔드포인트 생성(고정 비용).

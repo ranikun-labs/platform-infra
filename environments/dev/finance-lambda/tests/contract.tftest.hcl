@@ -148,3 +148,68 @@ run "default_off_with_no_db_url_creates_nothing" {
     error_message = "Default off must create no URL-gate resource."
   }
 }
+
+run "rejects_duplicate_sslmode" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_duplicate_sslrootcert" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_sslfactory_bypass" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&sslfactory=org.postgresql.ssl.NonValidatingFactory" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_uppercase_ssl_bypass" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem&SSL=false" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_double_question_mark" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full?sslrootcert=/var/task/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
