@@ -600,6 +600,8 @@ class RepositoryWideContractTest(unittest.TestCase):
                 ".github/actions/dev-terraform-plan/action.yml",
                 ".github/workflows/dev-terraform-apply.yml",
                 ".github/workflows/dev-ecs-release.yml",
+                # RPL-647: DEV Lambda release role. Off by default; the gate job stops before any OIDC request.
+                ".github/workflows/dev-lambda-release.yml",
                 # RPL-393: the GitHub settings state role. Each such job must be bound to dev-github-settings (next test).
                 ".github/workflows/dev-github-settings-plan.yml",
                 ".github/workflows/dev-github-settings-apply.yml",

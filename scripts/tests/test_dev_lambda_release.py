@@ -1,0 +1,408 @@
+"""Behavior tests for the DEV Lambda release scripts (RPL-647): scripts/dev-lambda-release/*.sh.
+
+A fake `aws` command runs first on PATH. It logs every call and returns scripted answers, so no AWS call is made.
+Scripted answers are keyed by "<service> <operation>" plus the --qualifier, --query and --version-id values.
+Answers are consumed in order; the last answer repeats.
+
+Run: python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / "scripts" / "dev-lambda-release"
+
+SHA_A = "a" * 40
+FN = "ranikun-finance-dev-lambda"
+BUCKET = "example-dev-lambda-artifacts"
+REGION = "ap-northeast-2"
+
+FAKE_AWS = """#!{python}
+import itertools, json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+    f.write(" ".join(args) + "\\n")
+with open(os.environ["FAKE_AWS_SCRIPT"]) as f:
+    script = json.load(f)
+base = args[0] + " " + args[1]
+opts = {{}}
+for flag, abbr in (("--qualifier", "q"), ("--query", "query"), ("--version-id", "vid")):
+    if flag in args:
+        opts[abbr] = args[args.index(flag) + 1]
+parts = [f"{{k}}={{opts[k]}}" for k in ("q", "query", "vid") if k in opts]
+candidates = []
+for n in range(len(parts), -1, -1):
+    for combo in itertools.combinations(parts, n):
+        candidates.append(" ".join([base] + list(combo)))
+queue = None
+for key in candidates:
+    if key in script:
+        queue = script[key]
+        break
+if queue is None:
+    sys.stderr.write("UNMOCKED " + base + "\\n")
+    sys.exit(99)
+state_path = os.environ["FAKE_AWS_STATE"]
+try:
+    with open(state_path) as f:
+        counts = json.load(f)
+except FileNotFoundError:
+    counts = {{}}
+idx = counts.get(key, 0)
+counts[key] = idx + 1
+with open(state_path, "w") as f:
+    json.dump(counts, f)
+resp = queue[min(idx, len(queue) - 1)]
+sys.stdout.write(resp.get("out", ""))
+sys.stderr.write(resp.get("err", ""))
+sys.exit(resp.get("rc", 0))
+"""
+
+
+def _resp(out="", rc=0, err=""):
+    return {"out": out, "rc": rc, "err": err}
+
+
+class ReleaseScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rpl647-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        aws = self.bin / "aws"
+        aws.write_text(FAKE_AWS.format(python=sys.executable))
+        aws.chmod(aws.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.log = self.tmp / "aws.log"
+        self.state = self.tmp / "aws-state.json"
+        self.script_file = self.tmp / "aws-script.json"
+        self.zip_path = self.tmp / "release.zip"
+        with zipfile.ZipFile(self.zip_path, "w") as z:
+            z.writestr("bootstrap", "handler-bytes" * 10)
+        self.sha = hashlib.sha256(self.zip_path.read_bytes()).hexdigest()
+        self.b64 = self._b64(self.sha)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _b64(hex_digest):
+        import base64
+
+        return base64.b64encode(bytes.fromhex(hex_digest)).decode()
+
+    def env(self, **extra):
+        env = {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "FAKE_AWS_LOG": str(self.log),
+            "FAKE_AWS_SCRIPT": str(self.script_file),
+            "FAKE_AWS_STATE": str(self.state),
+            "LAMBDA_RELEASE_ENABLED": "true",
+            "PRODUCT": "finance",
+            "CALLER_REPOSITORY": "ranikun-labs/finance-harness-be",
+            "TEST_SHA": SHA_A,
+            "CALLER_SHA": SHA_A,
+            "MODE": "release",
+            "ZIP_PATH": str(self.zip_path),
+            "EXPECTED_SHA256": self.sha,
+            "ARTIFACT_BUCKET": BUCKET,
+            "AWS_REGION": REGION,
+            "HOME": str(self.tmp),
+        }
+        env.update(extra)
+        return env
+
+    def run_script(self, name, script, **env_extra):
+        self.script_file.write_text(json.dumps(script))
+        self.state.unlink(missing_ok=True)
+        proc = subprocess.run(
+            ["bash", str(SCRIPTS / name)],
+            env=self.env(**env_extra),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return proc
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [line for line in self.log.read_text().splitlines() if line.strip()]
+
+    def calls_of(self, op):
+        return [c for c in self.calls() if c.startswith(op + " ")]
+
+    def happy_script(self, live_after="6\tREVB"):
+        return {
+            "s3api head-object query=Metadata.sha256": [
+                _resp(rc=1, err="An error occurred (404) when calling the HeadObject operation: Not Found"),
+                _resp(out=self.sha),
+            ],
+            "s3api head-object query=VersionId": [_resp(out="VER123")],
+            "s3api head-object query=Metadata.sha256 vid=VER123": [_resp(out=self.sha)],
+            "s3api put-object": [_resp(out="{}")],
+            "lambda get-alias": [_resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out=live_after)],
+            "lambda get-function-configuration query=RevisionId": [_resp(out="REVF1")],
+            "lambda update-function-code": [_resp(out="SECRET-BODY-DO-NOT-PRINT")],
+            "lambda wait": [_resp()],
+            "lambda get-function-configuration query=[LastUpdateStatus,CodeSha256,RevisionId]": [
+                _resp(out=f"Successful\t{self.b64}\tREVF2")
+            ],
+            "lambda publish-version": [_resp(out="6")],
+            "lambda get-function-configuration q=6 query=CodeSha256": [_resp(out=self.b64)],
+            "lambda update-alias": [_resp(out="{}")],
+            "lambda get-function-configuration q=live query=[State,CodeSha256]": [
+                _resp(out=f"Active\t{self.b64}")
+            ],
+        }
+
+    # ---- gate: default off and allowlist
+
+    def test_off_by_default_makes_no_aws_call(self):
+        env_off = {"LAMBDA_RELEASE_ENABLED": "false"}
+        proc = self.run_script("release.sh", {}, **env_off)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OFF", proc.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_unset_switch_is_off(self):
+        self.script_file.write_text("{}")
+        env = self.env()
+        del env["LAMBDA_RELEASE_ENABLED"]
+        proc = subprocess.run(["bash", str(SCRIPTS / "release.sh")], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_rollback_off_makes_no_aws_call(self):
+        proc = self.run_script("rollback.sh", {}, LAMBDA_RELEASE_ENABLED="false", MODE="rollback", ROLLBACK_VERSION="5")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_gate_writes_enabled_false_without_aws(self):
+        out_file = self.tmp / "gh_output"
+        proc = self.run_script("gate.sh", {}, LAMBDA_RELEASE_ENABLED="false", GITHUB_OUTPUT=str(out_file))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out_file.read_text().strip(), "enabled=false")
+        self.assertEqual(self.calls(), [])
+
+    def test_unlisted_product_is_refused_before_aws(self):
+        proc = self.run_script("release.sh", {}, PRODUCT="core")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("allowlist", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_wrong_caller_repository_is_refused_before_aws(self):
+        proc = self.run_script("release.sh", {}, CALLER_REPOSITORY="ranikun-labs/carelog-be")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_test_sha_must_match_caller_sha(self):
+        proc = self.run_script("release.sh", {}, CALLER_SHA="b" * 40)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    # ---- zip checks: no S3 or Lambda write on any failure here
+
+    def test_digest_mismatch_stops_before_any_aws_call(self):
+        proc = self.run_script("release.sh", self.happy_script(), EXPECTED_SHA256="0" * 64)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("SHA-256 mismatch", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_uncompressed_size_over_limit_stops_before_aws(self):
+        proc = self.run_script("release.sh", self.happy_script(), LAMBDA_RELEASE_MAX_UNZIPPED_BYTES="1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("250 MiB", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_existing_key_with_other_digest_is_not_overwritten(self):
+        script = self.happy_script()
+        script["s3api head-object query=Metadata.sha256"] = [_resp(out="f" * 64)]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("different digest", proc.stderr)
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+
+    def test_existing_key_with_same_digest_is_reused(self):
+        script = self.happy_script()
+        script["s3api head-object query=Metadata.sha256"] = [_resp(out=self.sha)]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+        self.assertIn("reused", proc.stdout)
+
+    # ---- happy path and the order of writes
+
+    def test_happy_path_publishes_then_moves_alias_with_revision(self):
+        proc = self.run_script("release.sh", self.happy_script())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RELEASED: alias live -> 6 (previous 5)", proc.stdout)
+        updates = self.calls_of("lambda update-alias")
+        self.assertEqual(len(updates), 1)
+        self.assertIn("--function-version 6", updates[0])
+        self.assertIn("--revision-id REVA", updates[0])
+        self.assertNotIn("$LATEST", " ".join(self.calls()))
+        publish = self.calls_of("lambda publish-version")[0]
+        self.assertIn(f"--code-sha256 {self.b64}", publish)
+        self.assertIn("--revision-id REVF2", publish)
+        code_update = self.calls_of("lambda update-function-code")[0]
+        self.assertIn(f"--s3-key dev-lambda/finance/{SHA_A}/{self.sha}.zip", code_update)
+        self.assertIn("--s3-object-version VER123", code_update)
+        self.assertIn("--revision-id REVF1", code_update)
+        self.assertIn("--checksum-sha256", " ".join(self.calls_of("s3api put-object")))
+
+    def test_response_bodies_are_not_printed(self):
+        proc = self.run_script("release.sh", self.happy_script())
+        self.assertNotIn("SECRET-BODY-DO-NOT-PRINT", proc.stdout + proc.stderr)
+
+    def test_code_sha_mismatch_after_update_publishes_nothing(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration query=[LastUpdateStatus,CodeSha256,RevisionId]"] = [
+            _resp(out="Successful\tOTHERB64\tREVF2")
+        ]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda publish-version"), [])
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_published_version_digest_mismatch_leaves_alias_alone(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration q=6 query=CodeSha256"] = [_resp(out="OTHER")]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    # ---- concurrency: RevisionId conflicts are refused, never retried
+
+    def test_revision_conflict_on_switch_is_refused_and_not_retried(self):
+        script = self.happy_script()
+        script["lambda update-alias"] = [_resp(rc=1, err="PreconditionFailed: revision mismatch")]
+        script["lambda get-alias"] = [_resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out="5\tREVX")]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("refused", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_alias_moved_by_someone_else_during_switch_is_not_touched(self):
+        script = self.happy_script()
+        script["lambda update-alias"] = [_resp(rc=1, err="error")]
+        script["lambda get-alias"] = [_resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out="7\tREVZ")]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_alias_changed_before_switch_is_not_touched(self):
+        script = self.happy_script()
+        script["lambda get-alias"] = [_resp(out="5\tREVA"), _resp(out="4\tREVQ")]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    # ---- failure after the switch: revert to the recorded previous version
+
+    def test_failed_status_check_reverts_to_previous_version(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration q=live query=[State,CodeSha256]"] = [_resp(out="Active\tWRONG")]
+        script["lambda get-alias"] = [
+            _resp(out="5\tREVA"),
+            _resp(out="5\tREVA"),
+            _resp(out="6\tREVB"),
+            _resp(out="6\tREVB"),
+            _resp(out="5\tREVC"),
+        ]
+        script["lambda get-function-configuration q=live query=State"] = [_resp(out="Active")]
+        proc = self.run_script("release.sh", script)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("back at 5", proc.stderr)
+        updates = self.calls_of("lambda update-alias")
+        self.assertEqual(len(updates), 2)
+        self.assertIn("--function-version 5", updates[1])
+        self.assertIn("--revision-id REVB", updates[1])
+
+    def test_failed_revert_is_reported_as_failure(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration q=live query=[State,CodeSha256]"] = [_resp(out="Active\tWRONG")]
+        script["lambda update-alias"] = [_resp(out="{}"), _resp(rc=1, err="throttled")]
+        script["lambda get-alias"] = [
+            _resp(out="5\tREVA"),
+            _resp(out="5\tREVA"),
+            _resp(out="6\tREVB"),
+            _resp(out="6\tREVB"),
+            _resp(out="6\tREVB"),
+        ]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("ROLLBACK FAILED", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 2)
+
+    # ---- rollback-only run
+
+    def rollback_script(self, alias_before="6\tREVB", alias_after="5\tREVC"):
+        return {
+            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-alias": [_resp(out=alias_before), _resp(out=alias_before), _resp(out=alias_after)],
+            "lambda update-alias": [_resp(out="{}")],
+            "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
+        }
+
+    def test_rollback_moves_alias_to_published_version_only(self):
+        proc = self.run_script("rollback.sh", self.rollback_script(), MODE="rollback", ROLLBACK_VERSION="5")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        updates = self.calls_of("lambda update-alias")
+        self.assertEqual(len(updates), 1)
+        self.assertIn("--function-version 5", updates[0])
+        self.assertIn("--revision-id REVB", updates[0])
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+        self.assertEqual(self.calls_of("lambda publish-version"), [])
+
+    def test_rollback_refuses_latest_before_aws(self):
+        proc = self.run_script("rollback.sh", {}, MODE="rollback", ROLLBACK_VERSION="$LATEST")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_rollback_refuses_non_numeric_before_aws(self):
+        proc = self.run_script("rollback.sh", {}, MODE="rollback", ROLLBACK_VERSION="5;rm")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_rollback_to_current_version_is_a_noop(self):
+        proc = self.run_script(
+            "rollback.sh", self.rollback_script(alias_before="5\tREVB"), MODE="rollback", ROLLBACK_VERSION="5"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_rollback_failure_is_reported(self):
+        script = self.rollback_script(alias_after="6\tREVB")
+        script["lambda update-alias"] = [_resp(rc=1, err="PreconditionFailed")]
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("ROLLBACK FAILED", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    # ---- helpers and static checks
+
+    def test_hex_to_b64_matches_raw_digest(self):
+        cmd = f'source "{SCRIPTS}/lib.sh"; hex_to_b64 "{self.sha}"'
+        proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), self.b64)
+
+    def test_all_scripts_pass_bash_syntax_check(self):
+        for path in sorted(SCRIPTS.glob("*.sh")):
+            with self.subTest(script=path.name):
+                proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
