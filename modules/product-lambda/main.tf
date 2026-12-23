@@ -9,8 +9,18 @@ locals {
   log_group     = "/aws/lambda/${var.name}"
   log_arn       = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
   api_exec      = one(aws_apigatewayv2_api.this[*].execution_arn)
-  pools         = 2 # connection pools per Lambda instance (fixed in code, see docs/product-lambda.md)
   secret_prefix = "ranikun/dev/${var.product}/"
+
+  # Environment the module generates (never from the product root): the protected-value location map (ARNs and
+  # property names only, never values), and the Hikari pool settings. Pool size is an input; idle minimum is 0 so an
+  # idle Lambda instance holds no connection. Spring relaxed-binding names, to be checked against the app config.
+  generated_env = merge(
+    length(var.protected_value_refs) > 0 ? { APP_PROTECTED_VALUE_REFS = jsonencode(var.protected_value_refs) } : {},
+    var.db_type == "postgresql" && var.db_pool_size != null ? {
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = tostring(var.db_pool_size)
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE      = "0"
+    } : {}
+  )
 
   assume_policy = jsonencode({
     Version = "2012-10-17"
@@ -33,14 +43,22 @@ locals {
     }]
   })
 
+  # Read: GetSecretValue on the exact ARNs only. KMS: only when the secrets use a customer-managed key, Decrypt on
+  # that exact key and only through Secrets Manager. The AWS-managed key needs no grant.
   secrets_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
+    Statement = concat([{
       Sid      = "ReadOwnProductSecretsOnly"
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
       Resource = sort(tolist(var.secret_arns))
-    }]
+      }], var.secret_kms_key_arn == null ? [] : [{
+      Sid       = "DecryptSecretKeyViaSecretsManager"
+      Effect    = "Allow"
+      Action    = ["kms:Decrypt"]
+      Resource  = var.secret_kms_key_arn
+      Condition = { StringEquals = { "kms:ViaService" = "secretsmanager.${var.aws_region}.amazonaws.com" } }
+    }])
   })
 
   dynamodb_policy = jsonencode({
@@ -109,6 +127,11 @@ resource "aws_iam_role_policy" "secrets" {
       error_message = "Every secret name must start with ${local.secret_prefix} (this product's prefix only)."
     }
     precondition {
+      # The KMS key, when given, must be in this stack's region.
+      condition     = var.secret_kms_key_arn == null || split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region
+      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region})."
+    }
+    precondition {
       # ARN parts: arn:aws:secretsmanager:<region>:<account>:secret:<name>. Same account and region as this stack only.
       condition     = alltrue([for a in var.secret_arns : split(":", a)[3] == var.aws_region && split(":", a)[4] == var.aws_account_id])
       error_message = "Every secret ARN must be in this stack's region (${var.aws_region}) and account."
@@ -162,7 +185,7 @@ resource "aws_lambda_function" "this" {
   }
 
   environment {
-    variables = var.environment
+    variables = merge(var.environment, local.generated_env)
   }
 
   dynamic "vpc_config" {
@@ -198,9 +221,24 @@ resource "aws_lambda_function" "this" {
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
     }
     precondition {
-      # PostgreSQL: 2 pools per instance x reserved concurrency must fit the approved connection budget.
-      condition     = var.db_type != "postgresql" || (local.pools * var.reserved_concurrency <= coalesce(var.db_connection_limit, 0))
-      error_message = "db_type postgresql needs db_connection_limit >= ${local.pools} x reserved_concurrency (${local.pools} pools per instance)."
+      # Environment names the module generates must not also come from the product root.
+      condition     = length(setintersection(keys(var.environment), keys(local.generated_env))) == 0
+      error_message = "environment must not set names the module generates (pool size, idle minimum, protected-value refs)."
+    }
+    precondition {
+      # Protected values: every ARN named in the location map must be one of the exact secret_arns (read grant).
+      condition     = alltrue([for r in values(var.protected_value_refs) : contains(var.secret_arns, split("#", r)[0])])
+      error_message = "Every protected_value_refs ARN must appear exactly in secret_arns."
+    }
+    precondition {
+      # PostgreSQL: concurrent execution environments x pool size must fit the approved connection budget.
+      condition     = var.db_type != "postgresql" || (var.db_pool_size != null && var.reserved_concurrency * coalesce(var.db_pool_size, 0) <= coalesce(var.db_connection_limit, 0))
+      error_message = "db_type postgresql needs db_pool_size set and reserved_concurrency x db_pool_size <= db_connection_limit (Aurora budget)."
+    }
+    precondition {
+      # PostgreSQL needs the VPC path to Aurora: subnets, security groups and the Owner-approved ENI policy.
+      condition     = var.db_type != "postgresql" || (length(var.vpc_subnet_ids) > 0 && length(var.vpc_security_group_ids) > 0 && var.vpc_execution_policy_arn != null)
+      error_message = "db_type postgresql needs vpc_subnet_ids, vpc_security_group_ids and vpc_execution_policy_arn (Aurora is private)."
     }
     precondition {
       condition     = var.db_type != "postgresql" || length(var.secret_arns) > 0

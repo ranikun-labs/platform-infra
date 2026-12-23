@@ -60,6 +60,24 @@ variable "secret_arns" {
   default     = []
 }
 
+variable "db_pool_size" {
+  description = "Hikari max pool size per execution environment. Owner value. Must match the Finance app setting (UNKNOWN until checked). reserved_concurrency x this <= db_connection_limit."
+  type        = number
+  default     = null
+}
+
+variable "protected_value_refs" {
+  description = "Location map (Spring property name -> secret ARN or ARN#json-key). Locations only, never values. Each ARN must also be in secret_arns."
+  type        = map(string)
+  default     = {}
+}
+
+variable "secret_kms_key_arn" {
+  description = "Customer-managed KMS key for the Finance secrets, or null for the AWS-managed key."
+  type        = string
+  default     = null
+}
+
 variable "secret_delivery_ready" {
   description = "Set true only after the Owner confirms how secret values reach the runtime."
   type        = bool
