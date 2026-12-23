@@ -184,8 +184,10 @@ variable "protected_value_refs" {
     error_message = "Protected value property names must look like Spring property names (letters, digits, _, ., -)."
   }
   validation {
-    condition     = alltrue([for r in values(var.protected_value_refs) : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+(#[A-Za-z0-9_.-]+)?$", r))])
-    error_message = "Each protected value must be an exact Secrets Manager ARN, optionally followed by #<json key>. No wildcards."
+    # Two forms: an exact Secrets Manager secret ARN with an optional #<json key>, or an exact SSM parameter ARN
+    # (no #key). Ownership (account, region, product path) is checked on the policy resource.
+    condition     = alltrue([for r in values(var.protected_value_refs) : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+(#[A-Za-z0-9_.-]+)?$", r)) || can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/ranikun/[a-z0-9]+/[a-z0-9]+/[A-Za-z0-9/_.-]+$", r))])
+    error_message = "Each protected value must be an exact Secrets Manager ARN (optional #<json key>) or an exact SSM parameter ARN under parameter/ranikun/<env>/<product>/ (no #key). No wildcards."
   }
   validation {
     condition     = alltrue([for r in values(var.protected_value_refs) : !strcontains(r, "..") && !strcontains(r, "//")])

@@ -876,3 +876,210 @@ run "db_password_name_as_plain_env_is_rejected" {
 
   expect_failures = [var.environment]
 }
+
+# RPL-636: SSM protected-value references. Accepted forms get one exact read grant; the rest are refused.
+run "ssm_reference_grants_only_the_named_parameter" {
+  command = apply
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-password"
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"]) == 1 && toset([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Resource) == toset(["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-password"])
+    error_message = "The SSM read grant must name exactly the referenced parameter ARN."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Action == toset(["ssm:GetParameters"]) || [for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Action == ["ssm:GetParameters"]
+    error_message = "The SSM grant must be ssm:GetParameters only."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "PutParameter") && !strcontains(aws_iam_role_policy.secrets[0].policy, "DeleteParameter") && !strcontains(aws_iam_role_policy.secrets[0].policy, "GetParametersByPath") && !strcontains(aws_iam_role_policy.secrets[0].policy, "\"ssm:GetParameter\"") && !strcontains(aws_iam_role_policy.secrets[0].policy, "parameter/ranikun/dev/finance/*")
+    error_message = "No Put, Delete, GetParametersByPath, singular GetParameter, or path wildcard may appear in the policy."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.secrets[0].policy, "kms:EncryptionContext:PARAMETER_ARN") && strcontains(aws_iam_role_policy.secrets[0].policy, "ssm.ap-northeast-2.amazonaws.com")
+    error_message = "KMS decrypt for the SSM key must be limited to SSM in this region and to the parameter's encryption context."
+  }
+}
+
+run "mixed_references_keep_both_grants" {
+  command = apply
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf#password"
+      "app.feature.flag"           = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadOwnProductSecretsOnly"]) == 1 && length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"]) == 1
+    error_message = "A mixed reference set must keep the Secrets Manager read grant and add the SSM grant."
+  }
+}
+
+run "ssm_only_references_create_the_policy_without_secret_arns" {
+  command = apply
+
+  variables {
+    enabled     = true
+    db_type     = "none"
+    secret_arns = []
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.secrets) == 1 && !strcontains(aws_iam_role_policy.secrets[0].policy, "secretsmanager:GetSecretValue")
+    error_message = "SSM-only references must create the policy and must not grant any Secrets Manager read."
+  }
+}
+
+run "no_ssm_reference_keeps_the_policy_free_of_ssm" {
+  command = apply
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "ssm:") && !strcontains(aws_iam_role_policy.secrets[0].policy, "PARAMETER_ARN")
+    error_message = "Without SSM references the secrets policy must contain no SSM statement."
+  }
+}
+
+run "reject_ssm_other_product_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/carelog/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_environment_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/prod/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_account" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_region" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:us-east-1:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_wildcard" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/*"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_json_key_suffix" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag#key"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_dot_dot" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/../carelog/flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_double_slash" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance//flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_question_mark" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag?x"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_unprefixed_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/other/flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}

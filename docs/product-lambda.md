@@ -164,7 +164,15 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 
 **VPC와 엔드포인트.** Aurora 접속 때문에 함수는 VPC 안에 있다. 이 상태에서 Secrets Manager API에 닿으려면 VPC 인터페이스 엔드포인트가 필요하다(NAT는 만들지 않는다). 엔드포인트는 시간당 고정 비용이 생기며 **금액은 NOT_MEASURED**다. 엔드포인트 생성은 shared 변경이므로 별도 승인이다.
 
-**Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. 위치가 SSM 경로로 바뀌면 이 모듈의 ARN 검사와 읽기 권한 범위를 함께 고쳐야 한다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
+**Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. SSM 파라미터 참조는 위 'SSM 참조 (RPL-636)' 항목으로 이미 지원된다. 앱 계약(속성 이름 → 위치)은 두 형태에서 같다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
+
+**SSM 참조 (RPL-636).** 위치 값은 Secrets Manager ARN(`#키` 가능) 또는 같은 계정·리전의 SSM 파라미터 ARN(`arn:aws:ssm:<리전>:<계정>:parameter/ranikun/<env>/<제품>/<키>`, `#키` 불가) 둘 중 하나다. SSM 참조는 `ranikun/dev/<제품>/` 경로 접두사만 허용하고, `?`, `*`, `..`, `//`, `#키`는 거부한다.
+- IAM: 참조된 파라미터 ARN에만 `ssm:GetParameters`를 준다. Put, Delete, GetParametersByPath, 경로 와일드카드는 없다.
+- 복호화: `kms:Decrypt`를 `ssm` 경유와 `kms:EncryptionContext:PARAMETER_ARN`(참조된 ARN) 조건으로 제한한다. 자원은 `key/*`다. 계정별 aws/ssm 키 ARN을 모듈이 알 수 없어서 플랫폼 선례(core-db-readonly-check)와 같은 방식이다.
+- Terraform은 SSM 값을 data source나 리소스로 읽지 않는다(값이 state에 들어가기 때문).
+- 앱은 `GetParameters`로 읽어야 한다. 단일 `GetParameter`는 이 정책으로 거부된다. 앱 쪽 확인은 **UNKNOWN**이다.
+- 실행 역할 권한 경계(`dev-boundary/ranikun-<제품>-dev-execution`)는 관리자 경로에서 만들어지며 이 저장소에 정의가 없다. 경계에도 같은 이름의 `ssm:GetParameters`와 같은 조건의 `kms:Decrypt`를 추가해야 실제로 허용된다. 이 PR은 경계를 바꾸지 않았다(**관리자 작업, NOT_RUN**).
+- SSM 참조가 없으면 secrets 정책에 SSM 문장이 없다. 정책 바이트 단위 동일성은 시험하지 않았다.
 
 ## 10. Aurora 연결과 풀
 
