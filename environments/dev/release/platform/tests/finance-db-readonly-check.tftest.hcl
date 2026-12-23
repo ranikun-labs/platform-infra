@@ -195,6 +195,10 @@ run "gate_query_and_verdict" {
     error_message = "The single data query must read flyway_schema_history ordered by installed_rank."
   }
   assert {
+    condition     = strcontains([for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0], "(type = 'SCHEMA' AND installed_rank = 0 AND version IS NULL AND checksum IS NULL AND success) AS schema_row")
+    error_message = "Only the exact row Flyway writes when it creates the schema may be left out of the count."
+  }
+  assert {
     condition     = can(regex("\\('1', 1099700561\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('2', -1888573139\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('3', -2035693257\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('4', 364885604\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("\\('5', 882677658\\)", [for e in jsondecode(aws_ecs_task_definition.finance_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The expected list must contain V1..V5 with the agreed checksums."
   }

@@ -177,6 +177,7 @@
 
 ## 입력 (`finance_db_readonly_check`, sensitive)
 - `schema_name`: Finance 스키마 이름 (소문자 식별자). 쿼리 대상이며 비활성 시 필요 없다.
+  - finance-harness-be는 스키마와 기록 표 이름을 따로 설정하지 않는다. 표 이름은 Flyway 기본값 `flyway_schema_history`이고, 스키마는 접속 주소·DB 사용자의 기본 스키마를 따른다(PostgreSQL 기본값은 `public`). 실제 DEV 값은 접속 설정에서 확인해 넣는다 (UNKNOWN).
 - `expected_db_user`: 전용 읽기 전용 DB 사용자 이름. 게이트가 세션 사용자와 같은지 확인한다.
 - `db_password_parameter_name`: SSM SecureString 파라미터 이름(`/`로 시작, ARN 아님). 값은 state에 들어가지 않는다.
 - 나머지(`vpc_id`, `vpc_cidr_ipv4`, `subnet_ids`, `db_security_group_id`, `db_host`, `db_name`, `db_port`, `image`, `execution_permissions_boundary_arn`, `log_retention_days`)는 Core 점검과 같다.
@@ -186,8 +187,9 @@
 2. psql 1회 세션(`ON_ERROR_STOP=1`, `START TRANSACTION READ ONLY`, `lock_timeout` 3초, `statement_timeout` 30초).
 3. 게이트(`DO` 블록): 세션 사용자 = `expected_db_user`, 슈퍼유저·CREATEROLE·CREATEDB 없음, 역할 멤버십 0개, 스키마 USAGE와 `flyway_schema_history` SELECT 있음(없으면 실패), 스키마 소유 없음, CREATE 없음, 스키마 테이블·컬럼에 쓰기 권한 없음. 하나라도 어기면 중단한다.
 4. 쿼리 1개: `flyway_schema_history`를 `installed_rank` 순으로 읽고, 행마다 기대 목록(version·checksum·success=true)과 비교해 PASS/FAIL을 붙인다. 행 수와 distinct version 수가 기대 개수와 같아야 PASS다.
+   - Flyway가 스키마를 직접 만들었으면 버전 없는 첫 행(type=SCHEMA, rank 0, checksum 없음)이 하나 있다. 이 행만 `SCHEMA`로 출력하고 개수에서 뺀다. 버전이 없는 다른 행(반복 실행 스크립트, 기준선 등)은 FAIL이다.
 5. 출력을 파일에 모아 `VERDICT=PASS`(psql 종료 0 + PASS 행 수 = 기대 개수 + FAIL 행 0개)이거나 `VERDICT=FAIL`(종료 코드 1)을 로그에 남긴다.
-- 출력에는 버전·checksum·success·PASS/FAIL만 나온다. 업무 데이터 행은 조회하지 않는다.
+- 출력에는 rank·버전·checksum·success·판정(PASS/FAIL/SCHEMA)만 나온다. 업무 데이터 행은 조회하지 않는다.
 
 ## DB 사용자 생성 SQL (예시, 실제 이름은 자리표시자 대신 Owner가 정한다)
 ```sql
@@ -197,6 +199,7 @@ GRANT USAGE ON SCHEMA <schema_name> TO <readonly_user>;
 GRANT SELECT ON <schema_name>.flyway_schema_history TO <readonly_user>;
 ```
 - 필요한 권한은 스키마 USAGE와 `flyway_schema_history` SELECT 두 가지다.
+- 이 SQL로 만든 사용자가 PostgreSQL 16의 기본 권한(PUBLIC 포함)에서 점검을 통과하는 것은 재현 스크립트로 확인했다. 실제 DB의 권한은 다를 수 있다.
 - DB 접속(CONNECT)은 DB 기본 권한(PUBLIC)으로 이미 있는지 확인한다 (UNKNOWN). 없으면 `GRANT CONNECT ON DATABASE <db_name> TO <readonly_user>;`가 필요하다. 이 한 줄은 접속 권한이고, 위 두 권한 외의 쓰기·조회 권한이 아니다.
 - 권한을 더 주면 게이트가 실패한다. 게이트는 쓰기 권한이 있으면 실패하도록 되어 있다.
 
@@ -221,6 +224,10 @@ aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readon
 - `terraform fmt -check -recursive`: 통과.
 - `terraform init -backend=false`, `terraform validate`: 통과.
 - `terraform test` (mock provider, AWS 호출 없음): 전체 27개 통과 (contract 4개 + Core 14개 + Finance 9개).
+- 실제 PostgreSQL 16 재현 (`tests/finance-db-gate-repro.sh`, 로컬 Docker, AWS 호출 없음, CI에는 없음): 42개 경우 모두 기대와 일치 (mismatches 0).
+  - terraform이 만든 태스크 정의에서 이미지·명령·SQL을 그대로 꺼내 실행하고, V1~V5는 실제 Flyway로 적용한다.
+  - 로컬에서 바꾼 것: CA 파일은 로컬 HTTP 서버에서 받고(HTTPS 다운로드는 확인 범위 밖), DB 인증서는 임시로 만든 것이다. DB 연결의 `verify-full` 검사는 그대로 동작한다.
+  - 실행: `FINANCE_MIGRATIONS_DIR=<finance-harness-be>/src/main/resources/db/migration bash tests/finance-db-gate-repro.sh`
 - 꺼진 상태(disabled) 리소스 0개와 출력 null: `disabled_creates_nothing`으로 확인 (plan 기준, 실제 `plan` 요약 0/0/0은 NOT_RUN).
 - 인바운드 0: 정적 확인 (파일에 `ingress` 블록과 인바운드 규칙 리소스가 없다). mock plan에서는 SG `ingress` 집합이 알려지지 않아 테스트로 단정하지 않는다.
-- NOT_RUN: 실제 AWS plan·apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 실제 기대 checksum 대조(DB 접속 필요).
+- NOT_RUN: 실제 AWS plan·apply, 실제 DEV DB 연결과 checksum 대조, 실제 RunTask, 실제 RDS CA 번들 다운로드.
