@@ -27,3 +27,8 @@ devai_mcp_route_enabled   = true
 m20_revoke_retry_enabled          = true
 m20_revoke_retry_schedule_enabled = true
 m20_revoke_retry_schedule_active  = true
+# RPL-557 / RPL-537: operator role for the Dev AI CLI (grant, revoke, suspend, withdraw one account). The trusted SSO role,
+# boundary, secret ARN and Aurora target hold account-specific values, so they stay in the secret tfvars. Without them the
+# plan fails. Apply release-boundaries first (README "DEVAI grant operator role").
+devai_grant_operator_enabled             = true
+devai_grant_operator_identity_table_name = "dev-platform-identity"

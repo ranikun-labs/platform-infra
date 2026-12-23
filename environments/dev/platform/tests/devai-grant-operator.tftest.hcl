@@ -82,6 +82,11 @@ run "on_creates_role_policy_and_eight_parameters" {
   }
 
   assert {
+    condition     = length(aws_iam_role.devai_grant_operator) == 1 && can(regex("(?m)^devai_grant_operator_enabled +=\\s*true$", file("dev-pinned.tfvars"))) && !can(regex("(?m)^[^#]*(arn:aws:|[0-9]{12})", file("dev-pinned.tfvars")))
+    error_message = "The committed DEV input must keep the role on (dropping it plans deletions) and must hold no ARN or account ID."
+  }
+
+  assert {
     condition     = aws_iam_role.devai_grant_operator[0].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-devai-grant-operator"
     error_message = "The role must carry the grant operator boundary."
   }
