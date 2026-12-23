@@ -149,3 +149,78 @@
 - 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0). 이 PR은 게이트 SQL을 바꾸지 않아 재실행하지 않았다 (NOT_RUN, 이전 PR #81 결과 유지).
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
+
+# DEV release/platform: Finance DB Flyway 기록 읽기 전용 점검 (RPL-343)
+
+## 목적
+- Finance DEV DB의 `flyway_schema_history`(V1~V5, 모두 success=true, 기대 checksum 일치)를 읽기 전용으로 확인한다.
+- 다음 DB 마이그레이션을 검증할 때는 `finance-db-readonly-check.tf`의 `finance_expected`(기대값)와 쿼리 대상 스키마만 바꿔 재사용한다.
+- 이 PR은 파일만 추가한다. 기본값 꺼짐이라 merge해도 AWS 리소스가 생기지 않는다.
+
+## 재사용 판단
+- 선택: (a) 같은 root에 Finance 전용 파일을 따로 둔다 (`finance-db-readonly-check.tf`).
+- 이유: Core 파일을 일반화하면 Core의 게이트·쿼리·변수 이름을 건드려 Core 점검(platform-services #94, 테스트 18개)의 검증된 상태를 흔든다. 두 파일을 따로 두면 Core는 그대로이고, Finance는 쿼리·기대값·스키마 입력만 다르다.
+- 비용: 보안 그룹·태스크 정의·IAM 골격이 두 벌이 된다. 다음 DB 점검이 3개 이상 생기면 그때 공통 module로 뽑는다.
+
+## 리소스 (enabled = true 일 때)
+| 리소스 | 내용 |
+|---|---|
+| `aws_security_group.finance_db_check[0]` | 인바운드 없음. 이그레스는 443, DNS 53(UDP/TCP, VPC CIDR), DB 포트(DB 보안그룹 참조)만 |
+| `aws_cloudwatch_log_group.finance_db_check[0]` | `/ecs/dev-finance-db-readonly-check`, 기본 14일 |
+| `aws_iam_role.finance_db_check_execution[0]` | 실행 역할만. 태스크 역할 없음 (psql이 AWS API를 호출하지 않음) |
+| `aws_iam_role_policy.finance_db_check_execution[0]` | 문장 3개: SSM `GetParameters`(비밀번호 파라미터 1개), KMS `Decrypt`(SSM 경유만), 로그 쓰기(이 로그 그룹만) |
+| `aws_ecs_task_definition.finance_db_check[0]` | Fargate awsvpc, `family = dev-finance-db-readonly-check`, postgres:16-alpine digest 고정 |
+
+- 출력 `finance_db_readonly_check_task_family`: 비활성 시 null, 활성 시 `dev-finance-db-readonly-check`.
+- 출력 `finance_db_readonly_check_security_group_id`: 비활성 시 null.
+- 상시 서비스, 스케줄, 공개 경로는 없다. 공용 DB 설정과 기존 리소스는 바꾸지 않는다.
+
+## 입력 (`finance_db_readonly_check`, sensitive)
+- `schema_name`: Finance 스키마 이름 (소문자 식별자). 쿼리 대상이며 비활성 시 필요 없다.
+- `expected_db_user`: 전용 읽기 전용 DB 사용자 이름. 게이트가 세션 사용자와 같은지 확인한다.
+- `db_password_parameter_name`: SSM SecureString 파라미터 이름(`/`로 시작, ARN 아님). 값은 state에 들어가지 않는다.
+- 나머지(`vpc_id`, `vpc_cidr_ipv4`, `subnet_ids`, `db_security_group_id`, `db_host`, `db_name`, `db_port`, `image`, `execution_permissions_boundary_arn`, `log_retention_days`)는 Core 점검과 같다.
+
+## 점검 내용 (컨테이너 명령 순서)
+1. `wget`으로 RDS CA 번들을 받는다 (실패하면 중단).
+2. psql 1회 세션(`ON_ERROR_STOP=1`, `START TRANSACTION READ ONLY`, `lock_timeout` 3초, `statement_timeout` 30초).
+3. 게이트(`DO` 블록): 세션 사용자 = `expected_db_user`, 슈퍼유저·CREATEROLE·CREATEDB 없음, 역할 멤버십 0개, 스키마 USAGE와 `flyway_schema_history` SELECT 있음(없으면 실패), 스키마 소유 없음, CREATE 없음, 스키마 테이블·컬럼에 쓰기 권한 없음. 하나라도 어기면 중단한다.
+4. 쿼리 1개: `flyway_schema_history`를 `installed_rank` 순으로 읽고, 행마다 기대 목록(version·checksum·success=true)과 비교해 PASS/FAIL을 붙인다. 행 수와 distinct version 수가 기대 개수와 같아야 PASS다.
+5. 출력을 파일에 모아 `VERDICT=PASS`(psql 종료 0 + PASS 행 수 = 기대 개수 + FAIL 행 0개)이거나 `VERDICT=FAIL`(종료 코드 1)을 로그에 남긴다.
+- 출력에는 버전·checksum·success·PASS/FAIL만 나온다. 업무 데이터 행은 조회하지 않는다.
+
+## DB 사용자 생성 SQL (예시, 실제 이름은 자리표시자 대신 Owner가 정한다)
+```sql
+CREATE ROLE <readonly_user> LOGIN CONNECTION LIMIT 2;  -- 비밀번호는 시크릿 생성 절차로 설정 (SQL에 쓰지 않는다)
+ALTER ROLE <readonly_user> SET default_transaction_read_only = on;
+GRANT USAGE ON SCHEMA <schema_name> TO <readonly_user>;
+GRANT SELECT ON <schema_name>.flyway_schema_history TO <readonly_user>;
+```
+- 필요한 권한은 스키마 USAGE와 `flyway_schema_history` SELECT 두 가지다.
+- DB 접속(CONNECT)은 DB 기본 권한(PUBLIC)으로 이미 있는지 확인한다 (UNKNOWN). 없으면 `GRANT CONNECT ON DATABASE <db_name> TO <readonly_user>;`가 필요하다. 이 한 줄은 접속 권한이고, 위 두 권한 외의 쓰기·조회 권한이 아니다.
+- 권한을 더 주면 게이트가 실패한다. 게이트는 쓰기 권한이 있으면 실패하도록 되어 있다.
+
+## 비밀번호 파라미터
+- 이름 예: `/dev/finance/db-check/password` (실제 이름은 Owner가 정한다). SecureString으로 만들고, 값은 이 저장소·PR·로그에 쓰지 않는다.
+- 태스크는 ECS `secrets`로 `PGPASSWORD`에만 주입한다. 태스크 정의에는 값이 없다.
+
+## 실행 (Owner 승인 후에만, RunTask)
+```bash
+aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readonly-check --launch-type FARGATE \
+  --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<CHECK_SG_ID>],assignPublicIp=ENABLED}"
+```
+- 성공 기준: 종료 코드 0이고 로그에 `VERDICT=PASS`가 있다. 로그는 `aws logs tail /ecs/dev-finance-db-readonly-check --since 30m`.
+- `VERDICT=FAIL`, 게이트 실패, CA 다운로드 실패, 파라미터 읽기 실패는 모두 실패로 보고 중단한다.
+- 실행 권한(`ecs:RunTask`, `iam:PassRole`, 로그 읽기)은 Owner가 정한 범위로 따로 준다.
+
+## 자동 plan·apply 여부
+- `dev` push 시 자동 plan·apply는 이 root에 없다. `dev-platform-plan.yml`은 `environments/dev/platform/**` 등, `dev-shared-plan.yml`은 `environments/dev/shared/**` 변경에만 반응한다.
+- `terraform-validate.yml`은 PR에서 `release/platform` 루트의 fmt·validate·test를 돌린다 (AWS 자격증명 없음).
+
+## 검증 (이 PR)
+- `terraform fmt -check -recursive`: 통과.
+- `terraform init -backend=false`, `terraform validate`: 통과.
+- `terraform test` (mock provider, AWS 호출 없음): 전체 27개 통과 (contract 4개 + Core 14개 + Finance 9개).
+- 꺼진 상태(disabled) 리소스 0개와 출력 null: `disabled_creates_nothing`으로 확인 (plan 기준, 실제 `plan` 요약 0/0/0은 NOT_RUN).
+- 인바운드 0: 정적 확인 (파일에 `ingress` 블록과 인바운드 규칙 리소스가 없다). mock plan에서는 SG `ingress` 집합이 알려지지 않아 테스트로 단정하지 않는다.
+- NOT_RUN: 실제 AWS plan·apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 실제 기대 checksum 대조(DB 접속 필요).
