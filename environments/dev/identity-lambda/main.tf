@@ -21,7 +21,40 @@ locals {
   # The handoff is a BROWSER call (FE fetch POST with Authorization and JSON, credentials omit, so a cross-origin preflight is needed).
   # Evidence: platform-services DevAiDisconnectHttpConfiguration.java:62-83 (OPTIONS permitAll), DevAiDisconnectDynamoFlowTest.java:318-330, oh-my-ai-fe disconnect-handoff.ts:180-199.
   disconnect_route_keys = ["POST /api/v1/auth/dev-ai/disconnect/handoff", "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff"]
-  route_keys            = toset(concat(var.api_route_keys, var.disconnect_enabled ? local.disconnect_route_keys : []))
+
+  # Google signup confirm and connect confirm (RPL-557). The app serves them only while Google login is on. Browser calls, so each path has its preflight OPTIONS.
+  # Source: platform-services DevAiGoogleSignupController, DevAiConnectCodeController and the route list in docs/runbooks/dev-ai-auth-config.md.
+  google_route_keys = [
+    "GET /api/v1/auth/dev-ai/google/signup",
+    "OPTIONS /api/v1/auth/dev-ai/google/signup",
+    "POST /api/v1/auth/dev-ai/google/signup/confirm",
+    "OPTIONS /api/v1/auth/dev-ai/google/signup/confirm",
+    "POST /api/v1/auth/dev-ai/google/signup/disconnect-access",
+    "OPTIONS /api/v1/auth/dev-ai/google/signup/disconnect-access",
+    "POST /api/v1/auth/dev-ai/consent/email-code/request",
+    "OPTIONS /api/v1/auth/dev-ai/consent/email-code/request",
+    "POST /api/v1/auth/dev-ai/consent/email-code/confirm",
+    "OPTIONS /api/v1/auth/dev-ai/consent/email-code/confirm",
+  ]
+
+  # Password reset (RPL-631). Source: platform-services DevAiPasswordResetController.
+  password_reset_route_keys = [
+    "POST /api/v1/auth/dev-ai/password-reset/request",
+    "OPTIONS /api/v1/auth/dev-ai/password-reset/request",
+    "POST /api/v1/auth/dev-ai/password-reset/confirm",
+    "OPTIONS /api/v1/auth/dev-ai/password-reset/confirm",
+  ]
+
+  # The set key is the route key itself, so adding a feature never changes the address of an existing route.
+  route_keys = toset(concat(
+    var.api_route_keys,
+    var.disconnect_enabled ? local.disconnect_route_keys : [],
+    var.dev_ai_google.enabled ? local.google_route_keys : [],
+    var.dev_ai_password_reset.enabled ? local.password_reset_route_keys : [],
+  ))
+
+  # Blank counts as unset, the same as the app.
+  terms_set = try(trimspace(var.dev_ai_terms), "") != "" && try(trimspace(var.dev_ai_privacy_notice_version), "") != ""
 
   log_group = "/aws/lambda/${local.name}"
   log_arn   = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
@@ -84,7 +117,20 @@ locals {
     } : {}
   ) : {}
 
-  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env, local.google_env)
+  # Terms, disconnect audience and password reset (RPL-557, RPL-631). Every key is absent until its input is set, so the defaults change no environment.
+  signup_settings_env = local.devai_on ? merge(
+    local.terms_set ? {
+      PLATFORM_IDENTITY_DEVAIAUTH_TERMS                = var.dev_ai_terms
+      PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION = var.dev_ai_privacy_notice_version
+    } : {},
+    var.dev_ai_disconnect_audience != null ? { PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE = var.dev_ai_disconnect_audience } : {},
+    var.dev_ai_password_reset.enabled ? {
+      PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_ENABLED        = "true"
+      PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_DAILYMAILLIMIT = tostring(var.dev_ai_password_reset.daily_mail_limit)
+    } : {},
+  ) : {}
+
+  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env, local.google_env, local.signup_settings_env)
 
   secret_arns = concat(
     aws_secretsmanager_secret.devai_signing[*].arn,
@@ -376,6 +422,27 @@ resource "aws_lambda_function" "identity" {
     precondition {
       condition     = !var.dev_ai_google.enabled || (var.dev_ai_auth.consent_confirm_enabled && var.dev_ai_auth.fe_origin != null)
       error_message = "dev_ai_google.enabled needs dev_ai_auth.consent_confirm_enabled = true and dev_ai_auth.fe_origin set (the app fails at startup without the FE origin)."
+    }
+    # The app starts without terms but answers every signup with 503, so an open signup without terms is refused here.
+    precondition {
+      condition     = !(var.dev_ai_auth.enabled && var.dev_ai_signup_enabled) || local.terms_set
+      error_message = "dev_ai_signup_enabled = true needs dev_ai_terms and dev_ai_privacy_notice_version (without them the app answers every signup with 503)."
+    }
+    precondition {
+      condition     = !var.dev_ai_google.enabled || local.terms_set
+      error_message = "dev_ai_google.enabled needs dev_ai_terms and dev_ai_privacy_notice_version (the app fails at startup without them)."
+    }
+    precondition {
+      condition     = !var.dev_ai_google.enabled || var.dev_ai_disconnect_audience != null
+      error_message = "dev_ai_google.enabled needs dev_ai_disconnect_audience = devai-identity-disconnect (the app fails at startup without it)."
+    }
+    precondition {
+      condition     = var.dev_ai_disconnect_audience == null || !(var.dev_ai_google.enabled || var.disconnect_enabled) || var.dev_ai_auth.audience != var.dev_ai_disconnect_audience
+      error_message = "dev_ai_auth.audience must differ from dev_ai_disconnect_audience (the app fails at startup when they are equal)."
+    }
+    precondition {
+      condition     = !var.dev_ai_password_reset.enabled || var.dev_ai_auth.enabled
+      error_message = "dev_ai_password_reset.enabled needs dev_ai_auth.enabled = true (the reset runs inside the Dev AI auth app)."
     }
   }
 
