@@ -17,6 +17,41 @@ locals {
   task_role_name        = regex("[^/]+$", local.task_role_arn)
 }
 
+# RPL-649 secret boundary. Enforced only when secret_scope is set; null keeps the current plan.
+locals {
+  scope_on         = var.secret_scope != null
+  scope_prefix     = local.scope_on ? "${var.secret_scope.environment}/${var.secret_scope.service}/" : ""
+  scope_exceptions = local.scope_on ? keys(var.secret_scope.shared_exceptions) : []
+
+  # Declared = what containers name, plus the Tunnel token of the sidecar. Base ARN drops an ECS JSON-key suffix
+  # (name:key:: has 9 colon parts, the base has 7). SSM parameter ARNs have 6 parts and stay unchanged.
+  declared_secret_refs = concat(values(var.secrets), var.cloudflared == null ? [] : [var.cloudflared.token_secret_arn])
+  declared_bases       = [for r in local.declared_secret_refs : try(join(":", slice(split(":", r), 0, 7)), r)]
+  iam_bases            = [for r in local.execution_secret_arns : try(join(":", slice(split(":", r), 0, 7)), r)]
+
+  # Per declared base: exact exception, or in scope. Parts: arn:partition:service:region:account:resource...
+  # The path check is an exact-prefix match with a trailing slash ("dev/carelog/" is not "dev/carelog-x/"), plus
+  # a 6-character Secrets Manager suffix, no double slash, and no "." or ".." segment.
+  declared_in_scope = [for b in local.declared_bases : local.scope_on ? (
+    contains(local.scope_exceptions, b) ? true : (
+      try(split(":", b)[1], "") == "aws" &&
+      try(split(":", b)[3], "") == var.secret_scope.region &&
+      try(split(":", b)[4], "") == var.secret_scope.account_id &&
+      (
+        (try(split(":", b)[2], "") == "secretsmanager" && length(split(":", b)) == 7 && can(regex("^${local.scope_prefix}[A-Za-z0-9_+=./@-]+-[A-Za-z0-9]{6}$", try(split(":", b)[6], "")))) ||
+        (try(split(":", b)[2], "") == "ssm" && can(regex("^parameter/${local.scope_prefix}[A-Za-z0-9_./-]+$", try(join(":", slice(split(":", b), 5, length(split(":", b)))), ""))))
+      ) &&
+      !strcontains(b, "//") && !can(regex("/\\.\\.?(/|$)", b))
+    )
+  ) : true]
+
+  scope_all_ok = alltrue(local.declared_in_scope)
+  # Declared set and execution-role grant set must be identical (sidecar token included on both sides).
+  scope_sets_equal = length(setsubtract(toset(local.declared_bases), toset(local.iam_bases))) == 0 && length(setsubtract(toset(local.iam_bases), toset(local.declared_bases))) == 0
+  # The grant must name the base secret, not a JSON-key form.
+  iam_names_base = alltrue([for r in local.execution_secret_arns : r == try(join(":", slice(split(":", r), 0, 7)), r)])
+}
+
 # Address moves for roots that created these roles before the count was introduced (state moves, not replacements).
 moved {
   from = aws_iam_role.execution
@@ -162,7 +197,22 @@ resource "aws_ecs_task_definition" "baseline" {
       name = volume.value
     }
   }
-  lifecycle { create_before_destroy = true }
+  lifecycle {
+    create_before_destroy = true
+
+    precondition {
+      condition     = !local.scope_on || local.scope_all_ok
+      error_message = "A declared secret is outside secret_scope (other service or environment, account, region or partition, name rule, or not in shared_exceptions). Values are not shown."
+    }
+    precondition {
+      condition     = !local.scope_on || local.scope_sets_equal
+      error_message = "Execution role secret grants must equal the declared secrets (base ARNs, Tunnel token included). Extra or missing ARNs are rejected."
+    }
+    precondition {
+      condition     = !local.scope_on || local.iam_names_base
+      error_message = "Execution role grants must name the base secret ARN, without a JSON key suffix."
+    }
+  }
   container_definitions = jsonencode(concat([merge({
     name             = var.name
     image            = var.image

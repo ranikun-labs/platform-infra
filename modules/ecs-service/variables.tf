@@ -168,3 +168,36 @@ variable "existing_discovery_service_arn" {
   type        = string
   default     = null
 }
+
+# RPL-649: per-service secret boundary. Null keeps the current behaviour (plan warning only). Set: every declared secret
+# must be an exact ARN in this account, region and <environment>/<service>/ path, or an exact entry in shared_exceptions
+# with a reason, and the execution role grants must equal the declared set.
+variable "secret_scope" {
+  description = "Optional secret scope for this service. Account, region, environment and service name form the path <environment>/<service>/. shared_exceptions: exact base ARN -> reason (Owner list, shared secrets such as trusted-context keys or the gateway secret)."
+  type = object({
+    account_id        = string
+    region            = string
+    environment       = string
+    service           = string
+    shared_exceptions = optional(map(string), {})
+  })
+  default = null
+
+  validation {
+    condition = var.secret_scope == null ? true : (
+      can(regex("^[0-9]{12}$", var.secret_scope.account_id)) &&
+      can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.secret_scope.region)) &&
+      can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.secret_scope.environment)) &&
+      can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.secret_scope.service))
+    )
+    error_message = "secret_scope needs a 12-digit account id, a region, and lowercase environment and service names (no slash, wildcard or dot)."
+  }
+
+  validation {
+    condition = var.secret_scope == null ? true : alltrue([for arn, reason in var.secret_scope.shared_exceptions :
+      can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", arn)) &&
+      !can(regex("/\\.\\.?(/|$)", arn)) && !strcontains(arn, "//") && trimspace(reason) != ""
+    ])
+    error_message = "Each shared_exceptions key must be an exact Secrets Manager base ARN (no wildcard, no JSON key, no dot segment, no double slash), and each reason must be non-empty."
+  }
+}

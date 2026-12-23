@@ -76,6 +76,7 @@ locals {
 
 module "service" {
   source                                = "../../../modules/ecs-service"
+  secret_scope                          = var.secret_scope
   region                                = var.region
   name                                  = local.service_name
   cluster_arn                           = var.shared.cluster_arn

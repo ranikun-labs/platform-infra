@@ -104,6 +104,7 @@ locals {
 }
 module "gateway" {
   source                                = "../../../modules/ecs-service"
+  secret_scope                          = var.gateway_secret_scope
   region                                = var.aws_region
   name                                  = "${var.name_prefix}-gateway"
   cluster_arn                           = var.cluster_arn
@@ -137,6 +138,7 @@ module "gateway" {
 }
 module "core" {
   source                                = "../../../modules/ecs-service"
+  secret_scope                          = var.core_secret_scope
   region                                = var.aws_region
   name                                  = "${var.name_prefix}-core"
   cluster_arn                           = var.cluster_arn
