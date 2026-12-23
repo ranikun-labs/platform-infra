@@ -209,10 +209,22 @@ run "environment_name_not_on_allowlist_is_rejected" {
   variables {
     enabled                  = true
     environment_allowed_keys = ["FINANCE_DB_URL"]
-    environment              = { ENCRYPTION_KEY = "x" }
+    environment              = { FINANCE_UNLISTED_SETTING = "x" }
   }
 
   expect_failures = [aws_lambda_function.this]
+}
+
+run "encryption_key_name_is_rejected_by_name_check" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { ENCRYPTION_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
 }
 
 run "database_url_with_credentials_is_rejected_when_not_allowlisted" {
@@ -550,7 +562,7 @@ run "protected_refs_and_pool_reach_the_environment" {
   }
 
   assert {
-    condition     = aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE == "2" && aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE == "0"
+    condition     = aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE == "2" && aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE == "0" && aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT == "60000"
     error_message = "Pool size comes from db_pool_size; minimum idle is 0 so an idle instance holds no connection."
   }
   assert {
@@ -724,4 +736,143 @@ run "generated_name_in_environment_is_rejected" {
   }
 
   expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: reserved environment names are rejected even when no protected refs are set (red before fix).
+run "reserved_name_without_refs_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["APP_PROTECTED_VALUE_REFS"]
+    environment              = { APP_PROTECTED_VALUE_REFS = "x" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: pool names are reserved for every db_type, not only postgresql.
+run "reserved_pool_name_on_non_postgresql_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    environment_allowed_keys = ["SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE"]
+    environment              = { SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = "5" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: DynamoDB path has no VPC and no Hikari settings.
+run "dynamodb_path_is_non_vpc_without_hikari_env" {
+  command = apply
+
+  variables {
+    enabled                  = true
+    db_type                  = "dynamodb"
+    db_pool_size             = null
+    dynamodb_table_arns      = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/finance-dev-ledger"]
+    vpc_subnet_ids           = []
+    vpc_security_group_ids   = []
+    vpc_execution_policy_arn = null
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
+    error_message = "DynamoDB path must not attach a VPC."
+  }
+  assert {
+    condition     = length(try(aws_lambda_function.this[0].environment[0].variables, {})) == 0
+    error_message = "DynamoDB path must not generate Hikari or protected-value environment names."
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.dynamodb) == 1
+    error_message = "DynamoDB path must grant table access once."
+  }
+}
+
+# Review round 1: no database path is non-VPC and generates no environment names.
+run "none_path_is_non_vpc_and_generates_nothing" {
+  command = apply
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    db_pool_size             = null
+    vpc_subnet_ids           = []
+    vpc_security_group_ids   = []
+    vpc_execution_policy_arn = null
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
+    error_message = "No-database path must not attach a VPC."
+  }
+  assert {
+    condition     = length(try(aws_lambda_function.this[0].environment[0].variables, {})) == 0
+    error_message = "No-database path must generate no environment names."
+  }
+}
+
+# Round 2: credential-like names must be refused as plain environment even when on the allowlist.
+run "gateway_secret_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["GATEWAY_INTERNAL_SECRET"]
+    environment              = { GATEWAY_INTERNAL_SECRET = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "trusted_context_secret_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET"]
+    environment              = { FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "jwt_key_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["JWT_KEY"]
+    environment              = { JWT_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "jwt_signing_key_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["JWT_SIGNING_KEY"]
+    environment              = { JWT_SIGNING_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "db_password_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_PASSWORD"]
+    environment              = { FINANCE_DB_PASSWORD = "x" }
+  }
+
+  expect_failures = [var.environment]
 }

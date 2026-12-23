@@ -100,7 +100,7 @@ variable "snap_start" {
 }
 
 variable "alias_version" {
-  description = "Function version the live alias points to. Null means the latest published version. Set an older version number to roll back through the alias."
+  description = "Initial function version for the live alias, used only at first creation. Null means the latest published version. Later alias moves (including rollback) are done by the deploy procedure, which owns the alias after creation."
   type        = string
   default     = null
 }
@@ -110,7 +110,7 @@ variable "environment" {
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|password|private_key|credential|api_key)", k))])
+    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|passw|pwd|private_key|signing_key|credential|api_key|(^|_)key$)", k))])
     error_message = "environment names must not look like secrets. Names are checked here; values are not shown."
   }
   validation {

@@ -50,6 +50,9 @@ variables {
   vpc_security_group_ids    = ["sg-0bbb2222"]
   vpc_execution_policy_arn  = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
+  environment = {
+    FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/run/rds-ca.pem"
+  }
 }
 
 run "default_is_off" {
@@ -84,4 +87,53 @@ run "rejects_bad_account_id" {
   }
 
   expect_failures = [var.aws_account_id]
+}
+
+run "rejects_db_url_without_verify_full" {
+  command = plan
+
+  variables {
+    enabled     = true
+    environment = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=require&sslrootcert=/run/rds-ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_db_url_with_other_ca_path" {
+  command = plan
+
+  variables {
+    enabled     = true
+    environment = { FINANCE_DB_URL = "jdbc:postgresql://finance-db.example.internal:5432/finance?sslmode=verify-full&sslrootcert=/tmp/ca.pem" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "rejects_postgresql_without_db_url" {
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
+    environment           = {}
+  }
+
+  expect_failures = [terraform_data.db_url_contract]
+}
+
+run "default_off_with_no_db_url_creates_nothing" {
+  command = plan
+
+  variables {
+    enabled     = false
+    environment = {}
+  }
+
+  assert {
+    condition     = length(terraform_data.db_url_contract) == 0
+    error_message = "Default off must create no URL-gate resource."
+  }
 }

@@ -10,10 +10,6 @@ locals {
     "FINANCE_DB_APPLICATION_NAME",
     "FINANCE_SERVICE_NAME",
     "FINANCE_METRICS_ENVIRONMENT",
-    # Names the module generates. Listed so the allowlist is complete; values come from the module only.
-    "APP_PROTECTED_VALUE_REFS",
-    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE",
-    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE",
   ]
 }
 
@@ -51,4 +47,16 @@ module "product" {
   vpc_execution_policy_arn  = var.vpc_execution_policy_arn
   log_retention_days        = var.log_retention_days
   tags                      = var.tags
+}
+
+# PostgreSQL needs the verify-full URL. Counted only when enabled, so default-off still creates 0 resources.
+resource "terraform_data" "db_url_contract" {
+  count = var.enabled && var.db_type == "postgresql" ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = contains(keys(var.environment), "FINANCE_DB_URL")
+      error_message = "db_type postgresql needs FINANCE_DB_URL in environment (verify-full contract). The value is not shown."
+    }
+  }
 }
