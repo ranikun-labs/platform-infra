@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the one-shot Finance DB check for real against a throwaway PostgreSQL 16 (Docker, no AWS, no CI job).
-# Same method as finance-db-gate-repro.sh: `terraform plan` (offline, fake inputs) renders the task definition, and each
-# case runs its image, command and environment (including SESSION_SQL) as they are, on migrations applied by real Flyway.
+# `terraform plan` (offline, fake inputs) renders the task definition, and each case
+# runs its image, command and environment (including SESSION_SQL) as they are, on migrations applied by real Flyway.
 #
 # The admin is NOT a superuser. It imitates an RDS admin: LOGIN CREATEDB CREATEROLE, owner of the Finance objects, member of
 # a rds_superuser role that holds the predefined read and write roles. That membership is an ASSUMPTION: AWS does not
@@ -133,7 +133,7 @@ flyway base_created -schemas=finance
 
 # --- Cases.
 FAILS=0; N=0
-CA_URL=http://ca:8080/ca.pem; PASSWORD="$ADMIN_PW"; DBUSER=dev_admin; HOST=finance-db.local.test; RUN_SQL="$SESSION_SQL"; RUN_OPTIONS="-c default_transaction_read_only=on"
+CA_URL=http://ca:8080/ca.pem; PASSWORD="$ADMIN_PW"; DBUSER=dev_admin; HOST=finance-db.local.test; RUN_SQL="$SESSION_SQL"
 run_case() { # $1 = label, $2 = pass|fail, $3 = text the output must contain, $4 = base database, $5 = SQL before, $6 = SQL to undo role changes
   local label="$1" want="$2" text="$3" base="$4" before="${5:-}" undo="${6:-}" db rc out got=fail ok=MISMATCH start=$SECONDS
   N=$((N + 1)); db="case$N"
@@ -141,7 +141,7 @@ run_case() { # $1 = label, $2 = pass|fail, $3 = text the output must contain, $4
   [ -z "$before" ] || sql "$db" "$before" >/dev/null
   set +e
   out="$(docker run --rm --network "$ID" --env-file "$WORK/task.env" -e RDS_CA_URL="$CA_URL" -e PGDATABASE="$db" -e PGHOST="$HOST" \
-    -e PGUSER="$DBUSER" -e PGPASSWORD="$PASSWORD" -e PGOPTIONS="$RUN_OPTIONS" -e SESSION_SQL="$RUN_SQL" "$IMAGE" sh -c "$COMMAND" 2>&1)"
+    -e PGUSER="$DBUSER" -e PGPASSWORD="$PASSWORD" -e SESSION_SQL="$RUN_SQL" "$IMAGE" sh -c "$COMMAND" 2>&1)"
   rc=$?
   set -e
   [ -z "$undo" ] || sql "$db" "$undo" >/dev/null
@@ -170,6 +170,14 @@ run_case "BASELINE row instead of V1"                fail "1|1||t|FAIL" base "UP
 run_case "repeatable (no version) row added"         fail "6||7|t|FAIL" base "INSERT INTO $H SELECT 6,NULL,'x','SQL','R__x.sql',7,installed_by,installed_on,1,true FROM $H WHERE version='1'"
 run_case "only the schema row"                       fail "VERDICT=FAIL" base_created "DELETE FROM $H WHERE version IS NOT NULL"
 run_case "empty history table"                       fail "VERDICT=FAIL" base "TRUNCATE $H"
+echo "== look-alike operator in public"
+# "text = varchar" has no exact match in pg_catalog, so an exact one in public would be used for the version comparison.
+# This one says that version 9 is version 5. The history has 9 instead of 5, so an honest check must FAIL.
+FAKE="CREATE FUNCTION public.fake_eq(text, varchar) RETURNS boolean LANGUAGE sql IMMUTABLE AS
+  'SELECT \$1 OPERATOR(pg_catalog.=) \$2::text OR (\$1 OPERATOR(pg_catalog.=) ''5''::text AND \$2::text OPERATOR(pg_catalog.=) ''9''::text)';
+  CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = varchar, FUNCTION = public.fake_eq)"
+run_case "fake operator hides a wrong version"       fail "5|9|882677658|t|FAIL" base "UPDATE $H SET version='9' WHERE version='5'; $FAKE"
+run_case "fake operator, correct history"            pass "5|5|882677658|t|PASS" base "$FAKE"
 echo "== missing"
 run_case "schema missing"                            fail "missing: the schema does not exist in this database" base "DROP SCHEMA finance CASCADE"
 run_case "history table missing"                     fail "missing: flyway_schema_history does not exist in the schema" base "DROP TABLE $H"

@@ -150,111 +150,22 @@
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
 
-# DEV release/platform: Finance DB Flyway 기록 읽기 전용 점검 (RPL-343)
-
-## 목적
-- Finance DEV DB의 `flyway_schema_history`(V1~V5, 모두 success=true, 기대 checksum 일치)를 읽기 전용으로 확인한다.
-- 다음 DB 마이그레이션을 검증할 때는 `finance-db-readonly-check.tf`의 `finance_expected`(기대값)와 쿼리 대상 스키마만 바꿔 재사용한다.
-- 이 PR은 파일만 추가한다. 기본값 꺼짐이라 merge해도 AWS 리소스가 생기지 않는다.
-
-## 재사용 판단
-- 선택: (a) 같은 root에 Finance 전용 파일을 따로 둔다 (`finance-db-readonly-check.tf`).
-- 이유: Core 파일을 일반화하면 Core의 게이트·쿼리·변수 이름을 건드려 Core 점검(platform-services #94, 테스트 18개)의 검증된 상태를 흔든다. 두 파일을 따로 두면 Core는 그대로이고, Finance는 쿼리·기대값·스키마 입력만 다르다.
-- 비용: 보안 그룹·태스크 정의·IAM 골격이 두 벌이 된다. 다음 DB 점검이 3개 이상 생기면 그때 공통 module로 뽑는다.
-
-## 리소스 (enabled = true 일 때)
-| 리소스 | 내용 |
-|---|---|
-| `aws_security_group.finance_db_check[0]` | 인바운드 없음. 이그레스는 443, DNS 53(UDP/TCP, VPC CIDR), DB 포트(DB 보안그룹 참조)만 |
-| `aws_cloudwatch_log_group.finance_db_check[0]` | `/ecs/dev-finance-db-readonly-check`, 기본 14일 |
-| `aws_iam_role.finance_db_check_execution[0]` | 실행 역할만. 태스크 역할 없음 (psql이 AWS API를 호출하지 않음) |
-| `aws_iam_role_policy.finance_db_check_execution[0]` | 문장 3개: SSM `GetParameters`(비밀번호 파라미터 1개), KMS `Decrypt`(SSM 경유만), 로그 쓰기(이 로그 그룹만) |
-| `aws_ecs_task_definition.finance_db_check[0]` | Fargate awsvpc, `family = dev-finance-db-readonly-check`, postgres:16-alpine digest 고정 |
-
-- 출력 `finance_db_readonly_check_task_family`: 비활성 시 null, 활성 시 `dev-finance-db-readonly-check`.
-- 출력 `finance_db_readonly_check_security_group_id`: 비활성 시 null.
-- 상시 서비스, 스케줄, 공개 경로는 없다. 공용 DB 설정과 기존 리소스는 바꾸지 않는다.
-
-## 입력 (`finance_db_readonly_check`, sensitive)
-- `schema_name`: Finance 스키마 이름 (소문자 식별자). 쿼리 대상이며 비활성 시 필요 없다.
-  - finance-harness-be는 스키마와 기록 표 이름을 따로 설정하지 않는다. 표 이름은 Flyway 기본값 `flyway_schema_history`이고, 스키마는 접속 주소·DB 사용자의 기본 스키마를 따른다(PostgreSQL 기본값은 `public`). 실제 DEV 값은 접속 설정에서 확인해 넣는다 (UNKNOWN).
-- `expected_db_user`: 전용 읽기 전용 DB 사용자 이름. 게이트가 세션 사용자와 같은지 확인한다.
-- `db_password_parameter_name`: SSM SecureString 파라미터 이름(`/`로 시작, ARN 아님). 값은 state에 들어가지 않는다.
-- 나머지(`vpc_id`, `vpc_cidr_ipv4`, `subnet_ids`, `db_security_group_id`, `db_host`, `db_name`, `db_port`, `image`, `execution_permissions_boundary_arn`, `log_retention_days`)는 Core 점검과 같다.
-
-## 점검 내용 (컨테이너 명령 순서)
-1. 점검 대상(`TARGET` host·db·schema·user)을 한 줄 출력한다. 비밀번호는 출력하지 않는다. 이어서 `wget`으로 RDS CA 번들을 받는다 (실패하면 중단).
-2. psql 1회 세션(`ON_ERROR_STOP=1`, `START TRANSACTION READ ONLY`, 접속 대기 60초, `lock_timeout` 3초, `statement_timeout` 30초).
-3. 게이트(`DO` 블록): 세션 사용자 = `expected_db_user`, 슈퍼유저·CREATEROLE·CREATEDB 없음, 역할 멤버십 0개, 스키마 USAGE와 `flyway_schema_history` SELECT 있음(없으면 실패), 스키마 소유 없음, CREATE 없음, 스키마 테이블·컬럼에 쓰기 권한 없음. 하나라도 어기면 중단한다.
-4. 쿼리 1개: `flyway_schema_history`를 `installed_rank` 순으로 읽고, 행마다 기대 목록(version·checksum·success=true)과 비교해 PASS/FAIL을 붙인다. 행 수와 distinct version 수가 기대 개수와 같아야 PASS다.
-   - Flyway가 스키마를 직접 만들었으면 버전 없는 첫 행(type=SCHEMA, rank 0, checksum 없음)이 하나 있다. 이 행만 `SCHEMA`로 출력하고 개수에서 뺀다. 버전이 없는 다른 행(반복 실행 스크립트, 기준선 등)은 FAIL이다.
-5. 출력을 파일에 모아 `VERDICT=PASS`(psql 종료 0 + PASS 행 수 = 기대 개수 + FAIL 행 0개)이거나 `VERDICT=FAIL`(종료 코드 1)을 로그에 남긴다.
-- 출력에는 점검 대상 한 줄과 rank·버전·checksum·success·판정(PASS/FAIL/SCHEMA)만 나온다. 업무 데이터 행은 조회하지 않는다.
-
-## DB 사용자 생성 SQL (예시, 실제 이름은 자리표시자 대신 Owner가 정한다)
-```sql
-CREATE ROLE <readonly_user> LOGIN CONNECTION LIMIT 2;  -- 비밀번호는 시크릿 생성 절차로 설정 (SQL에 쓰지 않는다)
-ALTER ROLE <readonly_user> SET default_transaction_read_only = on;
-GRANT USAGE ON SCHEMA <schema_name> TO <readonly_user>;
-GRANT SELECT ON <schema_name>.flyway_schema_history TO <readonly_user>;
-```
-- 필요한 권한은 스키마 USAGE와 `flyway_schema_history` SELECT 두 가지다.
-- 이 SQL로 만든 사용자가 PostgreSQL 16의 기본 권한(PUBLIC 포함)에서 점검을 통과하는 것은 재현 스크립트로 확인했다. 실제 DB의 권한은 다를 수 있다.
-- DB 접속(CONNECT)은 DB 기본 권한(PUBLIC)으로 이미 있는지 확인한다 (UNKNOWN). 없으면 `GRANT CONNECT ON DATABASE <db_name> TO <readonly_user>;`가 필요하다. 이 한 줄은 접속 권한이고, 위 두 권한 외의 쓰기·조회 권한이 아니다.
-- 권한을 더 주면 게이트가 실패한다. 게이트는 쓰기 권한이 있으면 실패하도록 되어 있다.
-
-## 비밀번호 파라미터
-- 이름 예: `/dev/finance/db-check/password` (실제 이름은 Owner가 정한다). SecureString으로 만들고, 값은 이 저장소·PR·로그에 쓰지 않는다.
-- 태스크는 ECS `secrets`로 `PGPASSWORD`에만 주입한다. 태스크 정의에는 값이 없다.
-
-## 순서 (단계마다 Owner 승인)
-1. **DB 사용자 생성**: 위 SQL로 읽기 전용 사용자를 만들고 비밀번호를 SSM 파라미터에 넣는다.
-2. **Apply**: 켜는 plan이 추가 9, 변경 0, 삭제 0일 때만 적용한다. 다르면 중단하고 보고한다.
-3. **DB 접근 허용**: Finance 서비스의 기존 보안그룹이 이미 DB에 허용돼 있으면, RunTask에 점검 보안그룹 대신 그 보안그룹을 넘겨 공용 변경을 생략할 수 있다. 아니면 shared 루트의 `database_ingress_security_group_ids`에 점검 보안그룹 허용 규칙 1개가 필요하다. 실제 허용 여부는 UNKNOWN이다.
-4. **실행 1회**: 아래 RunTask를 한 번 실행하고 로그로 판정한다.
-
-## 실행 (Owner 승인 후에만, RunTask)
-```bash
-aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readonly-check --launch-type FARGATE \
-  --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<CHECK_SG_ID>],assignPublicIp=ENABLED}"
-```
-- 성공 기준: 종료 코드 0이고 로그에 `VERDICT=PASS`가 있다. 로그는 `aws logs tail /ecs/dev-finance-db-readonly-check --since 30m`.
-- 성공으로 보려면 로그 첫 줄 `TARGET host=… db=… schema=… user=…`의 host·db·schema가 Finance 앱의 실제 접속 설정과 같아야 한다. 다르면 다른 DB를 본 것이므로 PASS여도 인정하지 않는다. user는 점검 전용 사용자다.
-- 접속 시간 초과(60초)의 원인은 둘 중 하나다: DB가 멈췄다가 깨어나는 중이거나, 보안그룹이 막고 있다.
-- `VERDICT=FAIL`, 게이트 실패, CA 다운로드 실패, 파라미터 읽기 실패는 모두 실패로 보고 중단한다.
-- 실행 권한(`ecs:RunTask`, `iam:PassRole`, 로그 읽기)은 Owner가 정한 범위로 따로 준다.
-
-## 자동 plan·apply 여부
-- `dev` push 시 자동 plan·apply는 이 root에 없다. `dev-platform-plan.yml`은 `environments/dev/platform/**` 등, `dev-shared-plan.yml`은 `environments/dev/shared/**` 변경에만 반응한다.
-- `terraform-validate.yml`은 PR에서 `release/platform` 루트의 fmt·validate·test를 돌린다 (AWS 자격증명 없음).
-
-## 검증 (이 PR)
-- `terraform fmt -check -recursive`: 통과.
-- `terraform init -backend=false`, `terraform validate`: 통과.
-- `terraform test` (mock provider, AWS 호출 없음): 전체 27개 통과 (contract 4개 + Core 14개 + Finance 9개).
-- 실제 PostgreSQL 16 재현 (`tests/finance-db-gate-repro.sh`, 로컬 Docker, AWS 호출 없음, CI에는 없음): 43개 경우 모두 기대와 일치 (mismatches 0).
-  - terraform이 만든 태스크 정의에서 이미지·명령·SQL을 그대로 꺼내 실행하고, V1~V5는 실제 Flyway로 적용한다.
-  - 로컬에서 바꾼 것: CA 파일은 로컬 HTTP 서버에서 받고(HTTPS 다운로드는 확인 범위 밖), DB 인증서는 임시로 만든 것이다. DB 연결의 `verify-full` 검사는 그대로 동작한다.
-  - 접속에 15초가 걸리는 경우도 통과한다. Aurora가 깨어나는 상황을 로컬에서 흉내 낸 것이다.
-  - 실행: `FINANCE_MIGRATIONS_DIR=<finance-harness-be>/src/main/resources/db/migration bash tests/finance-db-gate-repro.sh`
-- 꺼진 상태(disabled) 리소스 0개와 출력 null: `disabled_creates_nothing`으로 확인 (plan 기준, 실제 `plan` 요약 0/0/0은 NOT_RUN).
-- 인바운드 0: 정적 확인 (파일에 `ingress` 블록과 인바운드 규칙 리소스가 없다). mock plan에서는 SG `ingress` 집합이 알려지지 않아 테스트로 단정하지 않는다.
-- NOT_RUN: 실제 AWS plan·apply, 실제 DEV DB 연결과 checksum 대조, 실제 RunTask, 실제 RDS CA 번들 다운로드.
-
-# DEV release/platform: Finance DB Flyway 기록 1회 점검, DB 사용자 없이 (RPL-343)
+# DEV release/platform: Finance DB Flyway 기록 1회 점검 (RPL-343)
 
 ## 목적과 조건
-- 위 "Flyway 기록 읽기 전용 점검"과 같은 질문을 DB 사용자를 새로 만들지 않고 한 번 확인한다 (`finance-db-oneshot-check.tf`).
-- **"최소 읽기 권한"과 다른 점**: 기존 공용 DEV 관리자 비밀로 접속한다. 이 계정은 쓰기도 할 수 있다. 그래서 켜기와 실행은 Owner가 이 차이를 알고 승인한 뒤에만 한다.
+- Finance DEV DB의 `flyway_schema_history`(V1~V5, 모두 success=true, 기대 checksum 일치)를 한 번 확인한다 (`finance-db-oneshot-check.tf`).
+- **"최소 읽기 권한"과 다른 점**: DB 사용자를 새로 만들지 않고 기존 공용 DEV 관리자 비밀로 접속한다. 이 계정은 쓰기도 할 수 있다. 그래서 켜기와 실행은 Owner가 이 차이를 알고 승인한 뒤에만 한다.
+- **Finance 실행 역할이 이미 이 비밀을 읽을 수 있을 때만 진행한다.** 이 조회 때문에 역할 권한이나 권한 경계를 새로 주지 않는다. 읽을 수 없으면 중단하고 보고한다.
 - 기본값은 꺼짐이고, 꺼져 있으면 리소스가 0개다. 켜면 태스크 정의 1개만 생긴다. 새 역할·보안그룹·로그 그룹·비밀은 만들지 않는다.
 
-## 쓰기를 막는 두 겹
+## 안전 장치
 1. 읽기 전용 트랜잭션: `START TRANSACTION READ ONLY`. 세션 기본값도 읽기 전용이다.
 2. 권한 낮추기: 접속 직후 `SET LOCAL ROLE pg_read_all_data`로 바꾼다. 이후에는 읽기 권한만 있다.
-- 둘 중 하나라도 확인되지 않으면 조회하지 않고 `VERDICT=FAIL`로 끝난다. 관리자 권한으로 계속하는 대체 경로는 없다.
+3. 검색 경로 고정: `search_path=pg_catalog`. 다른 스키마에 만들어 둔 같은 이름의 함수나 연산자가 결과를 꾸미지 못한다.
+4. 이미지 고정: 관리자 비밀을 받는 이미지는 코드에 digest로 고정돼 있고 입력으로 바꿀 수 없다.
+- 1과 2 중 하나라도 확인되지 않으면 조회하지 않고 `VERDICT=FAIL`로 끝난다. 관리자 권한으로 계속하는 대체 경로는 없다.
 - RDS 관리자가 `pg_read_all_data`로 바꿀 수 있는지는 AWS 문서에서 확인하지 못했다 (UNKNOWN). 거부되면 `permission denied to set role "pg_read_all_data"`로 실패한다. 이때 SQL을 고쳐 다시 실행하지 말고 Owner에게 보고한다.
-- `pg_read_all_data`는 모든 표를 읽을 수 있는 역할이다. 조회 대상을 `flyway_schema_history` 하나로 제한하는 것은 권한이 아니라 고정된 SQL이다.
-- 두 겹 모두 SQL이 고정돼 있다는 전제에 기댄다. SQL 변경은 권한 변경과 같은 깊이로 검수한다.
+- `pg_read_all_data`는 모든 표를 읽을 수 있는 역할이다. 조회 대상을 `flyway_schema_history` 하나로 제한하는 것은 권한이 아니라 고정된 SQL이다. SQL과 이미지 변경은 권한 변경과 같은 깊이로 검수한다.
 
 ## 입력 (`finance_db_oneshot_check`, sensitive)
 - `db_host`, `db_name`, `schema_name`: Finance 앱의 실제 접속 설정과 같은 값.
@@ -262,18 +173,33 @@ aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-readon
 - `execution_role_arn`, `log_group_name`: 기존 Finance 실행 역할과 로그 그룹만 받는다.
 - `security_group_id`: 이미 DB에 허용된 Finance 보안그룹. RunTask에 넘길 값이다.
 
-## 실행 (Owner 승인 후에만, 1회)
-```bash
-aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-finance-db-oneshot-check --launch-type FARGATE --count 1 \
-  --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<FINANCE_SG_ID>],assignPublicIp=ENABLED}"
-```
+## 순서 (Owner 승인 후에만)
+1. **켜기**: `finance_db_oneshot_check_enabled = true`. plan이 추가 1, 변경 0, 삭제 0일 때만 적용한다.
+2. **실행 1회**: 출력된 태스크 정의 ARN을 그대로 쓴다. 이름(family)만 쓰면 다른 revision이 실행될 수 있다.
+   ```bash
+   terraform output -json finance_db_oneshot_check_run   # task_definition, security_group_id
+   aws ecs run-task --cluster <DEV_CLUSTER> --task-definition <출력된 태스크 정의 ARN> --launch-type FARGATE --count 1 \
+     --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<출력된 보안그룹 ID>],assignPublicIp=ENABLED}"
+   ```
+   `--overrides`로 명령이나 환경변수를 바꾸지 않는다.
+3. **종료 확인**: 태스크가 `STOPPED`인지 확인하고 종료 코드와 로그를 저장한다. 태스크 정의를 해제해도 이미 도는 태스크는 멈추지 않으므로 끄기보다 먼저 한다.
+   ```bash
+   aws ecs describe-tasks --cluster <DEV_CLUSTER> --tasks <태스크 ARN> --query 'tasks[0].{status:lastStatus,exit:containers[0].exitCode,reason:stoppedReason}'
+   ```
+4. **끄기**: `finance_db_oneshot_check_enabled = false`. plan이 추가 0, 변경 0, 삭제 1(이 태스크 정의)일 때만 적용한다. DB에는 되돌릴 것이 없다.
+5. **해제 확인**: 결과가 `INACTIVE`여야 끝이다.
+   ```bash
+   aws ecs describe-task-definition --task-definition <출력된 태스크 정의 ARN> --query taskDefinition.status
+   ```
+- 켤 때나 끌 때 plan에 다른 변경이 하나라도 보이면 적용하지 않고 멈춘다.
+
+## 결과 읽기
 - 로그: `/ecs/ranikun-finance-dev-api`의 `db-oneshot-check/` 스트림.
-- 성공 기준: 종료 코드 0, `VERDICT=PASS`, 첫 줄 `TARGET`의 host·db·schema가 Finance 앱의 실제 접속 설정과 같다.
+- 성공 기준: 종료 코드 0, `VERDICT=PASS`, 첫 줄 `TARGET`의 host·db·schema가 Finance 앱의 실제 접속 설정과 같다. 다르면 PASS여도 인정하지 않는다.
 - `missing:`은 스키마나 표가 없다는 뜻이고, `gate:`는 안전 조건이 맞지 않아 멈췄다는 뜻이다. 접속 시간 초과(60초)는 DB가 깨어나는 중이거나 보안그룹이 막은 것이다.
-- `--overrides`로 명령이나 환경변수를 바꿔 실행하지 않는다.
-- 되돌리기: `finance_db_oneshot_check_enabled = false`로 적용하면 태스크 정의가 해제된다. DB에는 되돌릴 것이 없다.
+- 로그를 PR·Jira 등에 옮길 때는 host와 사용자 이름을 가린다. `TARGET` 줄에 host가, 접속·인증 오류 문구에 host와 사용자 이름이 나올 수 있다.
 
 ## 검증
-- `terraform test`: 전체 34개 통과 (기존 27개 + 1회 점검 7개).
-- 실제 PostgreSQL 16 재현 (`tests/finance-db-oneshot-repro.sh`, 로컬 Docker, CI에는 없음): 35개 경우 모두 기대와 일치. superuser가 아니라 RDS 관리자와 비슷하게 만든 계정을 썼고, 그 계정의 역할 구성은 가정이다.
+- `terraform test`: 전체 26개 통과.
+- 실제 PostgreSQL 16 재현 (`tests/finance-db-oneshot-repro.sh`, 로컬 Docker, CI에는 없음): 37개 경우 모두 기대와 일치. superuser가 아니라 RDS 관리자와 비슷하게 만든 계정을 썼고, 그 계정의 역할 구성은 가정이다.
 - NOT_RUN: 실제 AWS plan·apply, RunTask, 실제 DB 접속, 실제 RDS에서의 역할 전환.
