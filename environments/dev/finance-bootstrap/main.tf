@@ -414,5 +414,9 @@ resource "aws_service_discovery_service" "finance" {
   }
   health_check_custom_config {}
   tags = { Owner = local.owner, ManagedBy = "terraform-bootstrap" }
-  lifecycle { prevent_destroy = true }
+  lifecycle {
+    prevent_destroy = true
+    # AWS returns no health_check_custom_config for this service, so the empty block above would force a replacement on every plan.
+    ignore_changes = [health_check_custom_config]
+  }
 }
