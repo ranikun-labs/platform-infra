@@ -7,8 +7,9 @@
 #
 # This task WRITES to the shared DEV database with the admin credential. What limits it:
 #   1. One transaction. Any error or failed check rolls everything back. There is no retry and no "alter if it exists".
-#   2. After the grants, the role's effective privileges (own, PUBLIC and column level) must equal the list below exactly.
-#      PostgreSQL only warns when a grant has no effect, so the grants alone prove nothing.
+#   2. After the grants, the role's effective privileges (own, PUBLIC and column level) must equal the list below exactly,
+#      and it may reach no sequence and no SECURITY DEFINER function (that runs with its owner's rights) outside the system
+#      schemas. PostgreSQL only warns when a grant has no effect, so the grants alone prove nothing.
 #   3. The password is set with \password: psql sends a hash, so the server log never gets the clear value.
 #   4. The SQL and the image are fixed here, not inputs. Review a change to either like a privilege change.
 
@@ -48,8 +49,8 @@ variable "finance_runtime_db_role" {
     error_message = "admin_secret_arn must be the exact base ARN of ranikun/dev/shared-db-admin in this account and region (no JSON-key or version suffix)."
   }
   validation {
-    condition     = var.finance_runtime_db_role.runtime_secret_arn == "" || can(regex("^arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:ranikun/dev/finance/db-app-[A-Za-z0-9]{6}$", var.finance_runtime_db_role.runtime_secret_arn))
-    error_message = "runtime_secret_arn must be the exact base ARN of ranikun/dev/finance/db-app in this account and region (no JSON-key or version suffix)."
+    condition     = var.finance_runtime_db_role.runtime_secret_arn == "" || can(regex("^arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:ranikun/dev/finance/db-runtime-[A-Za-z0-9]{6}$", var.finance_runtime_db_role.runtime_secret_arn))
+    error_message = "runtime_secret_arn must be the exact base ARN of ranikun/dev/finance/db-runtime in this account and region (no JSON-key or version suffix)."
   }
   validation {
     condition     = contains(["", "arn:aws:iam::${var.aws_account_id}:role/ranikun-finance-dev-api-execution"], var.finance_runtime_db_role.execution_role_arn)
@@ -120,6 +121,14 @@ locals {
       diff AS (
         SELECT 'missing ' || priv || ' on ' || tab AS d FROM (SELECT * FROM expected EXCEPT SELECT * FROM actual) m
         UNION ALL SELECT 'unexpected ' || priv || ' on ' || tab FROM (SELECT * FROM actual EXCEPT SELECT * FROM expected) u
+        UNION ALL SELECT 'unexpected use of sequence ' || n.nspname || '.' || c.relname
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' AND has_schema_privilege('${local.finance_role_name}', n.oid, 'USAGE')
+          AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('${local.finance_role_name}', c.oid, 'USAGE, SELECT, UPDATE') ELSE false END
+        UNION ALL SELECT 'unexpected EXECUTE on SECURITY DEFINER ' || f.oid::regprocedure
+        FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+        WHERE f.prosecdef AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+          AND has_schema_privilege('${local.finance_role_name}', n.oid, 'USAGE') AND has_function_privilege('${local.finance_role_name}', f.oid, 'EXECUTE')
       )
       SELECT string_agg(d, '; ' ORDER BY d) INTO bad FROM diff;
       IF bad IS NOT NULL THEN RAISE EXCEPTION 'check: privileges differ: %', bad; END IF;

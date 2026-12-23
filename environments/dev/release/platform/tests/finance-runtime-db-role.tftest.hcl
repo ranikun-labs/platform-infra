@@ -38,7 +38,7 @@ run "role_create_is_one_task_with_exact_grants" {
       db_host            = "finance-db.internal.example"
       db_name            = "app"
       admin_secret_arn   = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf"
+      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf"
       execution_role_arn = "arn:aws:iam::123456789012:role/ranikun-finance-dev-api-execution"
       log_group_name     = "/ecs/ranikun-finance-dev-api"
       security_group_id  = "sg-0123456789abcdef0"
@@ -53,7 +53,7 @@ run "role_create_is_one_task_with_exact_grants" {
     error_message = "The grants are exactly this list: a change here is a privilege change."
   }
   assert {
-    condition     = { for s in jsondecode(aws_ecs_task_definition.finance_runtime_db_role[0].container_definitions)[0].secrets : s.name => s.valueFrom } == { PGUSER = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf:username::", PGPASSWORD = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf:password::", RUNTIME_USER = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf:username::", RUNTIME_PASSWORD = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf:password::" } && startswith(jsondecode(aws_ecs_task_definition.finance_runtime_db_role[0].container_definitions)[0].image, "postgres@sha256:")
+    condition     = { for s in jsondecode(aws_ecs_task_definition.finance_runtime_db_role[0].container_definitions)[0].secrets : s.name => s.valueFrom } == { PGUSER = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf:username::", PGPASSWORD = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf:password::", RUNTIME_USER = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf:username::", RUNTIME_PASSWORD = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf:password::" } && startswith(jsondecode(aws_ecs_task_definition.finance_runtime_db_role[0].container_definitions)[0].image, "postgres@sha256:")
     error_message = "Credentials come from the two secrets only, and the image is pinned."
   }
 }
@@ -86,7 +86,7 @@ run "role_rejects_unknown_action" {
       db_host            = "finance-db.internal.example"
       db_name            = "app"
       admin_secret_arn   = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf"
+      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf"
       execution_role_arn = "arn:aws:iam::123456789012:role/ranikun-finance-dev-api-execution"
       log_group_name     = "/ecs/ranikun-finance-dev-api"
       security_group_id  = "sg-0123456789abcdef0"
@@ -103,7 +103,7 @@ run "role_rejects_another_admin_secret" {
       db_host            = "finance-db.internal.example"
       db_name            = "app"
       admin_secret_arn   = "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-AbCdEf"
-      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf"
+      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf"
       execution_role_arn = "arn:aws:iam::123456789012:role/ranikun-finance-dev-api-execution"
       log_group_name     = "/ecs/ranikun-finance-dev-api"
       security_group_id  = "sg-0123456789abcdef0"
@@ -129,6 +129,14 @@ run "role_rejects_admin_secret_as_runtime_secret" {
   expect_failures = [var.finance_runtime_db_role]
 }
 
+run "role_rejects_the_unknown_db_app_secret" {
+  command = plan
+  variables {
+    finance_runtime_db_role = { runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf" }
+  }
+  expect_failures = [var.finance_runtime_db_role]
+}
+
 run "role_rejects_another_execution_role" {
   command = plan
   variables {
@@ -137,7 +145,7 @@ run "role_rejects_another_execution_role" {
       db_host            = "finance-db.internal.example"
       db_name            = "app"
       admin_secret_arn   = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf"
+      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf"
       execution_role_arn = "arn:aws:iam::123456789012:role/other"
       log_group_name     = "/ecs/ranikun-finance-dev-api"
       security_group_id  = "sg-0123456789abcdef0"
@@ -154,7 +162,7 @@ run "role_rejects_sql_in_db_name" {
       db_host            = "finance-db.internal.example"
       db_name            = "app; DROP ROLE x"
       admin_secret_arn   = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/shared-db-admin-AbCdEf"
-      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-app-AbCdEf"
+      runtime_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ranikun/dev/finance/db-runtime-AbCdEf"
       execution_role_arn = "arn:aws:iam::123456789012:role/ranikun-finance-dev-api-execution"
       log_group_name     = "/ecs/ranikun-finance-dev-api"
       security_group_id  = "sg-0123456789abcdef0"
