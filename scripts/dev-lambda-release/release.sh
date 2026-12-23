@@ -23,6 +23,7 @@ EXPECTED_SHA256="${EXPECTED_SHA256:-}"
 ARTIFACT_BUCKET="${ARTIFACT_BUCKET:-}"
 [[ "$ARTIFACT_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "artifact bucket name is invalid"
 [[ "${AWS_REGION:-}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS region is invalid"
+[[ "$(basename "$ZIP_PATH")" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || die "zip file name must match ^[A-Za-z0-9._-]+\\.zip$"
 verify_zip "$ZIP_PATH" "$EXPECTED_SHA256"
 B64="$(hex_to_b64 "$EXPECTED_SHA256")"
 KEY="${LAMBDA_RELEASE_KEY_PREFIX}/${PRODUCT}/${TEST_SHA}/${EXPECTED_SHA256}.zip"
@@ -102,10 +103,17 @@ if verify_live "$NEW_VERSION" "$B64"; then
   info "RELEASED: alias $LAMBDA_RELEASE_ALIAS -> $NEW_VERSION (previous $PREV_VERSION)"
   exit 0
 fi
-echo "FAIL: post-switch check failed; reverting alias to $PREV_VERSION" >&2
-if rollback_to "$PREV_VERSION"; then
-  echo "FAIL: release reverted; alias $LAMBDA_RELEASE_ALIAS is back at $PREV_VERSION" >&2
-  exit 1
-fi
-echo "FAIL: release failed and the revert also failed. Manual action required." >&2
-exit 2
+echo "FAIL: post-switch check failed; reverting only if the alias is still at $NEW_VERSION" >&2
+rc=0
+rollback_to "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+case "$rc" in
+  0)
+    echo "FAIL: release reverted; alias $LAMBDA_RELEASE_ALIAS is back at $PREV_VERSION" >&2
+    exit 1 ;;
+  3)
+    echo "FAIL: alias is at $ALIAS_VERSION, not the version this run published. Not touched. Manual check required." >&2
+    exit 2 ;;
+  *)
+    echo "FAIL: release failed and the revert also failed. Manual action required." >&2
+    exit 2 ;;
+esac

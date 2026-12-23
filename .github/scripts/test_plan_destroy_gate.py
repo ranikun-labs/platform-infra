@@ -72,8 +72,8 @@ def run_has_changes(plan):
 
 
 def dev_files():
-    """Every workflow and action file that belongs to the DEV Terraform path, plus the ECS release workflow."""
-    paths = [CALLERS["shared"], CALLERS["platform"], APPLY, ACTION, WORKFLOWS / "dev-ecs-release.yml"]
+    """Every workflow and action file that belongs to the DEV Terraform path, plus the ECS and Lambda release workflows."""
+    paths = [CALLERS["shared"], CALLERS["platform"], APPLY, ACTION, WORKFLOWS / "dev-ecs-release.yml", WORKFLOWS / "dev-lambda-release.yml"]
     return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
 
 

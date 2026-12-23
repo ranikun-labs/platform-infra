@@ -27,7 +27,7 @@ if [[ "$PREV_VERSION" == "$TARGET" ]]; then
   exit 0
 fi
 info "alias $LAMBDA_RELEASE_ALIAS: $PREV_VERSION -> $TARGET"
-if rollback_to "$TARGET"; then
+if rollback_to "$TARGET" ""; then
   info "ROLLED BACK: alias $LAMBDA_RELEASE_ALIAS -> $TARGET (was $PREV_VERSION)"
   exit 0
 fi
