@@ -1,0 +1,83 @@
+# RPL-643 root contract tests (mock provider, no AWS calls). Module internals are covered in modules/product-lambda/tests.
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::111122223333:role/ranikun-carelog-dev-lambda-exec"
+    }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      arn     = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-carelog-dev-lambda"
+      version = "1"
+    }
+  }
+  mock_resource "aws_lambda_alias" {
+    defaults = {
+      arn        = "arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-carelog-dev-lambda:live"
+      invoke_arn = "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:ranikun-carelog-dev-lambda:live/invocations"
+    }
+  }
+  mock_resource "aws_apigatewayv2_api" {
+    defaults = {
+      id            = "abc123"
+      execution_arn = "arn:aws:execute-api:ap-northeast-2:111122223333:abc123"
+      api_endpoint  = "https://abc123.execute-api.ap-northeast-2.amazonaws.com"
+    }
+  }
+  mock_resource "aws_apigatewayv2_integration" {
+    defaults = {
+      id = "int123"
+    }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/ranikun-carelog-dev-lambda"
+    }
+  }
+}
+
+variables {
+  aws_account_id            = "111122223333"
+  artifact_s3_bucket        = "artifact-bucket"
+  artifact_s3_key           = "carelog/app.zip"
+  artifact_source_code_hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-execution"
+  reserved_concurrency      = 10
+  db_connection_limit       = 20
+  route_keys                = ["GET /api/v1/carelog/health"]
+  gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
+}
+
+run "default_is_off" {
+  command = plan
+
+  assert {
+    condition     = output.function_name == null && output.alias_arn == null && output.api_endpoint == null && output.gateway_invoke_policy_json == null
+    error_message = "Default enabled = false must create nothing (null outputs)."
+  }
+}
+
+run "enabled_names_the_carelog_function" {
+  command = apply
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf"]
+  }
+
+  assert {
+    condition     = output.function_name == "ranikun-carelog-dev-lambda"
+    error_message = "Carelog root must name ranikun-carelog-dev-lambda."
+  }
+}
+
+run "rejects_bad_account_id" {
+  command = plan
+
+  variables {
+    aws_account_id = "not-an-account"
+  }
+
+  expect_failures = [var.aws_account_id]
+}

@@ -1,0 +1,33 @@
+# Finance Lambda root (RPL-643). Parallel to ECS finance (not replacing it). Off by default: enabled = false creates 0 resources.
+# Separate state key from dev/finance. This root never touches the ECS service, shared, or the bootstrap roles.
+
+module "product" {
+  source = "../../../modules/product-lambda"
+
+  enabled                   = var.enabled
+  product                   = "finance"
+  name                      = "ranikun-finance-dev-lambda"
+  aws_region                = var.aws_region
+  aws_account_id            = var.aws_account_id
+  runtime                   = "java21"
+  handler                   = "labs.ranikun.finance.lambda.StreamLambdaHandler::handleRequest"
+  artifact_s3_bucket        = var.artifact_s3_bucket
+  artifact_s3_key           = var.artifact_s3_key
+  artifact_source_code_hash = var.artifact_source_code_hash
+  snap_start                = var.snap_start
+  alias_version             = var.alias_version
+  environment               = var.environment
+  permissions_boundary_arn  = var.permissions_boundary_arn
+  reserved_concurrency      = var.reserved_concurrency
+  db_type                   = var.db_type
+  db_connection_limit       = var.db_connection_limit
+  secret_arns               = var.secret_arns
+  secret_delivery_ready     = var.secret_delivery_ready
+  route_keys                = var.route_keys
+  gateway_role_arn          = var.gateway_role_arn
+  vpc_subnet_ids            = var.vpc_subnet_ids
+  vpc_security_group_ids    = var.vpc_security_group_ids
+  vpc_execution_policy_arn  = var.vpc_execution_policy_arn
+  log_retention_days        = var.log_retention_days
+  tags                      = var.tags
+}
