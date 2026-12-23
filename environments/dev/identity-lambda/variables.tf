@@ -89,13 +89,13 @@ variable "lambda_reserved_concurrency" {
 }
 
 variable "account_status_clock_skew_seconds" {
-  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled."
+  description = "PLATFORM_IDENTITY_ACCOUNT_STATUS_CLOCK_SKEW_SECONDS. The app has no default and fails at startup if unset, so the value is a required Owner decision when enabled. 10 to 300 seconds; the app also fails at startup below 10."
   type        = number
   default     = null
-  # The contract states no upper bound. 0..300 is a conservative Draft guard (RPL-446); confirm against the in-force contract.
+  # Lower bound 10: the app refuses to start below it (IdentityAccountStatusProperties, contract O-2). The contract states no upper bound; 300 is a conservative guard of this root (RPL-446).
   validation {
-    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 0 && var.account_status_clock_skew_seconds <= 300)
-    error_message = "account_status_clock_skew_seconds must be between 0 and 300 seconds."
+    condition     = var.account_status_clock_skew_seconds == null ? true : (var.account_status_clock_skew_seconds >= 10 && var.account_status_clock_skew_seconds <= 300)
+    error_message = "account_status_clock_skew_seconds must be between 10 and 300 seconds. The app fails at startup below 10."
   }
 }
 

@@ -21,7 +21,7 @@
 | 값 | 상태 |
 |---|---|
 | Lambda zip (`./gradlew -p platform-core :app:lambdaZip`)와 SHA-256(base64) | platform-services PR 107 병합 후 생성. 배포 경로(직접 zip 또는 S3)는 UNKNOWN |
-| `account_status_clock_skew_seconds` | Owner 결정. 앱에 기본값이 없어 미설정이면 시작 실패 |
+| `account_status_clock_skew_seconds` | Owner 결정, 10~300초. 앱에 기본값이 없어 미설정이거나 10 미만이면 시작 실패 |
 | `api_id`, 스테이지 자동 배포 여부 | 기존 HTTP API 확인 필요 (UNKNOWN) |
 | `permissions_boundary_arn` | 신규 상한 정책은 운영 세션이 만든다(DEC-085). 이 루트는 만들지 않는다 |
 | `ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address` | 앱에 SES 발송 호출부가 있다(`SesVerificationCodeSender`, `sender=ses`일 때만 연결, SESv2 `SendEmail`). `sender=dev`(DEV 메모리 메일함)이면 비워 둔다. 발신 주소·신원은 DEV에서 검증된 값만 쓴다 |
@@ -169,7 +169,9 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 ### 9-2-1. 약관·Google·비밀번호 재설정 입력 (RPL-557, RPL-631)
 
-모두 기본은 비움 또는 꺼짐이다. 기본값이면 환경변수와 경로가 바뀌지 않는다. 형식 규칙은 platform-services `324c4172`의 `TermsCatalog`와 설정 클래스를 따른다.
+모두 기본은 비움 또는 꺼짐이다. 기본값이면 환경변수와 경로가 바뀌지 않는다. 형식 규칙과 경로는 platform-services PR #165(검수 HEAD `4397b86763a1aa8a523ba7c56dff3e30aad95406`)의 `TermsCatalog`, 설정 클래스, 컨트롤러를 따른다.
+
+배포할 커밋은 병합 뒤 platform-services `dev`의 실제 SHA로 확인한다(병합하면 SHA가 바뀔 수 있다).
 
 | 변수 | 값 형식 | 넣거나 켜면 |
 |---|---|---|
@@ -312,7 +314,7 @@ api_route_keys = [
 
 - 계속되는 것: 기존 계정의 비밀번호 로그인·갱신·로그아웃, 비밀번호 재설정, 이미 만든 AI 연결.
 - 멈추는 것: 새 가입, Google 로그인(이미 연결된 계정의 새 로그인 포함), Google 로그인 이용자의 새 AI 연결. Google로 이미 로그인한 세션의 갱신은 계속된다.
-- Google 이용자는 새로 로그인할 수 없어 연결 해제도 시작할 수 없다. 그동안의 해제 요청은 운영자가 기존 회수 절차로 처리한다.
+- Google 이용자는 새로 로그인할 수 없어 연결 해제도 시작할 수 없다. 그동안의 해제 요청은 운영자가 기존 회수 절차로 처리한다. 회수하면 Dev AI 이용 자격도 함께 사라진다. 이용자에게 알리고 동의를 받은 뒤 처리하며, 다시 쓰려면 재부여가 필요하다.
 - 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, 보관한 tfvars의 세 입력으로 되돌려 별도 plan과 Owner 승인으로 적용한다. 예상은 다시 수정 2건, 추가 0건, 삭제 0건이다.
 
 스위치 값이 적용되지 않을 때의 마지막 수단(경로 삭제):
