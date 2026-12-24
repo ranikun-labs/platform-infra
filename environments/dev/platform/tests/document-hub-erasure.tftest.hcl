@@ -88,9 +88,21 @@ run "exact_role" {
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
         },
         {
-          Sid      = "DocumentHubReadAndDeleteAccountRows"
+          Sid      = "DocumentHubQueryAccountRows"
           Effect   = "Allow"
-          Action   = ["dynamodb:DeleteItem", "dynamodb:Query"]
+          Action   = ["dynamodb:Query"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
+          Condition = {
+            "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
+            StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+            Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false", "dynamodb:Select" = "false" }
+          }
+        },
+        {
+          Sid      = "DocumentHubDeleteAccountRows"
+          Effect   = "Allow"
+          Action   = ["dynamodb:DeleteItem"]
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
           Condition = {
             "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
