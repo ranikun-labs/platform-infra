@@ -171,6 +171,11 @@ variable "db_pool_size" {
     condition     = var.db_pool_size == null ? true : (var.db_pool_size >= 1 && var.db_pool_size <= 10)
     error_message = "db_pool_size must be null or between 1 and 10."
   }
+  validation {
+    # A whole number: the pool budget formula (reserved_concurrency x db_pool_size) is about connections.
+    condition     = var.db_pool_size == null ? true : floor(var.db_pool_size) == var.db_pool_size
+    error_message = "db_pool_size must be a whole number."
+  }
 }
 
 # Location map for protected values: Spring property name -> Secrets Manager ARN, or ARN#<JSON key>. It holds
@@ -182,6 +187,15 @@ variable "protected_value_refs" {
   validation {
     condition     = alltrue([for k in keys(var.protected_value_refs) : can(regex("^[a-z][A-Za-z0-9_.-]*$", k))])
     error_message = "Protected value property names must look like Spring property names (letters, digits, _, ., -)."
+  }
+  validation {
+    # Names that change the DB connection (datasource, Hikari, JDBC, driver, URL, host, port, SSL, schema, type,
+    # username) are never protected values. Matching ignores case and the . - _ separators. Password names stay allowed.
+    condition = alltrue([for k in keys(var.protected_value_refs) :
+      can(regex("password$", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", "")))) ||
+      !can(regex("datasource|hikari|jdbc|driver|url|host|port|sslmode|sslrootcert|currentschema|applicationname|dbtype|type|username", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))
+    ])
+    error_message = "A protected value name must not change the DB connection (datasource, Hikari, JDBC, driver, URL, host, port, SSL, schema, type, username). Only password attribute names are allowed. Names are not shown as values."
   }
   validation {
     # Two forms: an exact Secrets Manager secret ARN with an optional #<json key>, or an exact SSM parameter ARN

@@ -47,7 +47,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | 환경변수 | 제품 루트의 비밀 아닌 이름 목록(`environment_allowed_keys`)에 있는 키만 허용. 목록 밖 키는 켜기 단계에서 거부. 값에 `://사용자:비밀번호@`(사용자 없는 `://:비밀번호@` 포함) 또는 JDBC `password=`·`pwd=`가 있으면 허용된 키라도 거부(오류 메시지에 값을 출력하지 않음) | 이름과 패턴 검사는 비밀을 모두 잡지 못한다. 비밀이 아닌 모양의 값은 통과할 수 있다(알려진 한계) |
 | 비밀 계정·리전 | 비밀 ARN과 DynamoDB 테이블 ARN은 이 스택의 계정과 리전과 같아야 한다. `?`, `*`, `..`, `//` 거부 | 다른 계정·리전 자원 읽기 차단(시험으로 확인) |
 | 비밀 이름 | `ranikun/dev/<제품>/` 접두사만 허용 | 다른 제품 비밀 읽기 차단(시험으로 확인) |
-| 동시성 | 필수 입력. PostgreSQL이면 `2 × reserved_concurrency ≤ db_connection_limit` | 연결 풀 2개 × 동시성이 DB 연결 예산을 넘지 않게 한다 |
+| 동시성 | 필수 입력. PostgreSQL이면 `reserved_concurrency × db_pool_size ≤ db_connection_limit` | 실행 환경 수(동시성) × 환경당 최대 풀 크기가 DB 연결 예산을 넘지 않게 한다 |
 | 비밀 준비 확인 | `secret_delivery_ready = true` 아니면 `enabled = true`가 실패 | 비밀 전달이 준비되지 않은 상태로 켜지지 않게 한다 |
 
 ## 2. 켜는 순서 (Owner 승인 후)
@@ -75,7 +75,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - HTTP API 통합 제한 30초. 함수 제한 29초로 맞췄다. 이보다 긴 작업은 이 경로에 두지 않는다.
 - Aurora Serverless v2는 0 ACU에서 깨어나는 데 약 15초가 걸린다(RPL-437). 오래 멈춘 뒤에는 30초를 넘을 수 있어 API 제한과 부딪힐 수 있다. 이 값은 측정하지 않았다(UNKNOWN).
 - 예약 동시성은 계정의 미예약 동시성 풀을 줄인다. 계정 한도 값은 확인하지 않았다(UNKNOWN).
-- 각 Lambda 인스턴스는 연결 풀 2개를 쓴다고 가정한다. 실제 풀 크기는 앱 설정으로 확인해야 한다(UNKNOWN).
+- 실행 환경 하나는 Hikari 풀 하나(최대 `db_pool_size` 연결)를 쓴다. 실행 환경 수의 상한은 `reserved_concurrency`다. 실제 풀 크기는 앱 설정으로 확인해야 한다(UNKNOWN).
 - API에 스로틀, 접근 로그, CORS 설정은 넣지 않았다. 브라우저 호출이 필요하면 별도 변경이 필요하다.
 - 로그 그룹 보존: 보존 방식은 Owner 미정이다(3절).
 - SnapStart: `snap_start = true`를 막는 승인 장치가 코드에 없다. 켜기 전 Owner 검토는 절차로만 막는다(알려진 한계).

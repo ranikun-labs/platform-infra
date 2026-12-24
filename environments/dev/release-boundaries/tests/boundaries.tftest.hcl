@@ -1201,3 +1201,135 @@ run "identity_lambda_boundary_leaves_existing_boundaries_unchanged" {
     error_message = "The beta Lambda boundary action set must be unchanged by the identity boundary."
   }
 }
+
+# RPL-636: core and finance applied-SHA scope on their deploy boundaries. Off by default (no change to the boundaries).
+run "core_finance_applied_sha_ssm_default_off" {
+  command = plan
+
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy_db_applied_sha_ssm) == 0 && length(data.aws_iam_policy_document.deploy["core"].source_policy_documents) == 0 && length(data.aws_iam_policy_document.deploy["finance"].source_policy_documents) == 0
+    error_message = "With db_applied_sha_ssm_enabled = false, core and finance boundaries must not gain an SSM statement."
+  }
+}
+
+run "core_finance_applied_sha_ssm_enabled_contract" {
+  variables {
+    db_applied_sha_ssm_enabled = true
+  }
+  command = plan
+  override_resource {
+    target = aws_iam_policy.publish["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.publish["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["carelog"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["finance"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["core"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy"
+    }
+  }
+  override_resource {
+    target = aws_iam_policy.deploy["gateway"]
+    values = {
+      arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy"
+    }
+  }
+
+  assert {
+    condition     = toset(keys(data.aws_iam_policy_document.deploy_db_applied_sha_ssm)) == toset(["core", "finance"])
+    error_message = "The SSM scope must exist for exactly core and finance."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha_ssm["core"].statement : s.actions])) == toset(["ssm:GetParameter"]) && toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha_ssm["finance"].statement : s.actions])) == toset(["ssm:GetParameter"])
+    error_message = "core and finance boundaries must allow exactly ssm:GetParameter (no PutParameter)."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha_ssm["core"].statement : s.resources])) == toset(["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/ranikun/dev/core/db-applied-sha"]) && toset(flatten([for s in data.aws_iam_policy_document.deploy_db_applied_sha_ssm["finance"].statement : s.resources])) == toset(["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/ranikun/dev/finance/db-applied-sha"])
+    error_message = "Each boundary must name exactly its own applied-SHA parameter ARN (no wildcard, no other service)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deploy["finance"].source_policy_documents) == 1 && length(data.aws_iam_policy_document.deploy["core"].source_policy_documents) == 1 && length(data.aws_iam_policy_document.deploy["gateway"].source_policy_documents) == 0 && length(data.aws_iam_policy_document.deploy["carelog"].source_policy_documents) == 2
+    error_message = "Only core and finance gain one source document; gateway stays empty and carelog keeps its two."
+  }
+}
