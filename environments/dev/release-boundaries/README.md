@@ -57,6 +57,14 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 - `prevent_destroy = true`다. 출력 `identity_lambda_boundary_arn`을 identity root의 `permissions_boundary_arn`에 넣는 단계는 관리자 apply 뒤 별도 Owner 게이트다.
 - 적용 시 1 추가(`aws_iam_policy.identity_lambda`), 기존 정책 변경 0이다. 관리자 로컬 apply 전용이며 CI는 적용하지 않는다.
 
+## Document Hub 권한 경계 (RPL-633, 기본 꺼짐)
+
+`dev-platform-document-hub`(`/dev-boundary/`)는 문서 허브 Lambda 실행 역할(`environments/dev/document-hub`) 하나만의 상한이다. 공유 `dev-platform-lambda`는 바꾸지 않는다.
+
+- `document_hub_boundary_enabled = false`(기본)면 아무것도 만들지 않는다. 켜면 1 추가, 기존 정책 변경 0이다. 만든 뒤 끄면 `prevent_destroy`로 plan이 실패한다.
+- 범위: `dev-platform-document-hub` 테이블의 item 액션 7개, 자기 로그 그룹 쓰기, Identity 함수의 `document-hub` 별칭 하나에 대한 `lambda:InvokeFunction`.
+- 출력 `document_hub_boundary_arn`을 document-hub root의 `permissions_boundary_arn`에 넣는 단계는 관리자 apply 뒤 별도 Owner 게이트다.
+
 ## Dev AI 운영자 권한 경계 (RPL-537)
 
 `dev-platform-devai-grant-operator`(`/dev-boundary/`)는 운영자 CLI 역할만의 상한이다. 명령별 권한 표와 전체 적용 순서는 `environments/dev/platform/README.md`에 있다.

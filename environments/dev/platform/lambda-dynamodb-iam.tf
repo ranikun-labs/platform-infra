@@ -32,7 +32,24 @@ variable "lambda_permissions_boundary_arn" {
   }
 }
 
+variable "mcp_document_hub_invoke_enabled" {
+  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default: the role policy is unchanged. The dev-platform-lambda boundary has no lambda:InvokeFunction, so this alone does not make the call work; the boundary is a separate decision."
+  type        = bool
+  default     = false
+}
+
 locals {
+  # RPL-633: one alias, never the bare function or the web alias. The function name is fixed in the document-hub root.
+  # Empty list when the switch is off, so the MCP policy JSON stays identical.
+  mcp_document_hub_invoke_statements = var.mcp_document_hub_invoke_enabled ? [
+    {
+      Sid      = "DocumentHubMcpAliasInvoke"
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = ["arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-document-hub:mcp"]
+    },
+  ] : []
+
   # Function names are placeholders. Naming is not defined in §17, and the Lambda PR must use the same names,
   # because the log group path /aws/lambda/<name> is derived from them (see open questions in the PR).
   u10_lambda_functions = {
@@ -166,7 +183,7 @@ locals {
     # MCP resource Lambda (§17.3, §4.7): read only. oauth-state reads limited to AccessToken# and Grant# keys.
     mcp_resource = {
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Sid      = "OwnLogGroupWrite"
           Effect   = "Allow"
@@ -190,7 +207,7 @@ locals {
             Null                      = { "dynamodb:LeadingKeys" = "false" }
           }
         },
-      ]
+      ], local.mcp_document_hub_invoke_statements)
     }
 
     # Revoke Lambda (§17.2.d, §9.6.1, O-14): one UpdateItem on the revocation table. Attribute and ReturnValues
