@@ -1,16 +1,17 @@
 # DEV document hub (RPL-633): one DynamoDB table, and one Lambda with its own role. Its own state key, no change to any other root.
 #
-# Two switches, both off by default:
+# Three switches, all off by default:
 #   document_hub_enabled           false: this root creates nothing, whatever the other values are.
 #                                  true:  the table and its alarms.
 #   document_hub_function_enabled  true (with the first switch): also the role, function, aliases, log group and function alarms.
+#   identity_invoke_enabled        true (with the function): the role may call the Identity account check.
 #
 # The table comes first and stays. Stop the hub with reserved_concurrency = 0 or by turning the function switch off, not with the first
 # switch: once the table exists, turning the first switch off fails the plan (prevent_destroy) instead of deleting documents.
 # Turning the function switch off also deletes its log group.
 #
-# Not here, on purpose: public API routes, any invoke permission (gateway, MCP server), the token check call to Identity, and the
-# permissions boundary. Those are separate changes with their own approval.
+# Not here, on purpose: public API routes, the invoke permission of any caller (gateway, MCP server; the latter is in the
+# platform root), the Identity alias itself (identity-lambda root), and the permissions boundary (release-boundaries root).
 #
 # modules/product-lambda is not used: it always creates an HTTP API and one alias, and its table grant has no delete.
 
@@ -68,6 +69,17 @@ locals {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = ["${local.log_arn}:*"]
+    }]
+  })
+
+  # Account check only. The names are fixed in the identity-lambda root and in the boundary.
+  identity_invoke_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "IdentityAccountCheckInvoke"
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = ["arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:ranikun-platform-dev-identity:document-hub"]
     }]
   })
 }
@@ -142,6 +154,13 @@ resource "aws_iam_role_policy" "logs" {
   name   = "logs"
   role   = aws_iam_role.document_hub[0].id
   policy = local.logs_policy
+}
+
+resource "aws_iam_role_policy" "identity_invoke" {
+  count  = local.function_on == 1 && var.identity_invoke_enabled ? 1 : 0
+  name   = "invoke-identity-account-check"
+  role   = aws_iam_role.document_hub[0].id
+  policy = local.identity_invoke_policy
 }
 
 # ---- Function

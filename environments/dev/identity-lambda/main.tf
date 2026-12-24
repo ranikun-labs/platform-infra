@@ -130,7 +130,10 @@ locals {
     } : {},
   ) : {}
 
-  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env, local.google_env, local.signup_settings_env)
+  # Document hub account check (RPL-633). The key is absent while off (the app default is off), so the default changes no environment.
+  document_hub_check_env = var.document_hub_account_check_enabled ? { PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED = "true" } : {}
+
+  environment = merge(var.extra_environment, local.base_environment, local.devai_env, local.origins_env, local.consent_env, local.google_env, local.signup_settings_env, local.document_hub_check_env)
 
   secret_arns = concat(
     aws_secretsmanager_secret.devai_signing[*].arn,
@@ -444,6 +447,10 @@ resource "aws_lambda_function" "identity" {
       condition     = !var.dev_ai_password_reset.enabled || var.dev_ai_auth.enabled
       error_message = "dev_ai_password_reset.enabled needs dev_ai_auth.enabled = true (the reset runs inside the Dev AI auth app)."
     }
+    precondition {
+      condition     = !var.document_hub_account_check_enabled || var.dev_ai_auth.enabled
+      error_message = "document_hub_account_check_enabled needs dev_ai_auth.enabled = true (the check uses the Dev AI token verification)."
+    }
   }
 
   depends_on = [
@@ -458,6 +465,15 @@ resource "aws_lambda_function" "identity" {
 resource "aws_lambda_alias" "live" {
   count            = local.on
   name             = local.alias_name
+  function_name    = one(aws_lambda_function.identity[*].function_name)
+  function_version = one(aws_lambda_function.identity[*].version)
+}
+
+# Document hub account check (RPL-633). Only the document hub role invokes it, by its own policy. No API route and no resource
+# permission point here. The app picks the check by this alias name, so the version must be a build that knows it.
+resource "aws_lambda_alias" "document_hub" {
+  count            = var.identity_lambda_enabled && var.document_hub_account_check_enabled ? 1 : 0
+  name             = "document-hub"
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
 }

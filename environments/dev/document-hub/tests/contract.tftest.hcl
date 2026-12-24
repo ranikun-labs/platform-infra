@@ -118,9 +118,10 @@ run "table_and_function" {
     condition     = jsondecode(aws_iam_role_policy.logs[0].policy).Statement == [{ Sid = "OwnLogGroupOnly", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-document-hub:*"] }]
     error_message = "Log grant must be exactly write access to the own log group."
   }
-  # The role has these two policies and nothing else, and nothing here lets a caller in.
+  # The role has these two policies and nothing else, and nothing here lets a caller in. The fourth IAM resource is the Identity
+  # invoke policy, off in this run (exact content: identity_invoke.tftest.hcl).
   assert {
-    condition     = length(aws_iam_role.document_hub) == 1 && length(regexall("resource \"aws_iam_", join("", [for f in fileset(".", "*.tf") : file(f)]))) == 3 && length(regexall("aws_(apigateway|lambda_permission|lambda_function_url)", join("", [for f in fileset(".", "*.tf") : file(f)]))) == 0
+    condition     = length(aws_iam_role.document_hub) == 1 && length(aws_iam_role_policy.identity_invoke) == 0 && length(regexall("resource \"aws_iam_", join("", [for f in fileset(".", "*.tf") : file(f)]))) == 4 && length(regexall("aws_(apigateway|lambda_permission|lambda_function_url)", join("", [for f in fileset(".", "*.tf") : file(f)]))) == 0
     error_message = "Only one role and two inline policies; no public route, function URL or invoke permission."
   }
   assert {

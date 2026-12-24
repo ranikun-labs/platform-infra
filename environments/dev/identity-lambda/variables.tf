@@ -276,6 +276,12 @@ variable "disconnect_enabled" {
   default     = false
 }
 
+variable "document_hub_account_check_enabled" {
+  description = "Document hub account check (RPL-633): sends PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED=true and creates the document-hub alias. Off by default: no key, no alias. Needs dev_ai_auth.enabled and a platform-services build that contains the check."
+  type        = bool
+  default     = false
+}
+
 # Google login (RPL-557). Off by default: with enabled = false the Lambda gets no Google keys (or ENABLED=false when Dev AI is on).
 # The client secret VALUE is never in Terraform. create_secret makes only the empty shell; the Owner injects the value out-of-band.
 variable "dev_ai_google" {

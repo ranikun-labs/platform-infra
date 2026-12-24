@@ -10,6 +10,12 @@ variable "document_hub_function_enabled" {
   default     = false
 }
 
+variable "identity_invoke_enabled" {
+  description = "Let the function role invoke the document-hub alias of the Identity Lambda (account check). Has no effect while the function is off. The boundary must allow the same alias."
+  type        = bool
+  default     = false
+}
+
 variable "aws_region" {
   type    = string
   default = "ap-northeast-2"
