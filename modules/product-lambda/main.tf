@@ -166,8 +166,8 @@ resource "aws_iam_role_policy" "secrets" {
     }
     precondition {
       # The KMS key, when given, must be in this stack's region.
-      condition     = var.secret_kms_key_arn == null || split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region
-      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region})."
+      condition     = var.secret_kms_key_arn == null || (split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region && split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[4] == var.aws_account_id)
+      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region}) and account."
     }
     precondition {
       # ARN parts: arn:aws:secretsmanager:<region>:<account>:secret:<name>. Same account and region as this stack only.
@@ -257,6 +257,11 @@ resource "aws_lambda_function" "this" {
     precondition {
       condition     = var.secret_delivery_ready
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
+    }
+    precondition {
+      # db_type none has no DB connection. A DB-shaped environment or protected name would mean an unchecked connection.
+      condition     = var.db_type != "none" || (alltrue([for k in keys(var.environment) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]) && alltrue([for k in keys(var.protected_value_refs) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port|password", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]))
+      error_message = "db_type none must not carry DB-shaped environment or protected names (the connection-count check would be skipped). Names are not shown."
     }
     precondition {
       # Reserved names are rejected whether or not they would be generated for this stack.

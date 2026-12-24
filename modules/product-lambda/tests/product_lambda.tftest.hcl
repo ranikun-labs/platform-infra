@@ -1083,3 +1083,110 @@ run "reject_ssm_unprefixed_path" {
 
   expect_failures = [var.protected_value_refs]
 }
+
+# ---- Review fix (RPL-636 #149, before-enable): connection-changing protected names are rejected. Password attributes pass.
+run "protected_name_datasource_url_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.url" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_hikari_variant_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.DataSource.hikari_maximum-pool-size" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_driver_variant_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.driver-class-name" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_username_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.username" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_password_name_is_accepted" {
+  command = plan
+
+  variables {
+    enabled              = true
+    protected_value_refs = { "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.APP_PROTECTED_VALUE_REFS != null
+    error_message = "A password attribute name must stay allowed."
+  }
+}
+
+# ---- Review fix: db_type none must not carry DB-shaped environment names or DB-shaped protected names.
+run "db_type_none_with_datasource_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    db_pool_size             = null
+    environment_allowed_keys = ["SPRING_DATASOURCE_URL"]
+    environment              = { SPRING_DATASOURCE_URL = "jdbc:postgresql://db.example.internal:5432/app?sslmode=verify-full" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "db_type_none_with_password_ref_is_rejected" {
+  command = plan
+
+  variables {
+    enabled              = true
+    db_type              = "none"
+    db_pool_size         = null
+    protected_value_refs = { "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# ---- Review fix: KMS key must be in this account (region was already checked).
+run "secret_kms_key_in_other_account_is_rejected" {
+  command = plan
+
+  variables {
+    enabled            = true
+    secret_kms_key_arn = "arn:aws:kms:ap-northeast-2:999999999999:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+# ---- Review fix: pool size must be a whole number.
+run "db_pool_size_fraction_is_rejected" {
+  command = plan
+
+  variables {
+    enabled      = true
+    db_pool_size = 2.5
+  }
+
+  expect_failures = [var.db_pool_size]
+}
