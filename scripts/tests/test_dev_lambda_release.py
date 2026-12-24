@@ -72,6 +72,21 @@ sys.exit(resp.get("rc", 0))
 """
 
 
+GH_STUB = """#!{python}
+import json, os, sys
+with open(os.environ["FAKE_GH_SEQ"]) as f:
+    seq = json.load(f)
+state = os.environ["FAKE_GH_STATE"]
+n = int(open(state).read()) if os.path.exists(state) else 0
+with open(state, "w") as f:
+    f.write(str(n + 1))
+r = seq[min(n, len(seq) - 1)]
+sys.stdout.write(r.get("out", ""))
+sys.stderr.write(r.get("err", ""))
+sys.exit(r.get("rc", 0))
+"""
+
+
 def _resp(out="", rc=0, err=""):
     return {"out": out, "rc": rc, "err": err}
 
@@ -90,6 +105,12 @@ class ReleaseScriptTest(unittest.TestCase):
         self.zip_path = self.tmp / "release.zip"
         with zipfile.ZipFile(self.zip_path, "w") as z:
             z.writestr("bootstrap", "handler-bytes" * 10)
+        gh = self.bin / "gh"
+        gh.write_text(GH_STUB.format(python=sys.executable))
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.gh_seq = self.tmp / "gh-seq.json"
+        self.gh_state = self.tmp / "gh-state"
+        self.set_tips([SHA_A])
         self.sha = hashlib.sha256(self.zip_path.read_bytes()).hexdigest()
         self.b64 = self._b64(self.sha)
 
@@ -101,6 +122,11 @@ class ReleaseScriptTest(unittest.TestCase):
         import base64
 
         return base64.b64encode(bytes.fromhex(hex_digest)).decode()
+
+    def set_tips(self, tips):
+        """dev tip answers for successive gh calls; a string value is an answer, a dict {"rc": n} is a read failure."""
+        seq = [{"out": t + "\n"} if isinstance(t, str) else t for t in tips]
+        self.gh_seq.write_text(json.dumps(seq))
 
     def env(self, **extra):
         env = {
@@ -121,6 +147,8 @@ class ReleaseScriptTest(unittest.TestCase):
             "CALLER_REF": "refs/heads/dev",
             "EVENT_NAME": "push",
             "WORKFLOW_SHA": HEAD_SHA,
+            "FAKE_GH_SEQ": str(self.gh_seq),
+            "FAKE_GH_STATE": str(self.gh_state),
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
             "HOME": str(self.tmp),
         }
@@ -130,6 +158,7 @@ class ReleaseScriptTest(unittest.TestCase):
     def run_script(self, name, script, **env_extra):
         self.script_file.write_text(json.dumps(script))
         self.state.unlink(missing_ok=True)
+        self.gh_state.unlink(missing_ok=True)
         proc = subprocess.run(
             ["bash", str(SCRIPTS / name)],
             env=self.env(**env_extra),
@@ -472,8 +501,140 @@ class ReleaseScriptTest(unittest.TestCase):
         check = text.index(r"^[A-Za-z0-9._-]+\.zip$")
         self.assertLess(check, text.index('>> "$GITHUB_ENV"'))
         self.assertNotIn("platform_infra_read_token", text)
-        for name in ("gate", "release", "rollback"):
-            self.assertIn("WORKFLOW_REPOSITORY", text)
+        # Every job that runs gate.sh must pass the repository check input (per job, not a text match).
+        for job_name, job in jobs.items():
+            for step in job.get("steps", []):
+                if "gate.sh" in str(step.get("run", "")):
+                    self.assertIn("WORKFLOW_REPOSITORY", step.get("env", {}), job_name)
+
+    # ---- RPL-647 guards: latest commit, DB migration gate, same-version rerun, rollback events
+
+    def make_repo(self, files_by_commit):
+        """Creates a git repo with one commit per entry (dict of path -> text). Returns the list of commit SHAs."""
+        repo = self.tmp / "caller"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        shas = []
+        for files in files_by_commit:
+            for path, text in files.items():
+                target = repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                 "commit", "-q", "-m", "c", "--allow-empty"],
+                check=True,
+            )
+            shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                       capture_output=True, text=True, check=True).stdout.strip())
+        return str(repo), shas
+
+    def test_superseded_before_upload_writes_nothing_and_is_not_reported_deployed(self):
+        self.set_tips([{"out": "b" * 40}])
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", self.happy_script(), GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("SUPERSEDED", proc.stdout)
+        self.assertEqual(out.read_text().strip(), "deploy_state=superseded")
+        self.assertEqual(self.calls(), [])
+
+    def test_tip_moves_during_publish_does_not_move_the_alias(self):
+        self.set_tips([{"out": SHA_A}, {"out": "b" * 40}])
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", self.happy_script(), GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("SUPERSEDED before the switch", proc.stdout)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+        self.assertEqual(out.read_text().strip(), "deploy_state=superseded")
+
+    def test_unreadable_dev_tip_fails_closed(self):
+        self.set_tips([{"rc": 1, "err": "HTTP 500"}])
+        proc = self.run_script("release.sh", self.happy_script())
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("nothing deployed", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_migration_change_since_applied_sha_blocks_before_any_write(self):
+        repo, shas = self.make_repo([{"src/a.txt": "a"}, {"db/migration/V2.sql": "alter"}])
+        applied, head = shas
+        self.set_tips([{"out": head}])
+        out = self.tmp / "gh_output"
+        proc = self.run_script(
+            "release.sh", self.happy_script(), TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
+            MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA=applied, GITHUB_OUTPUT=str(out),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("blocked", proc.stdout)
+        self.assertEqual(out.read_text().strip(), "deploy_state=skipped_db_migration")
+        self.assertEqual(self.calls(), [])
+
+    def test_unknown_applied_sha_blocks_fail_closed(self):
+        repo, shas = self.make_repo([{"src/a.txt": "a"}, {"src/b.txt": "b"}])
+        head = shas[1]
+        self.set_tips([{"out": head}])
+        proc = self.run_script(
+            "release.sh", self.happy_script(), TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
+            MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA="",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("blocked", proc.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_migration_change_releases_normally(self):
+        repo, shas = self.make_repo([{"src/a.txt": "a"}, {"src/b.txt": "b"}])
+        applied, head = shas
+        self.set_tips([{"out": head}])
+        script = self.happy_script()
+        script["s3api head-object query=Metadata.sha256"] = [_resp(out=self.sha)]
+        proc = self.run_script(
+            "release.sh", script, TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
+            MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA=applied,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("RELEASED", proc.stdout)
+
+    def test_ssm_applied_sha_read_failure_blocks(self):
+        repo, shas = self.make_repo([{"src/a.txt": "a"}, {"src/b.txt": "b"}])
+        head = shas[1]
+        self.set_tips([{"out": head}])
+        script = self.happy_script()
+        script["ssm get-parameter"] = [_resp(rc=255, err="AccessDenied")]
+        proc = self.run_script(
+            "release.sh", script, TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
+            MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA_SSM_PARAMETER="/ranikun/dev/finance/db-applied-sha",
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("fail closed", proc.stderr)
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+
+    def test_same_version_rerun_is_already_deployed_and_moves_nothing(self):
+        self.set_tips([{"out": SHA_A}])
+        script = self.happy_script()
+        script["lambda publish-version"] = [_resp(out="5")]
+        script["lambda get-function-configuration q=5 query=CodeSha256"] = [_resp(out=self.b64)]
+        script["lambda get-alias"] = [_resp(out="5\tREVA")]
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ALREADY DEPLOYED", proc.stdout)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+        self.assertEqual(out.read_text().strip(), "deploy_state=already_deployed")
+
+    def test_release_is_refused_from_workflow_dispatch(self):
+        proc = self.run_script("release.sh", {}, EVENT_NAME="workflow_dispatch")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_rollback_may_come_from_workflow_dispatch(self):
+        script = {
+            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
+            "lambda update-alias": [_resp(out="{}")],
+            "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
+        }
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5", EVENT_NAME="workflow_dispatch")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     # ---- helpers and static checks
 

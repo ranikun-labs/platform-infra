@@ -42,7 +42,6 @@ validate_gate() {
   [[ "${CALLER_REPOSITORY:-}" == "$ALLOWED_REPO" ]] || die "caller repository is not allowed for this product"
   # Deploy ref and event: the product repositories deploy from a push to dev only (dev-release.yml in each repo).
   [[ "${CALLER_REF:-}" == "refs/heads/dev" ]] || die "caller ref must be refs/heads/dev"
-  [[ "${EVENT_NAME:-}" == "push" ]] || die "caller event must be push"
   # The checked-out scripts must be the commit of the reusable workflow that is running (no caller-chosen old scripts).
   # job.workflow_repository is the repository that defines the running reusable workflow. Empty or other is refused.
   [[ "${WORKFLOW_REPOSITORY:-}" == "ranikun-labs/platform-infra" ]] \
@@ -52,10 +51,13 @@ validate_gate() {
     || die "checked-out scripts are not the reusable workflow commit"
   case "${MODE:-}" in
     release)
+      [[ "${EVENT_NAME:-}" == "push" ]] || die "release runs only from a push to dev (rollback alone may use workflow_dispatch)"
       [[ "${TEST_SHA:-}" =~ ^[0-9a-f]{40}$ && "${TEST_SHA:-}" == "${CALLER_SHA:-}" ]] \
         || die "test_sha must equal the caller's full commit SHA"
       ;;
     rollback)
+      [[ "${EVENT_NAME:-}" == "push" || "${EVENT_NAME:-}" == "workflow_dispatch" ]] \
+        || die "rollback runs only from a push or a manual workflow_dispatch to dev"
       ;;
     *)
       die "mode must be release or rollback"
@@ -66,6 +68,56 @@ validate_gate() {
   else
     GATE_ENABLED=false
   fi
+}
+
+# Stale-commit guard (same rule as dev-ecs-release.yml): a newer push to dev deploys on its own run, so this run must not
+# write. Returns 0 when TEST_SHA is still the dev tip, 10 when superseded (SUPERSEDED_BY set). A failed read dies (fail closed).
+check_dev_tip() {
+  local tip
+  tip="$(gh api "repos/${CALLER_REPOSITORY}/git/ref/heads/dev" --jq '.object.sha' 2>/dev/null)" \
+    || die "unable to read the current tip of dev (nothing deployed; fail closed)"
+  [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || die "invalid tip response for dev (nothing deployed)"
+  if [[ "$tip" != "$TEST_SHA" ]]; then
+    SUPERSEDED_BY="$tip"
+    return 10
+  fi
+  return 0
+}
+
+# DB migration guard (same rule as dev-ecs-release.yml). Diff base is the operator-confirmed applied SHA, not the previous push.
+# Returns 0 when no migration path changed, 10 when blocked (unknown base or a migration changed), dies on invalid input.
+# Input: MIGRATION_PATH_REGEX (empty = gate off), DB_APPLIED_SHA or DB_APPLIED_SHA_SSM_PARAMETER (SSM wins), REPO_DIR (caller checkout, full history).
+db_gate() {
+  local applied="${DB_APPLIED_SHA:-}" zero=0000000000000000000000000000000000000000 changed rc=0
+  [[ -n "${MIGRATION_PATH_REGEX:-}" ]] || return 0
+  if [[ -n "${DB_APPLIED_SHA_SSM_PARAMETER:-}" ]]; then
+    [[ "$DB_APPLIED_SHA_SSM_PARAMETER" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "db_applied_sha_ssm_parameter has an invalid format"
+    applied="$(aws ssm get-parameter --name "$DB_APPLIED_SHA_SSM_PARAMETER" --query 'Parameter.Value' --output text)" \
+      || die "unable to read the applied DB SHA from SSM (fail closed)"
+    [[ "$applied" =~ ^[0-9a-f]{40}$ && "$applied" != "$zero" ]] \
+      || die "the applied DB SHA in SSM is a placeholder, empty, all-zero or not a full SHA (fail closed)"
+  fi
+  if [[ ! "$applied" =~ ^[0-9a-f]{40}$ || "$applied" == "$zero" ]] \
+      || ! git -C "$REPO_DIR" merge-base --is-ancestor "$applied" "$TEST_SHA" 2>/dev/null; then
+    echo "DB migration gate: applied SHA is empty, all-zero, unreachable or not an ancestor of test_sha; cannot prove no migration is unapplied (blocked)"
+    return 10
+  fi
+  changed="$(git -C "$REPO_DIR" diff --name-only --no-renames "$applied" "$TEST_SHA")" || die "git diff failed (fail closed)"
+  grep -E -- "$MIGRATION_PATH_REGEX" >/dev/null <<<"$changed" || rc=$?
+  (( rc <= 1 )) || die "migration_path_regex is not a valid extended regular expression"
+  if (( rc == 0 )); then
+    echo "DB migration gate: a migration path changed since the applied SHA; run the migration first (blocked)"
+    return 10
+  fi
+  return 0
+}
+
+# Deployment state for the workflow output (never "deployed" unless the alias really moved or the version is already live).
+record_state() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "deploy_state=$1" >>"$GITHUB_OUTPUT"
+  fi
+  info "deploy_state=$1"
 }
 
 is_published_version() {

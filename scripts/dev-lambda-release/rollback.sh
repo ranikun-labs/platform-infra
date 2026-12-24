@@ -29,6 +29,7 @@ fi
 info "alias $LAMBDA_RELEASE_ALIAS: $PREV_VERSION -> $TARGET"
 if rollback_to "$TARGET" ""; then
   info "ROLLED BACK: alias $LAMBDA_RELEASE_ALIAS -> $TARGET (was $PREV_VERSION)"
+  record_state rolled_back
   exit 0
 fi
 exit 2
