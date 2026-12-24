@@ -26,6 +26,23 @@ ARTIFACT_BUCKET="${ARTIFACT_BUCKET:-}"
 [[ "$(basename "$ZIP_PATH")" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || die "zip file name must match ^[A-Za-z0-9._-]+\\.zip$"
 verify_zip "$ZIP_PATH" "$EXPECTED_SHA256"
 B64="$(hex_to_b64 "$EXPECTED_SHA256")"
+
+# ---- 1b. Guards before any write: newer commit on dev, and DB migrations not applied yet.
+# A superseded or DB-blocked run exits 0 with a non-deployed state. It never reports a deployment.
+rc=0
+check_dev_tip || rc=$?
+if (( rc == 10 )); then
+  info "SUPERSEDED: dev is at $SUPERSEDED_BY; this run tested $TEST_SHA. Nothing was uploaded or deployed."
+  record_state superseded
+  exit 0
+fi
+rc=0
+db_gate || rc=$?
+if (( rc == 10 )); then
+  info "Nothing was uploaded or deployed. Run the DB migration for the changed path, confirm the applied SHA, then re-run."
+  record_state skipped_db_migration
+  exit 0
+fi
 KEY="${LAMBDA_RELEASE_KEY_PREFIX}/${PRODUCT}/${TEST_SHA}/${EXPECTED_SHA256}.zip"
 export AWS_REGION
 
@@ -76,11 +93,28 @@ NEW_VERSION="$(aws lambda publish-version --function-name "$FUNCTION_NAME" --cod
   --revision-id "$NEW_REV" --query Version --output text 2>"$ERR")" \
   || die "publish-version failed; alias unchanged (not retried)"
 is_published_version "$NEW_VERSION" || die "publish-version returned a non-numeric version (alias unchanged)"
-(( NEW_VERSION > PREV_VERSION )) || die "new version is not above the previous version (alias unchanged)"
 [[ "$(fn_config "$NEW_VERSION" CodeSha256)" == "$B64" ]] || die "published version digest mismatch (alias unchanged)"
 info "published version: $NEW_VERSION"
+if (( NEW_VERSION == PREV_VERSION )); then
+  # Same artifact published again: Lambda returns the current version. Success only when the alias already serves it.
+  if verify_live "$PREV_VERSION" "$B64"; then
+    info "ALREADY DEPLOYED: alias $LAMBDA_RELEASE_ALIAS already points at version $PREV_VERSION with this artifact. No change made."
+    record_state already_deployed
+    exit 0
+  fi
+  die "same version number but the alias or its code differs from this artifact (nothing changed)"
+fi
+(( NEW_VERSION > PREV_VERSION )) || die "new version is not above the previous version (alias unchanged)"
 
 # ---- 6. Move alias with RevisionId. A failed write is re-read once, never retried.
+# Second latest-commit check right before the switch: a push may have landed during the upload and publish.
+rc=0
+check_dev_tip || rc=$?
+if (( rc == 10 )); then
+  info "SUPERSEDED before the switch: dev is at $SUPERSEDED_BY. Version $NEW_VERSION was published but the alias was NOT moved."
+  record_state superseded
+  exit 0
+fi
 alias_read || die "cannot re-read alias before the switch (nothing changed)"
 [[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
   || die "alias changed by someone else during the release (now $ALIAS_VERSION); not touched"
@@ -101,6 +135,7 @@ info "alias $LAMBDA_RELEASE_ALIAS moved to $NEW_VERSION; verifying"
 # ---- 7. Status check after the switch. Any failure reverts to the recorded previous version.
 if verify_live "$NEW_VERSION" "$B64"; then
   info "RELEASED: alias $LAMBDA_RELEASE_ALIAS -> $NEW_VERSION (previous $PREV_VERSION)"
+  record_state deployed
   exit 0
 fi
 echo "FAIL: post-switch check failed; reverting only if the alias is still at $NEW_VERSION" >&2
@@ -108,7 +143,8 @@ rc=0
 rollback_to "$PREV_VERSION" "$NEW_VERSION" || rc=$?
 case "$rc" in
   0)
-    echo "FAIL: release reverted; alias $LAMBDA_RELEASE_ALIAS is back at $PREV_VERSION" >&2
+    echo "FAIL: release reverted; alias $LAMBDA_RELEASE_ALIAS is back at $PREV_VERSION (not deployed)" >&2
+    record_state reverted
     exit 1 ;;
   3)
     echo "FAIL: alias is at $ALIAS_VERSION, not the version this run published. Not touched. Manual check required." >&2

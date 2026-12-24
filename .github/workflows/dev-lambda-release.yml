@@ -32,6 +32,18 @@ on:
         description: Published version number the live alias points to. Rollback mode only. $LATEST is refused.
         default: ''
         type: string
+      migration_path_regex:
+        description: Extended regex of DB migration paths (same rule as dev-ecs-release). Empty disables the gate. A migration change between the applied SHA and test_sha blocks the release (not deployed).
+        default: ''
+        type: string
+      db_applied_sha:
+        description: Confirmed applied DB SHA. Used only when db_applied_sha_ssm_parameter is empty. Empty, all-zero or unreachable blocks the release.
+        default: ''
+        type: string
+      db_applied_sha_ssm_parameter:
+        description: SSM String parameter name (/...) that holds the confirmed applied DB SHA. Preferred. Read with the release role; a read failure blocks the release.
+        default: ''
+        type: string
 
 permissions: {}
 
@@ -77,6 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: dev-lambda-${{ inputs.product }}
+    outputs:
+      deploy_state: ${{ steps.release.outputs.deploy_state }}
     permissions:
       contents: read
       actions: read
@@ -87,6 +101,14 @@ jobs:
         with:
           repository: ranikun-labs/platform-infra
           ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Check out caller repository at the tested commit (full history for the DB gate)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.test_sha }}
+          path: caller
+          fetch-depth: 0
           persist-credentials: false
       - name: Gate again (before any AWS credential)
         env:
@@ -123,8 +145,14 @@ jobs:
           # File name is checked before the path is written to GITHUB_ENV (release.sh checks it again).
           [[ "$(basename "$zip_file")" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || { echo "FAIL: zip file name is not allowed" >&2; exit 1; }
           echo "ZIP_PATH=$zip_file" >> "$GITHUB_ENV"
-      - name: Release (digest and size check, pinned S3 object, publish, alias with RevisionId, revert only own version)
+      - name: Release (latest-commit and DB guards, digest and size check, pinned S3 object, publish, alias with RevisionId, revert only own version)
+        id: release
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_DIR: ${{ github.workspace }}/caller
+          MIGRATION_PATH_REGEX: ${{ inputs.migration_path_regex }}
+          DB_APPLIED_SHA: ${{ inputs.db_applied_sha }}
+          DB_APPLIED_SHA_SSM_PARAMETER: ${{ inputs.db_applied_sha_ssm_parameter }}
           LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
           PRODUCT: ${{ inputs.product }}
           MODE: ${{ inputs.mode }}

@@ -1,6 +1,6 @@
 # 제품 Lambda DEV 릴리스 절차 (RPL-647, 기본 꺼짐)
 
-목표: Finance·Carelog Lambda ZIP을 **검증된 파일로만** DEV에 올리고, 문제가 생기면 **이전 게시 버전으로 바로 되돌리는** 재사용 절차를 준비한다. 이번 변경은 절차와 시험까지다. 실제 배포·AWS 조회·설정 변경·비밀 변경은 하지 않았다.
+목표: Finance·Carelog Lambda ZIP을 **해시·구조가 맞는 파일만** DEV에 올리고, 최신 커밋과 DB 마이그레이션 조건을 통과할 때만 alias를 옮기며, 문제가 생기면 **이전 게시 버전으로 바로 되돌리는** 재사용 절차를 준비한다. 이번 변경은 절차와 시험까지다. 실제 배포·AWS 조회·설정 변경·비밀 변경은 하지 않았다.
 
 현재 상태: 코드와 가짜 `aws` 시험만 있다. 기본값은 꺼짐이며, 켜기 전 "7. 켜기 전 필요한 것"이 모두 끝나야 한다. 어떤 제품 저장소도 아직 이 워크플로를 호출하지 않는다.
 
@@ -33,29 +33,36 @@
 
 호출자는 같은 실행(run) 안에서 ZIP을 아티팩트로 올린 뒤 이 워크플로를 호출한다. 입력은 `product`, `mode=release`, `test_sha`(호출자 커밋 전체 SHA), `artifact_name`, `artifact_sha256`(ZIP의 SHA-256 소문자 hex 64자)다.
 
-1. 게이트(environment 없는 `gate` 작업): 스위치, 모드, 제품 허용 목록, 호출 저장소, 배포 ref(`refs/heads/dev`), 이벤트(`push`), `test_sha == github.sha`, 스크립트 체크아웃이 이 워크플로의 커밋(`github.workflow_sha`)과 같은지 확인한다. 실패하면 승인도 OIDC도 없이 멈춘다. 스위치가 꺼져 있으면 여기서 `OFF`로 끝난다.
+1. 게이트(environment 없는 `gate` 작업): 스위치, 모드, 제품 허용 목록, 호출 저장소, 배포 ref(`refs/heads/dev`), 이벤트(릴리스는 `push`만, 되돌리기는 `push` 또는 `workflow_dispatch`), `test_sha == 호출자 커밋`, 스크립트 체크아웃이 이 워크플로의 커밋(`job.workflow_sha`)과 같은지 확인한다. 실패하면 승인도 OIDC도 없이 멈춘다. 스위치가 꺼져 있으면 여기서 `OFF`로 끝난다.
 2. 환경 승인: 릴리스·되돌리기 작업이 `dev-lambda-<제품>` environment에 묶인다. 필수 검토자는 environment 설정에서 정한다.
 3. 같은 게이트를 한 번 더 확인한 뒤 OIDC로 릴리스 역할을 맡는다(허용 계정 한정).
 4. 아티팩트 수신: 같은 실행의 아티팩트 한 개(파일 한 개, `.zip`)만 받는다.
+4a. 호출자 저장소를 `test_sha`로 전체 이력(`fetch-depth: 0`)까지 체크아웃한다. DB 게이트에 필요하다.
 5. ZIP 검사: 파일명이 `^[A-Za-z0-9._-]+\.zip$`인지, SHA-256이 입력과 같은지, ZIP 구조가 맞는지, 압축 해제 크기 합계가 250 MiB 이하인지 본다. 하나라도 틀리면 S3에 올리지 않는다.
+5a. 최신 커밋 확인(업로드 전): `dev` 브랜치 tip(`gh api repos/<호출 저장소>/git/ref/heads/dev`)이 `test_sha`와 같아야 한다. 다르면 **superseded**로 건너뛴다. 업로드도 alias 전환도 하지 않고 exit 0이며, 배포 성공으로 보고하지 않는다(`deploy_state=superseded`). 읽기가 실패하면 멈춘다(fail closed).
+5b. DB 마이그레이션 게이트(업로드 전): `MIGRATION_PATH_REGEX`가 켜져 있으면 `db_applied_sha_ssm_parameter`(SSM, 우선) 또는 `db_applied_sha` 입력을 기준으로 `git diff --name-only <적용 SHA>..<test_sha>`를 본다. 적용 SHA가 비었거나 0이거나, 이력에 없거나, `test_sha`의 조상이 아니면 막는다. 마이그레이션 경로가 바뀌었어도 막는다. 둘 다 exit 0 + `deploy_state=skipped_db_migration`이며 업로드하지 않는다. SSM 읽기 실패·형식 오류는 멈춘다(fail closed). ECS 규칙(`dev-ecs-release.yml`)과 같은 기준이다.
 6. S3: `dev-lambda/<제품>/<커밋 SHA>/<SHA-256>.zip` 불변 키에 보관한다. 같은 키가 이미 있으면 해시 메타데이터가 같을 때만 재사용하고, 다르면 덮어쓰지 않고 실패한다. 버킷 버저닝이 꺼져 있으면 실패한다(고정 객체 버전이 필요하다). 업로드에는 S3 체크섬(SHA-256)을 함께 보낸다.
 7. 이전 버전 기록: 현재 alias `live`의 버전(예: 5)을 되돌리기 목표로 기록한다. 숫자 게시 버전이 아니면(예: `$LATEST`) 여기서 멈춘다.
 8. 코드 갱신: 함수의 `RevisionId`를 조건으로 `update-function-code`를 고정 S3 객체 버전으로 실행한다. 상태가 `Successful`이 될 때까지 기다린다.
 9. 해시 확인: `CodeSha256`이 ZIP의 SHA-256(base64)과 같아야 한다. 다르면 게시하지 않는다.
-10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다.
-11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다.
+10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다. 게시 결과가 이전 버전과 같은 번호(같은 아티팩트를 다시 게시)면 **이미 배포됨**으로 본다. alias가 이미 그 버전·해시를 가리키면 아무것도 바꾸지 않고 exit 0 + `deploy_state=already_deployed`, 아니면 실패한다.
+10a. alias 전환 직전 최신 커밋을 한 번 더 확인한다(5a와 같은 규칙). 바뀌었으면 alias를 옮기지 않고 `superseded`로 끝낸다. 게시된 버전은 남아도 된다.
+11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다. 성공하면 `deploy_state=deployed`.
 12. 상태 확인: alias가 새 버전을 가리키고, 그 코드 해시가 맞고, 상태가 `Active`인지 본다.
-13. 실패 시 되돌리기: 12단계가 실패하면 alias를 다시 읽는다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1).
+13. 실패 시 되돌리기: 12단계가 실패하면 alias를 다시 읽는다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1, `deploy_state=reverted`).
 14. alias가 다른 버전(예: 7)을 가리키면 건드리지 않는다. exit 2와 `Manual check required`를 출력한다(다른 주체의 변경을 덮지 않는다).
 15. 되돌리기 쓰기가 오류를 내도, 다시 읽었을 때 목표 버전이고 `Active`면 성공으로 처리한다. 그렇지 않으면 exit 2와 `ROLLBACK FAILED`를 출력하고 사람이 확인한다.
 
 결과를 모르는 쓰기 단계(S3 업로드, `update-function-code`, `publish-version`, `update-alias`)는 자동으로 다시 실행하지 않는다. alias는 다시 읽어서 상태만 판단한다. 충돌 메시지(PreconditionFailed)로 거절되면 alias는 건드리지 않고 실패로 끝낸다.
 
-스크립트 체크아웃 확인: 스크립트는 이 워크플로가 실행된 커밋(`github.workflow_sha`)과 같은 체크아웃에서만 돈다. 호출자가 옛 스크립트를 고를 수 없다.
+스크립트 체크아웃 확인: 스크립트는 이 워크플로가 실행된 커밋(`job.workflow_sha`)과 같은 체크아웃에서만 돈다. 호출자가 옛 스크립트를 고를 수 없다.
+
+출력: `deploy_state`는 `deployed`, `already_deployed`, `superseded`, `skipped_db_migration`, `reverted`, `rolled_back` 중 하나다. `deployed`와 `already_deployed`만 배포 완료다. 나머지는 배포되지 않았다.
 
 ## 4. 되돌리기 전용 실행
 
-- `mode=rollback`과 `rollback_version`(게시된 숫자 버전)을 넣는다.
+- `mode=rollback`과 `rollback_version`(게시된 숫자 버전)을 넣는다. 호출자 이벤트는 `push` 또는 수동 `workflow_dispatch`(`dev` 브랜치)다. 릴리스는 `push`만 허용한다.
+- 되돌리기는 최신 커밋 검사와 DB 게이트를 건너뛴다. 이전 게시 버전으로 되돌리는 일은 새 코드를 올리지 않으므로 마이그레이션과 무관하다.
 - `$LATEST`, 숫자가 아닌 값은 AWS 호출 전에 거절한다.
 - 대상 버전이 존재하고 `Active`일 때만 alias `live`만 바꾼다. 코드는 바꾸지 않는다.
 - 이미 그 버전이면 아무 것도 하지 않고 성공으로 끝낸다.
@@ -74,10 +81,13 @@
 | 게시 | `lambda:PublishVersion` | 제품 함수 ARN |
 | alias 읽기·전환 | `lambda:GetAlias`, `lambda:UpdateAlias` | 제품 함수 ARN의 alias `live` |
 | 아티팩트 쓰기 | `s3:PutObject` | `arn:aws:s3:::<버킷>/dev-lambda/<제품>/*` |
+| 아티팩트 존재 확인 | `s3:ListBucket`, 조건 `s3:prefix` = `dev-lambda/<제품>/*` | `arn:aws:s3:::<버킷>` (목록 권한이 없으면 없는 키가 403으로 나와 첫 업로드가 실패한다. 삭제 권한은 아니다) |
+| SSE-KMS 버킷이면 | `kms:Decrypt`, `kms:GenerateDataKey`, 조건 `kms:ViaService` = `s3.<리전>.amazonaws.com` | 버킷 키 ARN (고정) |
+| DB 게이트 적용 SHA 읽기(SSM 사용 시) | `ssm:GetParameter` | 적용 SHA 파라미터 ARN 한 개 |
 | 아티팩트 읽기(해시·버전 확인, 코드 갱신이 읽음) | `s3:GetObject`, `s3:GetObjectVersion` | 같은 접두사 |
 | 함수 대기 | `lambda:GetFunction` | 제품 함수 ARN (`wait function-updated-v2`) |
 
-- 삭제 권한(`s3:DeleteObject`, `lambda:DeleteFunction` 등)은 주지 않는다.
+- 삭제 권한(`s3:DeleteObject`, `lambda:DeleteFunction` 등)은 주지 않는다. 버킷 목록은 위 접두사 조건으로만 연다.
 - 권한 경계(`dev-boundary`)가 위 작업을 막지 않는지 확인한다.
 - 역할 ARN, 버킷 이름, 계정 ID는 저장소 변수로 고정한다. 와일드카드 계정·버킷은 쓰지 않는다.
 - 신뢰 정책(켜기 전 필수, 만들지 않음): 아래 조건을 모두 넣는다.
@@ -118,7 +128,9 @@
 배포 조건(코드가 강제하는 부분):
 - 호출 저장소: `ranikun-labs/finance-harness-be`(finance) 또는 `ranikun-labs/carelog-be`(carelog)만.
 - 배포 ref: `refs/heads/dev`만. 두 저장소의 실제 배포 워크플로(`dev-release.yml`)가 `push` on `dev`로 돌므로 그에 맞춘다.
-- 이벤트: `push`만. `workflow_dispatch`로 릴리스하지 않는다(수동 재실행이 필요하면 Owner가 따로 정한다).
+- 이벤트: 릴리스는 `push`만. 되돌리기는 `push` 또는 수동 `workflow_dispatch`(`dev`)를 허용한다. 릴리스를 수동 재실행하는 경로는 만들지 않는다.
+- 호출자 워크플로 권한: `contents: read`, `actions: read`(같은 실행 아티팩트 수신), `id-token: write`(OIDC). 저장소 전체 토큰은 넘기지 않는다.
+- 최신 커밋 검사는 `dev` 브랜치 읽기(`contents: read`)로 한다. 추가 시크릿은 없다.
 - 스크립트 커밋: 체크아웃 커밋 = `job.workflow_sha`(재사용 워크플로 파일의 커밋). 저장소는 `job.workflow_repository`가 `ranikun-labs/platform-infra`여야 하고, 비어 있거나 다르면 자격 증명 전에 실패한다. `github.workflow_sha`는 호출자 기준 값일 수 있어 쓰지 않는다.
 
 설정 조건(사람이 만든다):
@@ -179,7 +191,7 @@ resource "aws_lambda_alias" "live" {
 
 | 명령 | 목적 |
 |---|---|
-| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`로 시험 33개(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
+| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`·`gh`로 시험 44개(RPL-647 가드 포함: 최신 커밋 건너뜀, 게시 뒤 최신 커밋 변경, `gh` 읽기 실패 멈춤, 마이그레이션 차단·허용·적용 SHA 불명, SSM 읽기 실패 멈춤, 같은 버전 재실행 = 이미 배포됨, 되돌리기만 `workflow_dispatch` 허용)(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
 | `bash -n scripts/dev-lambda-release/*.sh` | 문법 |
 | `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/dev-lambda-release.yml'))"` | YAML 문법 |
 | `python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v` | DEV 규칙(`dev_files`)과 역할을 맡는 워크플로 목록에 새 워크플로를 넣고 기존 규칙을 그대로 통과 |
@@ -195,6 +207,7 @@ resource "aws_lambda_alias" "live" {
 ## 11. 아직 안 되는 일 (NOT_RUN 포함)
 
 - 실제 AWS 조회·적용·배포: 하지 않았다(NOT_RUN, 금지 범위).
+- 최신 커밋 검사는 `gh api`로 `dev` tip을 읽는다. 읽기와 alias 전환 사이에 새 push가 들어오면 그 사이는 막지 못한다(ECS와 같은 한계, 게시 버전은 남을 수 있다).
 - 실제 GitHub Actions 실행: 이 변경을 push한 뒤 CI가 `scripts/tests`와 platform 행렬을 돌린다. 재사용 워크플로를 호출하는 실행은 아직 없다(NOT_RUN).
 - `actionlint`·`shellcheck`: 이 환경에 설치되어 있지 않아 실행하지 않았다(NOT_RUN).
 - 상태 확인은 alias 버전, 코드 해시, `Active` 상태만 본다. HTTP 호출로 API 응답을 확인하지는 않는다.
