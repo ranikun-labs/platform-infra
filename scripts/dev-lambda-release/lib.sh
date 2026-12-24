@@ -89,10 +89,13 @@ check_dev_tip() {
 # Input: MIGRATION_PATH_REGEX (empty = gate off), DB_APPLIED_SHA or DB_APPLIED_SHA_SSM_PARAMETER (SSM wins), REPO_DIR (caller checkout, full history).
 db_gate() {
   local applied="${DB_APPLIED_SHA:-}" zero=0000000000000000000000000000000000000000 changed rc=0
-  [[ -n "${MIGRATION_PATH_REGEX:-}" ]] || return 0
+  if [[ -z "${MIGRATION_PATH_REGEX:-}" ]]; then
+    echo "::warning title=DB migration gate is off::MIGRATION_PATH_REGEX is empty; migration paths are NOT checked for this product"
+    return 0
+  fi
   if [[ -n "${DB_APPLIED_SHA_SSM_PARAMETER:-}" ]]; then
     [[ "$DB_APPLIED_SHA_SSM_PARAMETER" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "db_applied_sha_ssm_parameter has an invalid format"
-    applied="$(aws ssm get-parameter --name "$DB_APPLIED_SHA_SSM_PARAMETER" --query 'Parameter.Value' --output text)" \
+    applied="$(aws ssm get-parameter --name "$DB_APPLIED_SHA_SSM_PARAMETER" --query 'Parameter.Value' --output text 2>/dev/null)" \
       || die "unable to read the applied DB SHA from SSM (fail closed)"
     [[ "$applied" =~ ^[0-9a-f]{40}$ && "$applied" != "$zero" ]] \
       || die "the applied DB SHA in SSM is a placeholder, empty, all-zero or not a full SHA (fail closed)"
@@ -117,7 +120,10 @@ record_state() {
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "deploy_state=$1" >>"$GITHUB_OUTPUT"
   fi
-  info "deploy_state=$1"
+  case "$1" in
+    deployed|already_deployed|rolled_back|already_at_target) info "deploy_state=$1" ;;
+    *) echo "::notice title=Deploy not performed::deploy_state=$1; nothing was deployed by this run" ;;
+  esac
 }
 
 is_published_version() {

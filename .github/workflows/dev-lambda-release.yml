@@ -7,6 +7,10 @@ name: Release development Lambda (reusable)
 
 on:
   workflow_call:
+    outputs:
+      deploy_state:
+        description: Outcome of this run. deployed or already_deployed = live; any other value or empty = NOT deployed (superseded, skipped_db_migration, reverted, already_at_target, rolled_back, or the gate was off).
+        value: ${{ jobs.release.outputs.deploy_state || jobs.rollback.outputs.deploy_state }}
     inputs:
       product:
         description: finance or carelog. Allowlisted with its function name and caller repository in scripts/dev-lambda-release/lib.sh.
@@ -174,6 +178,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: dev-lambda-${{ inputs.product }}
+    outputs:
+      deploy_state: ${{ steps.rollback.outputs.deploy_state }}
     permissions:
       contents: read
       id-token: write
@@ -204,6 +210,7 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           allowed-account-ids: ${{ vars.DEV_AWS_ACCOUNT_ID }}
       - name: Rollback (alias only, to a published version)
+        id: rollback
         env:
           LAMBDA_RELEASE_ENABLED: ${{ vars.DEV_LAMBDA_RELEASE_ENABLED }}
           PRODUCT: ${{ inputs.product }}
