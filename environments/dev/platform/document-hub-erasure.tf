@@ -49,10 +49,25 @@ locals {
         Resource = [local.document_hub_erasure_table]
       },
       {
-        # Null guard: an absent LeadingKeys key would make ForAllValues true.
-        Sid      = "DocumentHubReadAndDeleteAccountRows"
+        # The five attributes of read_document_hub in the tool: pk is also its key condition, pk and sk its paging key.
+        # Select has no IfExists and every key has a Null guard, so a request without them is refused. The caller must therefore
+        # send Select = SPECIFIC_ATTRIBUTES together with its ProjectionExpression.
+        Sid      = "DocumentHubQueryAccountRows"
         Effect   = "Allow"
-        Action   = ["dynamodb:DeleteItem", "dynamodb:Query"]
+        Action   = ["dynamodb:Query"]
+        Resource = [local.document_hub_erasure_table]
+        Condition = {
+          "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
+          StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+          Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false", "dynamodb:Select" = "false" }
+        }
+      },
+      {
+        # Null guard: an absent LeadingKeys key would make ForAllValues true.
+        Sid      = "DocumentHubDeleteAccountRows"
+        Effect   = "Allow"
+        Action   = ["dynamodb:DeleteItem"]
         Resource = [local.document_hub_erasure_table]
         Condition = {
           "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
