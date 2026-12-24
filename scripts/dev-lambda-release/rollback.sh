@@ -24,6 +24,7 @@ alias_read || die "cannot read alias $LAMBDA_RELEASE_ALIAS (nothing changed)"
 PREV_VERSION="$ALIAS_VERSION"
 if [[ "$PREV_VERSION" == "$TARGET" ]]; then
   info "alias $LAMBDA_RELEASE_ALIAS already points at $TARGET; nothing to do"
+  record_state already_at_target
   exit 0
 fi
 info "alias $LAMBDA_RELEASE_ALIAS: $PREV_VERSION -> $TARGET"

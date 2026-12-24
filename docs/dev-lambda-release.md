@@ -57,15 +57,17 @@
 
 스크립트 체크아웃 확인: 스크립트는 이 워크플로가 실행된 커밋(`job.workflow_sha`)과 같은 체크아웃에서만 돈다. 호출자가 옛 스크립트를 고를 수 없다.
 
-출력: `deploy_state`는 `deployed`, `already_deployed`, `superseded`, `skipped_db_migration`, `reverted`, `rolled_back` 중 하나다. `deployed`와 `already_deployed`만 배포 완료다. 나머지는 배포되지 않았다.
+qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 버전 번호(qualifier)를 지정한다. qualifier 없이 `$LATEST`를 호출하면 건너뛴 실행 뒤에도 옛 코드가 남아 실행될 수 있다. 건너뛴 실행은 `$LATEST`와 게시 버전을 되돌리지 않는다.
+
+출력: 호출자는 `outputs.deploy_state`를 읽는다. 값은 `deployed`, `already_deployed`, `superseded`, `skipped_db_migration`, `reverted`, `rolled_back`, `already_at_target` 중 하나다. `deployed`와 `already_deployed`만 배포 완료다. **빈 값(꺼짐·실패 포함)과 나머지 값은 미배포**다. 건너뛸 때는 `::notice`로 이유를 남긴다. 호출자는 `deploy_state`가 `deployed` 또는 `already_deployed`일 때만 성공으로 처리해야 한다.
 
 ## 4. 되돌리기 전용 실행
 
 - `mode=rollback`과 `rollback_version`(게시된 숫자 버전)을 넣는다. 호출자 이벤트는 `push` 또는 수동 `workflow_dispatch`(`dev` 브랜치)다. 릴리스는 `push`만 허용한다.
-- 되돌리기는 최신 커밋 검사와 DB 게이트를 건너뛴다. 이전 게시 버전으로 되돌리는 일은 새 코드를 올리지 않으므로 마이그레이션과 무관하다.
+- 되돌리기는 최신 커밋 검사와 DB 게이트를 건너뛴다. 되돌릴 버전이 지금 적용된 스키마와 맞는지는 승인자가 확인한다. DDL은 되돌리지 않는다. 예: 컬럼을 지운 마이그레이션 뒤의 버전으로 옛 버전을 되돌리면 옛 코드가 없는 컬럼을 읽어 장애가 날 수 있다.
 - `$LATEST`, 숫자가 아닌 값은 AWS 호출 전에 거절한다.
 - 대상 버전이 존재하고 `Active`일 때만 alias `live`만 바꾼다. 코드는 바꾸지 않는다.
-- 이미 그 버전이면 아무 것도 하지 않고 성공으로 끝낸다.
+- 이미 그 버전이면 아무 것도 바꾸지 않고 `deploy_state=already_at_target`을 기록해 끝낸다.
 - 전환 뒤에는 alias 버전과 상태를 다시 확인한다.
 
 ## 5. 권한과 자원(켜기 전에 사람이 만든다. 이번 변경은 만들지 않았다)
@@ -134,6 +136,7 @@
 - 스크립트 커밋: 체크아웃 커밋 = `job.workflow_sha`(재사용 워크플로 파일의 커밋). 저장소는 `job.workflow_repository`가 `ranikun-labs/platform-infra`여야 하고, 비어 있거나 다르면 자격 증명 전에 실패한다. `github.workflow_sha`는 호출자 기준 값일 수 있어 쓰지 않는다.
 
 설정 조건(사람이 만든다):
+- 제품별 DB 변경 경로 정규식(`migration_path_regex`)을 호출자가 정한다. 빈 값이면 DB 가드가 꺼지고 `::warning`만 남는다. 켜기 전에 정규식을 지정하고, 마이그레이션 적용 SHA(`db_applied_sha_ssm_parameter`)를 검증 뒤 채운다.
 1. GitHub environment `dev-lambda-finance`, `dev-lambda-carelog`(호출 저장소마다): 필수 검토자, 배포 브랜치 `dev`만 허용(deployment branch rule).
 2. 신뢰 정책: 5.1절의 `sub`, `job_workflow_ref`(고정 SHA 또는 승인된 ref), `aud`를 모두 넣는다.
 3. S3 버킷: 5.2절 조건 전부.

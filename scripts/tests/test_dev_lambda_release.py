@@ -636,6 +636,68 @@ class ReleaseScriptTest(unittest.TestCase):
         proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5", EVENT_NAME="workflow_dispatch")
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    # ---- RPL-647 review round 2: visible outcome, warnings, no ARN in errors, docs wording
+
+    def test_workflow_exports_deploy_state_to_callers(self):
+        import yaml
+        doc = yaml.safe_load((REPO / ".github/workflows/dev-lambda-release.yml").read_text())
+        outputs = doc[True]["workflow_call"].get("outputs", {})
+        self.assertIn("deploy_state", outputs)
+        value = outputs["deploy_state"]["value"]
+        self.assertIn("jobs.release.outputs.deploy_state", value)
+        self.assertIn("jobs.rollback.outputs.deploy_state", value)
+        self.assertIn("deploy_state", doc["jobs"]["release"]["outputs"])
+        self.assertIn("deploy_state", doc["jobs"]["rollback"]["outputs"])
+
+    def test_skipped_run_prints_a_notice_and_writes_state(self):
+        self.set_tips([{"out": "b" * 40}])
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", self.happy_script(), GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("::notice", proc.stdout)
+        self.assertIn("deploy_state=superseded", out.read_text())
+
+    def test_empty_migration_regex_warns_that_db_gate_is_off(self):
+        self.set_tips([{"out": SHA_A}])
+        script = self.happy_script()
+        script["s3api head-object query=Metadata.sha256"] = [_resp(out=self.sha)]
+        proc = self.run_script("release.sh", script, MIGRATION_PATH_REGEX="")
+        self.assertIn("::warning", proc.stdout + proc.stderr)
+
+    def test_ssm_read_error_does_not_print_arn_or_account(self):
+        repo, shas = self.make_repo([{"src/a.txt": "a"}, {"src/b.txt": "b"}])
+        head = shas[1]
+        self.set_tips([{"out": head}])
+        leaked = "arn:aws:ssm:ap-northeast-2:123456789012:parameter/ranikun/dev/db"
+        script = self.happy_script()
+        script["ssm get-parameter"] = [_resp(rc=255, err=f"ParameterNotFound: {leaked}")]
+        proc = self.run_script(
+            "release.sh", script, TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
+            MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA_SSM_PARAMETER="/ranikun/dev/db",
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("123456789012", proc.stdout + proc.stderr)
+        self.assertNotIn("parameter/ranikun", proc.stdout + proc.stderr)
+
+    def test_rollback_already_at_target_records_state(self):
+        out = self.tmp / "gh_output"
+        script = {
+            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-alias": [_resp(out="5\tREVC")],
+        }
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5",
+                               EVENT_NAME="workflow_dispatch", GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("deploy_state=already_at_target", out.read_text() if out.exists() else "")
+
+    def test_docs_wording_fixed(self):
+        text = (REPO / "docs/dev-lambda-release.md").read_text()
+        self.assertNotIn("마이그레이션과 무관하다", text)
+        self.assertIn("DDL은 되돌리지 않는다", text)
+        self.assertIn("qualifier", text)
+        self.assertIn("deploy_state", text)
+        self.assertIn("MIGRATION_PATH_REGEX", text)
+
     # ---- helpers and static checks
 
     def test_hex_to_b64_matches_raw_digest(self):
