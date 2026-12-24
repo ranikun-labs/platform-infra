@@ -25,9 +25,11 @@ locals {
 
   # Declared = what containers name, plus the Tunnel token of the sidecar. Base ARN drops an ECS JSON-key suffix
   # (name:key:: has 9 colon parts, the base has 7). SSM parameter ARNs have 6 parts and stay unchanged.
-  declared_secret_refs = concat(values(var.secrets), var.cloudflared == null ? [] : [var.cloudflared.token_secret_arn])
-  declared_bases       = [for r in local.declared_secret_refs : try(join(":", slice(split(":", r), 0, 7)), r)]
-  iam_bases            = [for r in local.execution_secret_arns : try(join(":", slice(split(":", r), 0, 7)), r)]
+  # Secrets named inside additional_containers (for example the carelog TLS bundle or a sidecar) are declared too.
+  additional_secret_refs = flatten([for c in var.additional_containers : [for s in try(c.secrets, []) : s.valueFrom]])
+  declared_secret_refs   = concat(values(var.secrets), var.cloudflared == null ? [] : [var.cloudflared.token_secret_arn], local.additional_secret_refs)
+  declared_bases         = [for r in local.declared_secret_refs : try(join(":", slice(split(":", r), 0, 7)), r)]
+  iam_bases              = [for r in local.execution_secret_arns : try(join(":", slice(split(":", r), 0, 7)), r)]
 
   # Per declared base: exact exception, or in scope. Parts: arn:partition:service:region:account:resource...
   # The path check is an exact-prefix match with a trailing slash ("dev/carelog/" is not "dev/carelog-x/"), plus

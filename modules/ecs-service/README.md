@@ -55,11 +55,13 @@ finance는 아직 배포 전으로 보이지만, 실제 DEV 비밀 이름을 볼
 
 ## 시험
 
-`tests/secret_boundary.tftest.hcl`: 허용 실행 6개(서비스 경로, JSON 키 접미사, 공유 예외, Tunnel 토큰, SSM 형식, 범위 없음 회귀)와 거절 실행 21개(위 목록 각각). 시험은 mock provider만 쓰며 AWS를 호출하지 않는다.
+`tests/secret_boundary.tftest.hcl`: 허용 실행 8개(서비스 경로, JSON 키 접미사, 공유 예외, 범위 안의 ranikun/<환경>/ 예외, Tunnel 토큰, SSM 형식, additional_containers 비밀, 범위 없음 회귀)와 거절 실행 25개(위 목록 각각, 예외의 계정·리전·환경, additional_containers의 다른 서비스 비밀 포함). 시험은 mock provider만 쓰며 AWS를 호출하지 않는다.
 
 ## 알려진 한계
 
 - 실제 DEV tfvars의 비밀 이름 검사는 하지 않았다(확인 불가).
-- `additional_containers`의 원본 정의에 든 비밀 참조는 검사하지 않는다(원본 JSON을 해석하지 않는다).
+- 값이 계획 때 알 수 없는(unknown) 비밀 ARN의 동작은 시험하지 않았다. 검사는 apply 단계에서 다시 평가되는 것으로 보지만 확인하지 않았다.
+- `additional_containers`는 `secrets[].valueFrom`만 검사한다. 그 밖의 원본 필드(예: 환경 변수 값)는 해석하지 않는다.
 - 범위가 없을 때 계획 경고가 없다(위 "입력이 없을 때" 참조).
-- 실행 역할의 부가 정책(`app_policy_json`)이나 루트가 만든 외부 역할(`existing_execution_role_arn`)의 권한은 이 검사 밖이다.
+- 작업 역할(`app_policy_json`, 앱 컨테이너가 AWS API를 부르는 권한)에 비밀 읽기 권한을 주면 이 경계 밖이다. 이 검사는 실행 역할의 비밀 권한만 본다. 작업 역할 권한은 따로 검토해야 한다.
+- `existing_execution_role_arn`으로 받은 외부 실행 역할에 붙은 권한은 이 검사 밖이다. 모듈이 쓰는 인라인 정책만 맞춘다.

@@ -410,3 +410,114 @@ run "reject_iam_entry_with_key_suffix" {
 
   expect_failures = [aws_ecs_task_definition.baseline]
 }
+
+# ---- Follow-up: shared exceptions must match the scope's account, region, partition and environment prefix.
+run "reject_exception_other_account" {
+  command = plan
+
+  variables {
+    secret_scope = {
+      account_id  = "111122223333"
+      region      = "ap-northeast-2"
+      environment = "dev"
+      service     = "carelog"
+      shared_exceptions = {
+        "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:dev/platform/jwt-signing-AbCdEf" = "other account"
+      }
+    }
+  }
+
+  expect_failures = [var.secret_scope]
+}
+
+run "reject_exception_other_region" {
+  command = plan
+
+  variables {
+    secret_scope = {
+      account_id  = "111122223333"
+      region      = "ap-northeast-2"
+      environment = "dev"
+      service     = "carelog"
+      shared_exceptions = {
+        "arn:aws:secretsmanager:us-east-1:111122223333:secret:dev/platform/jwt-signing-AbCdEf" = "other region"
+      }
+    }
+  }
+
+  expect_failures = [var.secret_scope]
+}
+
+run "reject_exception_other_environment" {
+  command = plan
+
+  variables {
+    secret_scope = {
+      account_id  = "111122223333"
+      region      = "ap-northeast-2"
+      environment = "dev"
+      service     = "carelog"
+      shared_exceptions = {
+        "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:prod/platform/jwt-signing-AbCdEf" = "other environment"
+      }
+    }
+  }
+
+  expect_failures = [var.secret_scope]
+}
+
+run "accept_exception_under_ranikun_env_prefix" {
+  command = plan
+
+  variables {
+    secret_scope = {
+      account_id  = "111122223333"
+      region      = "ap-northeast-2"
+      environment = "dev"
+      service     = "carelog"
+      shared_exceptions = {
+        "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/hmac-AbCdEf" = "identity HMAC key (Owner list)"
+      }
+    }
+    secrets               = { HMAC = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/hmac-AbCdEf" }
+    execution_secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/identity/hmac-AbCdEf"]
+  }
+}
+
+# ---- Follow-up: secrets named inside additional_containers (carelog TLS bundle, sidecar) are declared and checked.
+run "accept_additional_container_secret_in_scope" {
+  command = plan
+
+  variables {
+    secret_scope = { account_id = "111122223333", region = "ap-northeast-2", environment = "dev", service = "carelog" }
+    additional_containers = [{
+      name      = "tls-init"
+      image     = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/tls-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      essential = false
+      secrets   = [{ name = "TLS_BUNDLE_JSON", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/tls-bundle-AbCdEf" }]
+    }]
+    execution_secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog/tls-bundle-AbCdEf"]
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.baseline.container_definitions)) == 2
+    error_message = "The additional container must be in the task definition."
+  }
+}
+
+run "reject_additional_container_secret_other_service" {
+  command = plan
+
+  variables {
+    secret_scope = { account_id = "111122223333", region = "ap-northeast-2", environment = "dev", service = "carelog" }
+    additional_containers = [{
+      name      = "tls-init"
+      image     = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/tls-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      essential = false
+      secrets   = [{ name = "TLS_BUNDLE_JSON", valueFrom = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance/tls-bundle-AbCdEf" }]
+    }]
+    execution_secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance/tls-bundle-AbCdEf"]
+  }
+
+  expect_failures = [aws_ecs_task_definition.baseline]
+}

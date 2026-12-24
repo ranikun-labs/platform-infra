@@ -169,7 +169,7 @@ variable "existing_discovery_service_arn" {
   default     = null
 }
 
-# RPL-649: per-service secret boundary. Null keeps the current behaviour (plan warning only). Set: every declared secret
+# RPL-649: per-service secret boundary. Null keeps the current behaviour (no name check). Set: every declared secret
 # must be an exact ARN in this account, region and <environment>/<service>/ path, or an exact entry in shared_exceptions
 # with a reason, and the execution role grants must equal the declared set.
 variable "secret_scope" {
@@ -196,8 +196,10 @@ variable "secret_scope" {
   validation {
     condition = var.secret_scope == null ? true : alltrue([for arn, reason in var.secret_scope.shared_exceptions :
       can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", arn)) &&
-      !can(regex("/\\.\\.?(/|$)", arn)) && !strcontains(arn, "//") && trimspace(reason) != ""
+      !can(regex("/\\.\\.?(/|$)", arn)) && !strcontains(arn, "//") && trimspace(reason) != "" &&
+      try(split(":", arn)[1] == "aws" && split(":", arn)[3] == var.secret_scope.region && split(":", arn)[4] == var.secret_scope.account_id, false) &&
+      try(startswith(split(":secret:", arn)[1], "${var.secret_scope.environment}/") || startswith(split(":secret:", arn)[1], "ranikun/${var.secret_scope.environment}/"), false)
     ])
-    error_message = "Each shared_exceptions key must be an exact Secrets Manager base ARN (no wildcard, no JSON key, no dot segment, no double slash), and each reason must be non-empty."
+    error_message = "Each shared_exceptions key must be an exact Secrets Manager base ARN of this account, region and partition, under <environment>/ or ranikun/<environment>/ (no wildcard, no JSON key, no dot segment, no double slash), with a non-empty reason."
   }
 }
