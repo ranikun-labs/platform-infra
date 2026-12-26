@@ -643,3 +643,51 @@ run "oauth_route_switch_builds_approved_arn" {
     error_message = "Switch on: the permission names the approved <env>-platform-oauth ARN built from aws_region and aws_account_id."
   }
 }
+
+# RPL-450: stage limit of the api host. All three hosts are on so the oauth and mcp stages prove they are not affected.
+run "devai_api_throttle_unset_keeps_shared_limits" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_mcp_domains_enabled = true
+  }
+
+  assert {
+    condition = alltrue([for s in [aws_apigatewayv2_stage.devai_default[0], aws_apigatewayv2_stage.devai_oauth_default[0], aws_apigatewayv2_stage.devai_mcp_default[0]] :
+      s.default_route_settings[0].throttling_burst_limit == 20 && s.default_route_settings[0].throttling_rate_limit == 10
+    ])
+    error_message = "Unset: all three stages keep the shared burst 20 and rate 10."
+  }
+}
+
+run "devai_api_throttle_changes_the_api_host_only" {
+  command = plan
+
+  variables {
+    devai_api_domains_enabled = true
+    devai_mcp_domains_enabled = true
+    devai_api_throttle        = { burst_limit = 7, rate_limit = 3 }
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_burst_limit == 7 && aws_apigatewayv2_stage.devai_default[0].default_route_settings[0].throttling_rate_limit == 3
+    error_message = "The api stage must use devai_api_throttle."
+  }
+
+  assert {
+    condition = alltrue([for s in [aws_apigatewayv2_stage.devai_oauth_default[0], aws_apigatewayv2_stage.devai_mcp_default[0]] :
+      s.default_route_settings[0].throttling_burst_limit == 20 && s.default_route_settings[0].throttling_rate_limit == 10
+    ])
+    error_message = "The oauth and mcp stages must keep the shared limits."
+  }
+}
+
+run "devai_api_throttle_zero_is_rejected" {
+  command = plan
+
+  variables {
+    devai_api_throttle = { burst_limit = 20, rate_limit = 0 }
+  }
+  expect_failures = [var.devai_api_throttle]
+}

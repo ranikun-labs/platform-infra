@@ -79,7 +79,7 @@ variable "lambda_timeout_seconds" {
 }
 
 variable "lambda_reserved_concurrency" {
-  description = "Abuse and cost cap. Null leaves it unreserved (the account unreserved pool must stay >= 10). DEV initial candidate: 10 (Owner decision, set in tfvars, not here). Adjust after measured response time, throughput, cost and fault isolation."
+  description = "Abuse and cost cap. Required when dev_ai_auth.enabled is true, so a forgotten value cannot remove the cap. The AWS Lambda guide keeps 100 units of the account limit unreserved. Owner decision, set in tfvars, not here (runbook section 11). Adjust after measured response time, throughput, cost and fault isolation."
   type        = number
   default     = null
   validation {

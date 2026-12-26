@@ -19,6 +19,8 @@ mock_provider "aws" {
 variables {
   aws_region     = "ap-northeast-2"
   aws_account_id = "111122223333"
+  # Required with dev_ai_auth.enabled (RPL-450). dev_ai_without_concurrency_is_rejected covers the missing value.
+  lambda_reserved_concurrency = 10
 }
 
 run "disabled_creates_nothing" {
@@ -1227,5 +1229,52 @@ run "signup_true_opens" {
   assert {
     condition     = length(aws_apigatewayv2_route.identity) == 18
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
+  }
+}
+
+# RPL-450: a plan that forgets the value must fail instead of removing the login concurrency cap.
+run "dev_ai_without_concurrency_is_rejected" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    identity_table_name               = "test-dev-identity"
+    lambda_reserved_concurrency       = null
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "https://issuer.example.com"
+      audience                = "aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.com"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 900
+      max_attempts            = 5
+      resend_cooldown_seconds = 60
+    }
+  }
+  expect_failures = [aws_lambda_function.identity]
+}
+
+run "concurrency_can_stay_unset_without_dev_ai" {
+  command = plan
+
+  variables {
+    identity_lambda_enabled           = true
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    lambda_reserved_concurrency       = null
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.identity) == 1
+    error_message = "With Dev AI off the value stays optional."
   }
 }
