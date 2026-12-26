@@ -74,16 +74,23 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 | MCP 실행 역할 (`dev-platform-mcp-resource`) | `document_hub_mcp_boundary_enabled` | 공통 상한의 문장 4개 그대로 + 허브 `mcp` 별칭 호출 1개 | platform root `mcp_resource_permissions_boundary_arn` |
 | 탈퇴 삭제 역할 (`dev-platform-document-hub-erasure`) | `document_hub_erasure_boundary_enabled` | 허브 테이블 하나의 항목 작업, `dynamodb:ReturnValues` 없음 또는 NONE만 허용 | platform root `document_hub_erasure_permissions_boundary_arn` |
 
-켜는 순서:
-1. 관리자가 이 root를 로컬에서 apply한다. 스위치를 켜서 상한 정책을 만든다. 정책은 새로 생기는 1개씩이고 기존 정책은 바뀌지 않는다.
-2. 출력 ARN(`mcp_resource_boundary_arn`, `document_hub_erasure_boundary_arn`)을 platform root 입력에 넣는다. 이때는 호출 스위치를 켜지 않는다.
-3. 탈퇴 삭제 상한을 켜기 전에는 고친 삭제 도구로 DEV 시험 계정 삭제 1건이 통과하는지 확인한다.
-4. 마지막으로 호출 스위치 `mcp_document_hub_invoke_enabled`를 켠다. 전용 상한 ARN이 없으면 계획이 실패한다.
+### 탈퇴 삭제 역할 순서
 
-되돌리기:
-- MCP 호출을 끄려면 `mcp_document_hub_invoke_enabled`를 `false`로 되돌리고, `mcp_resource_permissions_boundary_arn`을 `null`로 되돌린다. mcp_resource 역할은 다시 공통 상한을 쓴다.
-- 상한 정책과 그 스위치는 그대로 둔다. 상한을 끄면 `prevent_destroy`로 계획이 실패하므로 정책을 지우지 않는다.
-- 탈퇴 삭제 역할은 `document_hub_erasure_role_enabled`를 `false`로 끈다. 상한은 남긴다.
+1. 관리자가 이 root를 로컬에서 apply해 탈퇴 삭제 상한을 만든다(스위치 `document_hub_erasure_boundary_enabled`). 기존 정책은 바뀌지 않는다.
+2. 출력 ARN을 platform root의 `document_hub_erasure_permissions_boundary_arn`에 넣고 `document_hub_erasure_role_enabled`를 켠다(역할 생성과 상한 연결).
+3. 역할이 실제 계정에 쓰기 전에, 고친 삭제 도구(platform-services PR 194, 병합 후)로 DEV 시험 계정 삭제 1건이 통과하는지 확인한다. 이 확인은 DEV 단계이며 AWS 사실이 아니다.
+
+### 문서 허브 호출 순서 (별도)
+
+1. 관리자가 상한을 만든다(`document_hub_mcp_boundary_enabled`).
+2. 출력 ARN을 `mcp_resource_permissions_boundary_arn`에 넣는다. 이때 호출 스위치는 켜지 않는다.
+3. 마지막으로 `mcp_document_hub_invoke_enabled`를 켠다. 전용 상한 ARN이 없으면 계획이 실패한다.
+
+### 되돌리기
+
+- MCP 호출: 호출 스위치를 `false`로 되돌리고 `mcp_resource_permissions_boundary_arn`을 `null`로 되돌린다. mcp_resource 역할은 다시 공통 상한을 쓴다.
+- 탈퇴 삭제 역할: `document_hub_erasure_role_enabled`를 `false`로 끈다.
+- 상한 정책과 그 스위치는 그대로 둔다. 끄면 `prevent_destroy`로 계획이 실패하므로 정책을 지우지 않는다.
 
 ## Dev AI 운영자 권한 경계 (RPL-537)
 
