@@ -45,7 +45,7 @@ variable "mcp_resource_permissions_boundary_arn" {
 }
 
 variable "mcp_document_hub_invoke_enabled" {
-  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default: the role policy is unchanged. The dev-platform-lambda boundary has no lambda:InvokeFunction, so this alone does not make the call work; the boundary is a separate decision."
+  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default. Needs mcp_resource_permissions_boundary_arn first: the shared dev-platform-lambda ceiling has no lambda:InvokeFunction, so without that ARN the plan fails (precondition)."
   type        = bool
   default     = false
 }

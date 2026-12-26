@@ -7,6 +7,9 @@
 #    allowed only when the request does not ask for the old item back (dynamodb:ReturnValues absent or NONE). The IfExists form
 #    matters: the erasure tool never sends ReturnValues, so an absent key must pass.
 #
+# Before turning on the erasure ceiling: the erasure tool must be the version without the old-item argument on conditional
+# DeleteItem, and one deletion of a DEV test account must pass with this ceiling in place (DEV check, not an AWS fact).
+#
 # Switches: nothing is created while a switch is false. Turning a switch off after creation fails the plan (prevent_destroy).
 
 variable "document_hub_mcp_boundary_enabled" {
