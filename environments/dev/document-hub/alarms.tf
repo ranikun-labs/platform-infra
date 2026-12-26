@@ -60,3 +60,54 @@ check "alarms_reach_someone" {
     error_message = "alarm_topic_arns is empty, so the document hub alarms notify nobody."
   }
 }
+
+# ---- Extra alarms (RPL-633), OFF by default. Same topics, names and tags as above. Turn on with document_hub_extra_alarms_enabled.
+# SystemErrors: DynamoDB-side failures (the 5xx-class errors the table reports). UserErrors: client-side request errors. The erasure
+# tool's delete failures are not a metric of this table: they are counted in the tool's ledger, so this alarm is only a proxy (UNKNOWN).
+locals {
+  extra_table_alarms = var.document_hub_extra_alarms_enabled && local.table_on == 1 ? {
+    system-errors = { metric = "SystemErrors", threshold = 1 }
+    user-errors   = { metric = "UserErrors", threshold = var.user_errors_alarm_threshold }
+  } : {}
+
+  # Duration p95 against 80% of the function timeout, so it moves with the timeout instead of a second number.
+  extra_function_duration_on = var.document_hub_extra_alarms_enabled && local.function_on == 1
+}
+
+resource "aws_cloudwatch_metric_alarm" "extra_table" {
+  for_each = local.extra_table_alarms
+
+  alarm_name          = "dev-devai-document-hub-table-${each.key}"
+  alarm_description   = "Document hub table ${each.value.metric}."
+  namespace           = "AWS/DynamoDB"
+  metric_name         = each.value.metric
+  dimensions          = { TableName = local.name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = each.value.threshold
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_topic_arns
+  ok_actions          = var.alarm_topic_arns
+  tags                = local.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "extra_function_duration" {
+  count = local.extra_function_duration_on ? 1 : 0
+
+  alarm_name          = "dev-devai-document-hub-function-duration"
+  alarm_description   = "Document hub function Duration p95 at or above 80% of the timeout."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Duration"
+  dimensions          = { FunctionName = local.name }
+  extended_statistic  = "p95"
+  period              = 300
+  evaluation_periods  = 2
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = var.lambda_timeout_seconds * 1000 * 0.8
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_topic_arns
+  ok_actions          = var.alarm_topic_arns
+  tags                = local.tags
+}

@@ -192,3 +192,20 @@ variable "lambda_errors_threshold" {
     error_message = "lambda_errors_threshold must be at least 1."
   }
 }
+
+# ---- Extra alarms (RPL-633). Off by default: the alarms in alarms.tf are unchanged while this is false.
+variable "document_hub_extra_alarms_enabled" {
+  description = "Create the extra document hub alarms (SystemErrors, UserErrors, function Duration p95) in alarms.tf (RPL-633). Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "user_errors_alarm_threshold" {
+  description = "Sum of DynamoDB UserErrors in 5 minutes that raises the user-errors alarm. Owner value; default 10 is a starting point, not measured."
+  type        = number
+  default     = 10
+  validation {
+    condition     = var.user_errors_alarm_threshold >= 1
+    error_message = "user_errors_alarm_threshold must be at least 1."
+  }
+}

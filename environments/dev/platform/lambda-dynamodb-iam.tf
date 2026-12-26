@@ -32,6 +32,18 @@ variable "lambda_permissions_boundary_arn" {
   }
 }
 
+# RPL-633: the mcp_resource role gets its own ceiling only when this ARN is set (release-boundaries, document_hub_mcp_boundary_enabled).
+# Null keeps the shared dev-platform-lambda ceiling for every role, so the plan stays unchanged while it is off.
+variable "mcp_resource_permissions_boundary_arn" {
+  description = "ARN of /dev-boundary/dev-platform-mcp-resource (RPL-633). Null = the mcp_resource role keeps the shared dev-platform-lambda ceiling."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.mcp_resource_permissions_boundary_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/dev-platform-mcp-resource$", var.mcp_resource_permissions_boundary_arn))
+    error_message = "mcp_resource_permissions_boundary_arn must be null or the dev-platform-mcp-resource boundary ARN under /dev-boundary/."
+  }
+}
+
 variable "mcp_document_hub_invoke_enabled" {
   description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default: the role policy is unchanged. The dev-platform-lambda boundary has no lambda:InvokeFunction, so this alone does not make the call work; the boundary is a separate decision."
   type        = bool
@@ -272,16 +284,22 @@ locals {
 # Roles are created only for enabled roles. The precondition makes a missing boundary fail the plan, instead of
 # silently creating a role without a boundary.
 resource "aws_iam_role" "u10_lambda" {
-  for_each             = local.u10_enabled_functions
-  name                 = "${each.value}-exec"
-  assume_role_policy   = local.u10_lambda_assume_role_json
-  permissions_boundary = var.lambda_permissions_boundary_arn
+  for_each           = local.u10_enabled_functions
+  name               = "${each.value}-exec"
+  assume_role_policy = local.u10_lambda_assume_role_json
+  # RPL-633: only mcp_resource can switch to its own ceiling. Null keeps the shared one for all roles.
+  permissions_boundary = each.key == "mcp_resource" && var.mcp_resource_permissions_boundary_arn != null ? var.mcp_resource_permissions_boundary_arn : var.lambda_permissions_boundary_arn
   tags                 = var.tags
 
   lifecycle {
     precondition {
       condition     = var.lambda_permissions_boundary_arn != null
       error_message = "lambda_permissions_boundary_arn is required when an u10_lambda_roles_enabled entry is true."
+    }
+    # The document hub invoke is not in the shared ceiling, so mcp_resource must get its own ceiling first.
+    precondition {
+      condition     = each.key != "mcp_resource" || !var.mcp_document_hub_invoke_enabled || var.mcp_resource_permissions_boundary_arn != null
+      error_message = "mcp_document_hub_invoke_enabled needs mcp_resource_permissions_boundary_arn: the shared ceiling has no lambda:InvokeFunction."
     }
   }
 }
