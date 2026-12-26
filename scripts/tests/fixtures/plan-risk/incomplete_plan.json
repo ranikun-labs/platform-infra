@@ -1,0 +1,1 @@
+{"format_version":"1.2","terraform_version":"1.10.5","errored":false,"complete":false,"applyable":false,"deferred_changes":[{"address":"aws_cloudwatch_log_group.x"}],"resource_changes":[],"output_changes":{}}
