@@ -155,6 +155,8 @@ CURL_STUB = r"""#!/usr/bin/env python3
 import os, sys
 with open(os.path.join(os.environ["FAKE_DIR"], "calls.log"), "a") as f:
     f.write("curl " + " ".join(sys.argv[1:]) + "\n")
+if "--write-out" in sys.argv:
+    print(os.environ.get("FAKE_CURL_CODE", "401"), end="")
 sys.exit(int(os.environ.get("FAKE_CURL_RC", "0")))
 """
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -244,7 +246,7 @@ class ReleaseStepTest(unittest.TestCase):
     def run_step(self, queue, *, tds=None, listing=(), test_sha=TEST_SHA, deploy_ref="", tip=TEST_SHA,
                  gh_fail=False, db_applied_sha="", regex="", repo=None, workload="core", after_restore=None,
                  require_dev_tip=False, tip_late=None, ssm_parameter="", ssm=None,
-                 keepalive_origin="", allowed_hosts=KEEPALIVE_HOST, curl_rc=0):
+                 keepalive_origin="", allowed_hosts=KEEPALIVE_HOST, curl_rc=0, curl_code="401"):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         bin_dir = tmp / "bin"
@@ -279,7 +281,7 @@ class ReleaseStepTest(unittest.TestCase):
             "DB_APPLIED_SHA_SSM_PARAMETER": ssm_parameter,
             "REQUIRE_CURRENT_DEV_TIP": "true" if require_dev_tip else "false",
             "KEEPALIVE_ORIGIN": keepalive_origin, "KEEPALIVE_ALLOWED_HOSTS": allowed_hosts,
-            "FAKE_CURL_RC": str(curl_rc),
+            "FAKE_CURL_RC": str(curl_rc), "FAKE_CURL_CODE": curl_code,
         }
         proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
                               text=True, timeout=120)
@@ -668,6 +670,35 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertNotIn("Rollback stabilized", r["err"])
         self.assertIsNone(r["mode"])
 
+    def test_keepalive_first_call_is_after_live_decision_and_before_register(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN)
+        self.assertEqual(r["rc"], 0, r["err"])
+        lines = r["calls"].splitlines()
+        first_curl = next(i for i, l in enumerate(lines) if l.startswith("curl "))
+        register = next(i for i, l in enumerate(lines) if l.startswith("aws ecs register-task-definition") or l.startswith("ecs register-task-definition"))
+        self.assertLess(first_curl, register, r["calls"])
+        self.assertTrue(any(l.startswith("ecs describe-services") for l in lines[:first_curl]), r["calls"])
+
+    def test_keepalive_before_register_is_present(self):
+        # Exactly one ping lies between the live decision and the register call (the pre-register ping).
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN)
+        lines = r["calls"].splitlines()
+        register = next(i for i, l in enumerate(lines) if l.startswith("ecs register-task-definition"))
+        before = [l for l in lines[:register] if l.startswith("curl ")]
+        self.assertGreaterEqual(len(before), 2, r["calls"])
+
+    def test_keepalive_non_401_status_logs_one_warning_line_and_does_not_fail(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, curl_code="503")
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "live")
+        self.assertIn("::warning title=Keep-alive::status 503 (expected 401)", r["out"])
+        self.assertNotIn(KEEPALIVE_HOST, r["out"] + r["err"])  # the address is never printed
+
+    def test_keepalive_401_logs_no_warning(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, curl_code="401")
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertNotIn("::warning title=Keep-alive", r["out"])
+
     def test_keepalive_disabled_when_origin_empty(self):
         r = self.run_step([IDLE, IDLE, READY], keepalive_origin="")
         self.assertEqual(r["rc"], 0, r["err"])
@@ -685,14 +716,19 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertEqual(r["mode"], "live")
         calls = self.curl_calls(r["calls"])
-        self.assertEqual(len(calls), 1, calls)
-        args = calls[0].split()[1:]
-        self.assertEqual(args[-1], KEEPALIVE_ORIGIN + KEEPALIVE_PATH)
-        self.assertIn("--proto", args)
-        self.assertIn("--max-redirs", args)
-        for forbidden in ("-H", "--header", "-b", "--cookie", "-d", "--data", "-X", "--request", "-u", "--user"):
-            self.assertNotIn(forbidden, args)
-        self.assertNotIn("Authorization", calls[0])
+        self.assertGreaterEqual(len(calls), 2, calls)
+        for call in calls:
+            args = call.split()[1:]
+            self.assertEqual(args[0], "-q")
+            self.assertEqual(args[-1], KEEPALIVE_ORIGIN + KEEPALIVE_PATH)
+            self.assertIn("--proto", args)
+            self.assertIn("--max-redirs", args)
+            self.assertIn("--connect-timeout", args)
+            self.assertEqual(args[args.index("--connect-timeout") + 1], "2")
+            self.assertEqual(args[args.index("--max-time") + 1], "3")
+            for forbidden in ("-H", "--header", "-b", "--cookie", "-d", "--data", "-X", "--request", "-u", "--user"):
+                self.assertNotIn(forbidden, args)
+            self.assertNotIn("Authorization", call)
 
     def test_keepalive_path_is_a_protected_constant(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
@@ -716,7 +752,7 @@ class ReleaseStepTest(unittest.TestCase):
         # rollback stabilize loop (60 iterations) pings once per 6 = 10. Total bound: 30.
         queue = [IDLE, IDLE] + [WOKEN] * 130 + [READY]
         r = self.run_step(queue, keepalive_origin=KEEPALIVE_ORIGIN)
-        self.assertLessEqual(len(self.curl_calls(r["calls"])), 30, r["calls"])
+        self.assertLessEqual(len(self.curl_calls(r["calls"])), 32, r["calls"])
 
     def test_keepalive_request_failure_does_not_fail_the_deploy(self):
         r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, curl_rc=7)

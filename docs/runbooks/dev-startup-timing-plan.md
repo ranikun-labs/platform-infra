@@ -8,11 +8,11 @@
 
 | # | 구간 | 시작 신호 | 끝 신호 | 어디서 읽나 | 필요한 읽기 권한 | 반복 |
 |---|---|---|---|---|---|---|
-| 1 | 기동 요청 | 깨우기 요청을 보낸 시각(작업 로그) | 서비스 desiredCount가 1 이상으로 바뀐 시각 | `ecs describe-services`의 `desiredCount`·`deployments[].createdAt` | `ecs:DescribeServices` | 3회 이상 |
+| 1 | 기동 요청 | 대수 변경 요청 시각: CloudTrail `UpdateService` 이벤트 시각 | desiredCount가 1 이상으로 처음 관측된 시각 | CloudTrail 이벤트, `ecs describe-services`를 5초 간격으로 폴링, 서비스 이벤트 | `cloudtrail:LookupEvents`, `ecs:DescribeServices` | 3회 이상 |
 | 2 | ECS Task 시작 | 1번 끝 | Task `createdAt` | `ecs describe-tasks` `createdAt` | `ecs:ListTasks`, `ecs:DescribeTasks` | 3회 이상 |
 | 3 | 이미지 다운로드 | Task `pullStartedAt` | Task `pullStoppedAt` | `ecs describe-tasks` | 2번과 같음 | 3회 이상 |
 | 4 | Spring Boot 시작 | Task `startedAt` | 앱 준비 로그 줄 | 앱 로그 그룹 `FilterLogEvents`(Spring Boot 시작 완료 줄) | `logs:FilterLogEvents`(해당 로그 그룹) | 3회 이상 |
-| 5 | DB 연결·Aurora 재개 | 앱의 DB 연결 시도 로그 | DB 연결 성공 로그 또는 Aurora 상태 `available` | 앱 로그, Aurora 상태 조회 | `logs:FilterLogEvents`, `rds:DescribeDBClusters`(읽기만) | 3회 이상 |
+| 5 | DB 연결·Aurora 재개 | 앱의 DB 연결 시도 로그 줄 | DB 연결 성공 로그 줄, 또는 Aurora 재개 지표 `ServerlessDatabaseCapacity`가 0보다 커진 첫 시각(RDS 이벤트로 교차 확인) | 앱 로그, CloudWatch `AWS/RDS` `ServerlessDatabaseCapacity`, RDS 이벤트 | `logs:FilterLogEvents`, `cloudwatch:GetMetricStatistics`, `rds:DescribeEvents` | 3회 이상 |
 | 6 | Target Group Health | Task 등록 시각 | Health `healthy` 시각 | `elbv2 describe-target-health` | `elasticloadbalancing:DescribeTargetHealth` | 아래 "대체 신호" 참고 |
 | 7 | 최초 정상 응답 | 요청 전송 시각 | 공개 주소가 2xx·3xx를 응답한 시각 | 공개 주소에 인증 없는 GET(시간 기록만, 응답 본문은 저장하지 않음) | 없음 | 1분 간격 재시도 |
 
@@ -26,6 +26,7 @@
 ## 기록 규칙
 
 - 구간마다 시작·끝 시각을 UTC로 적고 차이를 초 단위로 적는다.
+- `deployments[].createdAt`은 기동 요청 시각으로 쓰지 않는다. 대수만 바꾸면 새 배포가 생기지 않으므로 그 값은 과거 배포 시각일 수 있다.
 - 한 번의 깨우기 실측을 한 행으로 쓴다. 3회 이상 반복해 최솟값·중앙값·최댓값을 적는다.
 - 신호를 읽지 못하면 값을 추정하지 않고 UNKNOWN으로 적는다.
 - 계정 번호, 주소 전체, 토큰, 응답 본문은 문서와 출력에 남기지 않는다.

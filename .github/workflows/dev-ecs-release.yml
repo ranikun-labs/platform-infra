@@ -39,7 +39,7 @@ on:
         default: ''
         type: string
       gateway_keepalive_origin:
-        description: Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS repository variable. While a live rollout waits, one unauthenticated GET per minute goes to it, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy.
+        description: Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS variable of the calling repository or of the deploy environment. The origin must reach the Gateway directly: a front-end address that answers other paths with 404 itself has no effect, because the Gateway never sees the request. While a live rollout waits (and at its start and before task definition registration), one unauthenticated GET per minute goes to the origin path /api/v1/users/customers, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy.
         default: ''
         type: string
     outputs:
@@ -219,6 +219,17 @@ jobs:
               exit 0
             fi
           fi
+          # Keep-alive (live rollouts only). One GET with no token, cookie or custom header; the body is discarded and
+          # only the HTTP status code is logged. Failures are ignored, so a request never fails the deploy. The path is
+          # protected (/api/v1/users/customers): the Gateway JWT filter answers 401 before routing and never forwards it.
+          # Any status other than 401 is a warning line, not a failure.
+          keepalive_ping() {
+            [[ "$mode" == live && -n "$keepalive_host" ]] || return 0
+            local code
+            code=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --connect-timeout 2 --max-time 3 \
+              --proto '=https' --max-redirs 0 "${KEEPALIVE_ORIGIN}/api/v1/users/customers" 2>/dev/null || true)
+            [[ "$code" == 401 ]] || echo "::warning title=Keep-alive::status ${code:-none} (expected 401); the deploy continues"
+          }
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
@@ -237,6 +248,7 @@ jobs:
             ' <<<"$initial" >/dev/null || { echo "Deploy blocked: idle service must be ACTIVE with desiredCount 0, no running or pending tasks, one COMPLETED PRIMARY deployment, in the expected ARN" >&2; exit 1; }
           else
             mode=live
+            keepalive_ping
             jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
               (.failures | length == 0) and (.services | length == 1) and
               (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
@@ -345,6 +357,7 @@ jobs:
             . + {tags: $tags}
           ' <<<"$base_doc" > "$RUNNER_TEMP/task-definition.json"
           guard_td "$(cat "$RUNNER_TEMP/task-definition.json")" "candidate task definition"
+          keepalive_ping
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
           [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] || { echo "Deploy blocked: register-task-definition returned an unexpected ARN" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
@@ -389,15 +402,6 @@ jobs:
             echo "Deploy blocked: candidate $candidate is not the service revision at desiredCount 0 after update" >&2
             exit 1
           fi
-          # Keep-alive (live rollouts only, called from the wait loop once a minute). One GET with no token, cookie or
-          # custom header; the response is discarded and failures are ignored, so a request never fails the deploy.
-          # The path is a protected one (/api/v1/users/customers): the Gateway JWT filter answers 401 before routing and
-          # never forwards it, so no downstream service is reached. Public auth routes are not used.
-          keepalive_ping() {
-            [[ -n "$keepalive_host" ]] || return 0
-            curl --silent --output /dev/null --proto '=https' --max-redirs 0 --max-time 10 \
-              "${KEEPALIVE_ORIGIN}/api/v1/users/customers" >/dev/null 2>&1 || true
-          }
           attempted=false
           rollback() {
             code=$?
