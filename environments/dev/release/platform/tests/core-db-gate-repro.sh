@@ -99,7 +99,7 @@ REVOKE ALL ON identity.owned_by_tbl_owner FROM tbl_owner;
 RESET ROLE;
 REVOKE CREATE ON SCHEMA identity FROM tbl_owner;
 GRANT USAGE ON SCHEMA identity TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member, tbl_owner;
-GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member;
+GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly, col_writer, owner_member, set_writer, super_member, predef_member, tbl_owner;
 GRANT INSERT (primary_email) ON identity.platform_accounts TO col_writer;
 GRANT INSERT ON identity.platform_accounts TO writer_role;
 SQL
@@ -152,34 +152,44 @@ run_case() {
     "$([ "$ok" = "1" ] && echo OK || echo MISMATCH)" "${gate_msg:+[$gate_msg]}"
 }
 
-# Report run: fixed-format output (-A, '|' separator). Checks the schema row, the status groups, the lock settings and the
-# open-transaction row. $1 label, $2 db, $3 expected schema row, $4 expected status groups (";"-joined), $5 expected tx row
-# (open_transactions|open_over_60s|unreadable_sessions), $6 optional "min_oldest" (seconds)
+# Report run: fixed-format output (-A, '|' separator). Arguments:
+#  $1 label, $2 db, $3 expected schema row, $4 expected status groups (";"-joined), $5 expected open|over60|unreadable,
+#  $6 expected lock rows (";"-joined, "" = none), $7 minimum virtualxid count, $8 oldest expectation:
+#  skip | 확인 불가 | 없음 | num1 (numeric >= 1) | num60 (numeric >= 60)
 run_report() {
-  local label="$1" db="$2" want_schema="$3" want_status="$4" want_tx="$5" min_oldest="${6:-}" sql out rc got_schema got_status tx_row ok=1
+  local label="$1" db="$2" want_schema="$3" want_status="$4" want_tx="$5" want_locks="$6" min_vx="$7" oldest_want="$8"
+  local sql out rc got_schema got_status tx_row got_tx got_oldest got_locks got_vx ok=1
+  set +e  # empty grep matches (no lock rows, no tx row) are valid results here, not script failures
   sql="$(render_sql core_readonly)"
   set +e
   out="$("$PG_BIN/psql" -X -q -A -F '|' -v ON_ERROR_STOP=1 -h "$WORK" -p "$PORT" -U core_readonly -d "$db" -c "$sql" 2>&1)"
   rc=$?
-  set -e
   got_schema="$(printf '%s\n' "$out" | grep -A1 '^platform_accounts_version_column|' | tail -1)"
   got_status="$(printf '%s\n' "$out" | grep -E '^[1-5]\|(ACTIVE|INACTIVE|SUSPENDED|WITHDRAWN|기타)\|' | paste -sd';' -)"
-  tx_row="$(printf '%s\n' "$out" | grep -A1 '^open_transactions|' | tail -1)"
-  local got_tx got_oldest
+  tx_row="$(printf '%s\n' "$out" | grep -A1 '^visible_open_transactions|' | tail -1)"
   got_tx="$(printf '%s' "$tx_row" | cut -d'|' -f1,2)|$(printf '%s' "$tx_row" | cut -d'|' -f4)"
   got_oldest="$(printf '%s' "$tx_row" | cut -d'|' -f3)"
+  got_locks="$(printf '%s\n' "$out" | grep -E '^(AccessShare|RowShare|RowExclusive|ShareUpdateExclusive|Share|ShareRowExclusive|Exclusive|AccessExclusive)Lock\|[0-9]+\|[0-9]+$' | paste -sd';' -)"
+  got_vx="$(printf '%s\n' "$out" | grep -A1 '^virtualxid_held_cluster_wide_excl_self$' | tail -1)"
   [ "$rc" -eq 0 ] || ok=0
   [ "$got_schema" = "$want_schema" ] || ok=0
   [ "$got_status" = "$want_status" ] || ok=0
   [ "$got_tx" = "$want_tx" ] || ok=0
+  [ "$got_locks" = "$want_locks" ] || ok=0
+  case "$got_vx" in ''|*[!0-9]*) ok=0 ;; *) [ "$got_vx" -ge "$min_vx" ] || ok=0 ;; esac
+  case "$oldest_want" in
+    skip) ;;
+    num1|num60)
+      local need=1; [ "$oldest_want" = "num60" ] && need=60
+      case "$got_oldest" in ''|*[!0-9]*) ok=0 ;; *) [ "$got_oldest" -ge "$need" ] || ok=0 ;; esac ;;
+    *) [ "$got_oldest" = "$oldest_want" ] || ok=0 ;;
+  esac
   printf '%s\n' "$out" | grep -qx '3s' || ok=0
   printf '%s\n' "$out" | grep -qx '30s' || ok=0
-  if [ -n "$min_oldest" ]; then
-    case "$got_oldest" in ''|*[!0-9]*) ok=0 ;; *) [ "$got_oldest" -ge "$min_oldest" ] || ok=0 ;; esac
-  fi
   [ "$ok" = "1" ] || FAILS=$((FAILS + 1))
   printf '%-30s db=%-15s rc=%s %s\n' "$label" "$db" "$rc" "$([ "$ok" = "1" ] && echo OK || echo MISMATCH)"
-  printf '    schema: %s\n    status: %s\n    tx(open|over60s|oldest|unreadable): %s\n' "$got_schema" "$got_status" "$tx_row"
+  printf '    schema: %s\n    status: %s\n    tx(visible_open|visible_over60|unreadable): %s | visible_oldest: %s\n    locks(mode|held|waiting): %s\n    virtualxid(cluster, excl self): %s\n' \
+    "$got_schema" "$got_status" "$got_tx" "$got_oldest" "${got_locks:-none}" "$got_vx"
 }
 
 run_case "a column INSERT only"        col_writer   col_writer   fail "direct write privilege on an identity table or column"
@@ -191,29 +201,39 @@ run_case "h owner revoked own privileges" tbl_owner   tbl_owner     fail "sessio
 run_case "d normal read-only user"     core_readonly core_readonly pass
 run_case "f control: name mismatch"    core_readonly other_user   fail "session user is not the expected read-only user"
 
-# unreadable = sessions whose state is hidden (usename visible). The bootstrap "postgres" background process is one of them,
-# so a clean cluster reports 1 (an upper bound, not a count of client sessions).
-# Schema states. pre (V1 only): new columns, the WITHDRAWN value, and shared_signup are reported as 없음 and the run still passes.
-run_report "pre-V4 (V1 only)" platform_pre \
-  "없음|없음|있음|없음|없음" "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|0;4|WITHDRAWN|0;5|기타|0" "0|0|1"
-run_report "post (V4-V6 mirror)" platform \
-  "있음|있음|있음|있음|있음" "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|1;4|WITHDRAWN|0;5|기타|0" "0|0|1"
-run_report "drift (CHECK gone, LEGACY_X)" platform_drift \
-  "없음|없음|없음|없음|없음" "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|0;4|WITHDRAWN|0;5|기타|1" "0|0|1"
+# Schema states. unreadable = sessions whose state is hidden (usename visible) in this database only.
+POST_STATUS="1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|1;4|WITHDRAWN|0;5|기타|0"
+run_report "pre-V4 (V1 only)" platform_pre "없음|없음|있음|없음|없음" \
+  "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|0;4|WITHDRAWN|0;5|기타|0" "0|0|0" "" 0 없음
+run_report "post (V4-V6 mirror)" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "0|0|0" "" 0 없음
+run_report "drift (CHECK gone, LEGACY_X)" platform_drift "없음|없음|없음|없음|없음" \
+  "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|0;4|WITHDRAWN|0;5|기타|1" "0|0|0" "" 0 없음
 
-# Open transactions: a background session of the check user and one of another role (its details are masked for the check user).
-# Both hold an open transaction for 70 s. Early report: 1 visible open transaction, 0 over 60 s, 1 unreadable session.
-# Late report (about 66 s later): the visible one is over 60 s and the oldest value is at least 60.
+# Phase 1: only another role holds a transaction open (no table touched). Expect: no visible transaction, one unreadable
+# session, oldest = 확인 불가, no platform_accounts lock, at least one virtualxid (cluster-wide upper bound).
+{ printf 'BEGIN;\nSELECT 1;\n'; sleep 12; printf 'COMMIT;\n'; } | "$PG_BIN/psql" -X -q -h "$WORK" -p "$PORT" -U tbl_owner -d platform >/dev/null 2>&1 &
+P1=$!
+sleep 4
+run_report "P1 other role tx only" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "0|0|1" "" 1 확인\ 불가
+wait "$P1" || true
+
+# Phase 2: another role reads platform_accounts and keeps the transaction open. Expect: one AccessShareLock held on the
+# table (relation lock, visible to every role), oldest = 확인 불가.
+{ printf 'BEGIN;\nSELECT count(*) FROM identity.platform_accounts;\n'; sleep 12; printf 'COMMIT;\n'; } | "$PG_BIN/psql" -X -q -h "$WORK" -p "$PORT" -U tbl_owner -d platform >/dev/null 2>&1 &
+P2=$!
+sleep 4
+run_report "P2 other role reads table" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "0|0|1" "AccessShareLock|1|0" 1 확인\ 불가
+wait "$P2" || true
+
+# Phase 3: the check role's own transaction is visible, plus one other-role session. Early and late (about 62 s later).
 { printf 'BEGIN;\nSELECT 1;\n'; sleep 70; printf 'COMMIT;\n'; } | "$PG_BIN/psql" -X -q -h "$WORK" -p "$PORT" -U core_readonly -d platform >/dev/null 2>&1 &
 BG1=$!
 { printf 'BEGIN;\nSELECT 1;\n'; sleep 70; printf 'COMMIT;\n'; } | "$PG_BIN/psql" -X -q -h "$WORK" -p "$PORT" -U tbl_owner -d platform >/dev/null 2>&1 &
 BG2=$!
 sleep 3
-run_report "tx early (own role visible)" platform \
-  "있음|있음|있음|있음|있음" "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|1;4|WITHDRAWN|0;5|기타|0" "1|0|2" ""
+run_report "P3 early (own role visible)" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "1|0|1" "" 2 num1
 sleep 62
-run_report "tx late (over 60 s)" platform \
-  "있음|있음|있음|있음|있음" "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|1;4|WITHDRAWN|0;5|기타|0" "1|1|2" "60"
+run_report "P3 late (over 60 s)" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "1|1|1" "" 2 num60
 wait "$BG1" "$BG2" 2>/dev/null || true
 
 echo "mismatches: $FAILS"
