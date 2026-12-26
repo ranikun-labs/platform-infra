@@ -352,4 +352,16 @@ run "readonly_report_queries" {
     condition     = !can(regex("[\"\\\\]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The session SQL is embedded in an HCL double-quoted string: it must not contain a double quote or a backslash."
   }
+  assert {
+    condition     = can(regex("datname = current_database[(][)]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("visible_oldest_open_seconds", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("확인 불가", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "Session counts must be limited to the current database, and an unreadable other-role session must print 확인 불가 instead of 없음 or 0."
+  }
+  assert {
+    condition     = can(regex("FROM pg_locks l", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("l[.]locktype = 'relation'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("l[.]locktype = 'virtualxid'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("virtualxid_held_cluster_wide_excl_self", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must read pg_locks: relation locks on platform_accounts (held and waiting) and the cluster-wide virtualxid count."
+  }
+  assert {
+    condition     = !can(regex("SELECT [a-z.]*pid|usename AS|client_addr|query AS|application_name", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must not print pid, user names, client addresses or query text."
+  }
 }
