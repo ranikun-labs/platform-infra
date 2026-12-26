@@ -64,8 +64,7 @@ check "alarms_reach_someone" {
 # ---- Extra alarms (RPL-633), OFF by default. Same topics, name prefix and tags as above. Turn on with document_hub_extra_alarms_enabled.
 # SystemErrors is reported per (TableName, Operation) only, so the table alarm is one metric-math sum over the operations the hub's
 # DynamoDB adapter calls (platform-services origin/dev, document-hub adapter/dynamodb: GetItem, BatchGetItem, Query, PutItem,
-# UpdateItem, TransactWriteItems). FILL(m,0) counts an operation with no data point as 0, so a quiet operation cannot hide an error
-# elsewhere. Operations the hub never calls are not in the list. DeleteItem is not called by the hub code (the operator erasure
+# UpdateItem, TransactWriteItems). The sum is plain '+' with no FILL (per the review decision); see the PR body for the open check. Operations the hub never calls are not in the list. DeleteItem is not called by the hub code (the operator erasure
 # tool calls it, outside this alarm). Reference: DynamoDB metrics and dimensions, Amazon DynamoDB Developer Guide.
 locals {
   hub_system_error_operations = ["BatchGetItem", "GetItem", "PutItem", "Query", "TransactWriteItems", "UpdateItem"]
@@ -81,7 +80,9 @@ resource "aws_cloudwatch_metric_alarm" "extra_table_system_errors" {
   alarm_name          = "dev-devai-document-hub-table-system-errors"
   alarm_description   = "Document hub table SystemErrors, summed over the operations the hub calls."
   comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 1
+  # 3 periods, 1 breaching: a late-arriving point is not read as a quiet period and passed over.
+  evaluation_periods  = 3
+  datapoints_to_alarm = 1
   threshold           = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = var.alarm_topic_arns
@@ -109,7 +110,7 @@ resource "aws_cloudwatch_metric_alarm" "extra_table_system_errors" {
   metric_query {
     id          = "total"
     label       = "SystemErrors (hub operations)"
-    expression  = join("+", [for i, _ in local.hub_system_error_operations : "FILL(m${i},0)"])
+    expression  = join("+", [for i, _ in local.hub_system_error_operations : "m${i}"])
     return_data = true
   }
 }

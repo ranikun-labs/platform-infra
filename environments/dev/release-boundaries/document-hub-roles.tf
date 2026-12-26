@@ -7,8 +7,9 @@
 #    allowed only when the request does not ask for the old item back (dynamodb:ReturnValues absent or NONE). The IfExists form
 #    matters: the erasure tool never sends ReturnValues, so an absent key must pass.
 #
-# Before turning on the erasure ceiling: the erasure tool must be the version without the old-item argument on conditional
-# DeleteItem, and one deletion of a DEV test account must pass with this ceiling in place (DEV check, not an AWS fact).
+# Order for the erasure role: create this ceiling, attach it to the role (document_hub_erasure_role_enabled), then BEFORE the role
+# writes to any real account, one deletion of a DEV test account must pass with the fixed erasure tool (platform-services PR 194,
+# after it is merged). That check is a DEV step, not an AWS fact. The hub call switch has its own order (README).
 #
 # Switches: nothing is created while a switch is false. Turning a switch off after creation fails the plan (prevent_destroy).
 
