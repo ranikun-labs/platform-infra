@@ -1190,3 +1190,83 @@ run "db_pool_size_fraction_is_rejected" {
 
   expect_failures = [var.db_pool_size]
 }
+
+# RPL-636 IPv6 outbound switch (default off). Default-off run asserts no new argument and no new environment name.
+run "ipv6_default_off_adds_nothing" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].vpc_config[0].ipv6_allowed_for_dual_stack != true
+    error_message = "Default off must not set ipv6_allowed_for_dual_stack."
+  }
+
+  assert {
+    condition     = lookup(aws_lambda_function.this[0].environment[0].variables, "AWS_USE_DUALSTACK_ENDPOINT", null) == null
+    error_message = "Default off must not set AWS_USE_DUALSTACK_ENDPOINT."
+  }
+}
+
+# Both settings together: the VPC argument and the SDK dual-stack name appear as a pair.
+run "ipv6_on_sets_vpc_argument_and_dualstack_env" {
+  command = plan
+
+  variables {
+    enabled             = true
+    ipv6_egress_enabled = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].vpc_config[0].ipv6_allowed_for_dual_stack == true
+    error_message = "ipv6_egress_enabled must set vpc_config.ipv6_allowed_for_dual_stack = true."
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.AWS_USE_DUALSTACK_ENDPOINT == "true"
+    error_message = "ipv6_egress_enabled must set AWS_USE_DUALSTACK_ENDPOINT = \"true\"."
+  }
+}
+
+# No VPC subnets: IPv6 outbound is refused (only VPC functions have it).
+run "ipv6_on_without_vpc_is_rejected" {
+  command = plan
+
+  variables {
+    enabled             = true
+    ipv6_egress_enabled = true
+    db_type             = "none"
+    vpc_subnet_ids      = []
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# A product value cannot replace the module-owned dual-stack name, even with the switch on.
+run "ipv6_env_name_override_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    ipv6_egress_enabled      = true
+    environment_allowed_keys = ["AWS_USE_DUALSTACK_ENDPOINT"]
+    environment              = { AWS_USE_DUALSTACK_ENDPOINT = "false" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Default off also rejects a product value of the same name (reserved name, not a silent override).
+run "ipv6_env_name_without_switch_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["AWS_USE_DUALSTACK_ENDPOINT"]
+    environment              = { AWS_USE_DUALSTACK_ENDPOINT = "true" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
