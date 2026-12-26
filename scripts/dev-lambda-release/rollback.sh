@@ -20,7 +20,7 @@ is_published_version "$TARGET" || die "rollback_version must be a published vers
   || die "version $TARGET is not found or not Active (nothing changed)"
 
 # ---- 2. Already there, or move every alias with RevisionId (no retry). All aliases must point at one version first.
-declare -a SWITCHED=()
+declare -a ATTEMPTED=()
 PREV_VERSION=""
 START_STATES=""
 for alias_name in $RELEASE_ALIASES; do
@@ -39,24 +39,25 @@ if [[ "$PREV_VERSION" == "$TARGET" ]]; then
 fi
 info "$(alias_subject): $PREV_VERSION -> $TARGET"
 for alias_name in $RELEASE_ALIASES; do
+  ATTEMPTED+=("$alias_name")
   rc=0
   rollback_to "$alias_name" "$TARGET" "" || rc=$?
   if (( rc != 0 )); then
-    # A later alias failed: the ones already moved go back to the previous version (only while they are at the target).
-    if (( ${#SWITCHED[@]} > 0 )); then
-      echo "ROLLBACK PARTIAL: alias $alias_name did not move; reverting the aliases already moved" >&2
+    # Several aliases: every alias a write was issued for goes back to the previous version (an alias whose result is
+    # unknown included, and only while it is at the target). A single alias keeps its earlier behavior: no second write.
+    if is_multi_alias; then
+      echo "ROLLBACK PARTIAL: alias $alias_name did not complete; putting back every alias already written" >&2
       rc2=0
-      revert_moved "$PREV_VERSION" "$TARGET" || rc2=$?
+      undo_attempted "$PREV_VERSION" "$TARGET" || rc2=$?
       if (( rc2 == 0 )); then
         echo "ROLLBACK FAILED: the rollback to $TARGET did not complete; $(alias_subject) $(pick is are) back at $PREV_VERSION. Manual check required." >&2
       else
-        echo "ROLLBACK FAILED: the revert of the moved aliases also failed. Manual action required." >&2
+        echo "ROLLBACK FAILED: not every alias is back at $PREV_VERSION. Manual action required; see the state of each alias." >&2
       fi
       print_alias_states
     fi
     exit 2
   fi
-  SWITCHED+=("$alias_name")
 done
 info "ROLLED BACK: $(alias_subject) -> $TARGET (was $PREV_VERSION)"
 record_state rolled_back

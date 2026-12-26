@@ -240,6 +240,13 @@ rollback_to() {
     echo "ROLLBACK FAILED: could not read alias $name. Manual action required (not retried)." >&2
     return 2
   fi
+  # Undo only: the alias already serves the target (the previous version), so nothing is written. Verified, not assumed.
+  if [[ -n "$only_if_at" && "$ALIAS_VERSION" == "$target" ]]; then
+    state="$(fn_config "$name" State 2>/dev/null || true)"
+    [[ "$state" == "Active" ]] && return 0
+    echo "ROLLBACK FAILED: alias $name already points at $target but its state is not Active. Manual action required." >&2
+    return 2
+  fi
   if [[ -n "$only_if_at" && "$ALIAS_VERSION" != "$only_if_at" ]]; then
     echo "Manual check required: alias $name is at $ALIAS_VERSION, not at $only_if_at published by this run. Not touched." >&2
     return 3
@@ -264,17 +271,27 @@ rollback_to() {
   return 2
 }
 
-# Moves every alias this run already moved (array SWITCHED, in move order) back to prev, newest move first.
-# Each alias is written only while it still points at from. Return: 0 all back, 3 an alias is elsewhere (not touched),
-# 2 a revert failed. A failed revert is never retried here; the caller prints the state of each alias.
-revert_moved() {
-  local prev="$1" from="$2" i r rc=0
-  for (( i=${#SWITCHED[@]}-1; i>=0; i-- )); do
+# Puts back every alias a write was issued for (array ATTEMPTED, newest first). This includes an alias whose write result
+# is unknown, because its state may have changed although the call reported an error. rollback_to writes only while the
+# alias is at new (this run's version); at prev it is verified and left alone; anything else is not touched.
+# Then every release alias is read back. Return 0 only when all read back at prev. 3 = an alias is at another version
+# (not touched), 2 = a revert or a read failed. The caller reports 0 as reverted and anything else as not reverted.
+undo_attempted() {
+  local prev="$1" new="$2" i a r rc=0
+  for (( i=${#ATTEMPTED[@]}-1; i>=0; i-- )); do
+    a="${ATTEMPTED[i]}"
     r=0
-    rollback_to "${SWITCHED[i]}" "$prev" "$from" || r=$?
+    rollback_to "$a" "$prev" "$new" || r=$?
     if (( r == 2 )); then
       rc=2
     elif (( r == 3 && rc != 2 )); then
+      rc=3
+    fi
+  done
+  for a in $RELEASE_ALIASES; do
+    if ! alias_read "$a"; then
+      rc=2
+    elif [[ "$ALIAS_VERSION" != "$prev" ]] && (( rc != 2 )); then
       rc=3
     fi
   done

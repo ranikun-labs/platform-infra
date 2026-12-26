@@ -72,7 +72,7 @@ aws s3api head-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --version-id "$VE
 
 # ---- 3. Record the previous alias version before any change (rollback target). Every alias must start at one version.
 declare -A ALIAS_REVS=()
-SWITCHED=()
+ATTEMPTED=()
 START_STATES=""
 PREV_VERSION=""
 for alias_name in $RELEASE_ALIASES; do
@@ -92,7 +92,7 @@ info "previous alias version recorded: $PREV_VERSION"
 FN_REV="$(fn_config "" RevisionId)" || die "cannot read function revision (nothing changed)"
 aws lambda update-function-code --function-name "$FUNCTION_NAME" --s3-bucket "$ARTIFACT_BUCKET" --s3-key "$KEY" \
   --s3-object-version "$VERSION_ID" --revision-id "$FN_REV" --output json >/dev/null 2>"$ERR" \
-  || die "update-function-code failed; alias $LAMBDA_RELEASE_ALIAS unchanged (not retried)"
+  || die "update-function-code failed; $(alias_subject) unchanged (not retried)"
 aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME" >/dev/null 2>"$ERR" \
   || die "function update did not finish; alias unchanged"
 read -r UPDATE_STATUS CODE_SHA NEW_REV <<<"$(fn_config "" '[LastUpdateStatus,CodeSha256,RevisionId]')"
@@ -138,14 +138,16 @@ for alias_name in $RELEASE_ALIASES; do
   ALIAS_REVS[$alias_name]="$ALIAS_REV"
 done
 
-# Failure during the switch: aliases this run already moved go back first. Nothing is reported as deployed.
+# Failure during the switch. A single alias has nothing else that could have moved: stop as before.
+# Several aliases: every alias a write was issued for is put back (including one whose result is unknown). Nothing is
+# reported as deployed.
 switch_fail() {
-  if (( ${#SWITCHED[@]} == 0 )); then
+  if ! is_multi_alias; then
     die "$1"
   fi
   echo "FAIL: $1" >&2
   local rc=0
-  revert_moved "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+  undo_attempted "$PREV_VERSION" "$NEW_VERSION" || rc=$?
   finish_revert "$rc"
 }
 
@@ -172,6 +174,7 @@ finish_revert() {
 
 # Moves each alias in order with its own RevisionId. A failed write is re-read once and never retried.
 for alias_name in $RELEASE_ALIASES; do
+  ATTEMPTED+=("$alias_name")
   if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$alias_name" \
       --function-version "$NEW_VERSION" --revision-id "${ALIAS_REVS[$alias_name]}" --output json >/dev/null 2>"$ERR"; then
     alias_read "$alias_name" || switch_fail "update-alias result unknown and alias unreadable; check $alias_name manually (not retried)"
@@ -184,7 +187,6 @@ for alias_name in $RELEASE_ALIASES; do
         switch_fail "alias changed to $ALIAS_VERSION during the switch; not touched further (not retried)" ;;
     esac
   fi
-  SWITCHED+=("$alias_name")
   info "alias $alias_name moved to $NEW_VERSION; verifying"
 done
 
@@ -200,5 +202,5 @@ if (( ok == 1 )); then
 fi
 echo "FAIL: post-switch check failed; reverting only if the alias is still at $NEW_VERSION" >&2
 rc=0
-revert_moved "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+undo_attempted "$PREV_VERSION" "$NEW_VERSION" || rc=$?
 finish_revert "$rc"
