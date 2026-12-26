@@ -13,7 +13,7 @@ on:
         value: ${{ jobs.release.outputs.deploy_state || jobs.rollback.outputs.deploy_state }}
     inputs:
       product:
-        description: finance or carelog. Allowlisted with its function name and caller repository in scripts/dev-lambda-release/lib.sh.
+        description: finance, carelog or document-hub. Allowlisted with its function name, caller repository and aliases in scripts/dev-lambda-release/lib.sh.
         required: true
         type: string
       mode:

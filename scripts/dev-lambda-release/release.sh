@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DEV Lambda release (RPL-647): verified zip -> immutable S3 key -> update code -> check CodeSha256 -> publish ->
-# move alias `live` with RevisionId -> verify -> on failure move alias back to the previous version.
+# move each release alias (live; web then mcp for document-hub) with RevisionId -> verify -> on failure move the moved aliases back.
 # Default off: with LAMBDA_RELEASE_ENABLED != true this exits 0 before any AWS call.
 # Not done here: Terraform apply, secret values, Gateway routing, anything on production.
 set -euo pipefail
@@ -70,9 +70,20 @@ aws s3api head-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --version-id "$VE
   --query 'Metadata.sha256' --output text >"$META"
 [[ "$(<"$META")" == "$EXPECTED_SHA256" ]] || die "S3 object digest does not match after upload"
 
-# ---- 3. Record the previous alias version before any change (rollback target)
-alias_read || die "cannot read alias $LAMBDA_RELEASE_ALIAS before any change (nothing changed)"
-PREV_VERSION="$ALIAS_VERSION"
+# ---- 3. Record the previous alias version before any change (rollback target). Every alias must start at one version.
+declare -A ALIAS_REVS=()
+SWITCHED=()
+START_STATES=""
+PREV_VERSION=""
+for alias_name in $RELEASE_ALIASES; do
+  alias_read "$alias_name" || die "cannot read alias $alias_name before any change (nothing changed)"
+  START_STATES+="$alias_name=$ALIAS_VERSION "
+  if [[ -z "$PREV_VERSION" ]]; then
+    PREV_VERSION="$ALIAS_VERSION"
+  fi
+  [[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
+    || die "aliases do not start at the same version ($START_STATES); not guessing (nothing changed)"
+done
 is_published_version "$PREV_VERSION" \
   || die "alias points at a non-numeric version ($PREV_VERSION); no rollback target (nothing changed)"
 info "previous alias version recorded: $PREV_VERSION"
@@ -96,9 +107,13 @@ is_published_version "$NEW_VERSION" || die "publish-version returned a non-numer
 [[ "$(fn_config "$NEW_VERSION" CodeSha256)" == "$B64" ]] || die "published version digest mismatch (alias unchanged)"
 info "published version: $NEW_VERSION"
 if (( NEW_VERSION == PREV_VERSION )); then
-  # Same artifact published again: Lambda returns the current version. Success only when the alias already serves it.
-  if verify_live "$PREV_VERSION" "$B64"; then
-    info "ALREADY DEPLOYED: alias $LAMBDA_RELEASE_ALIAS already points at version $PREV_VERSION with this artifact. No change made."
+  # Same artifact published again: Lambda returns the current version. Success only when every alias already serves it.
+  same_all=1
+  for alias_name in $RELEASE_ALIASES; do
+    verify_live "$alias_name" "$PREV_VERSION" "$B64" || same_all=0
+  done
+  if (( same_all == 1 )); then
+    info "ALREADY DEPLOYED: $(alias_subject) already $(pick points point) at version $PREV_VERSION with this artifact. No change made."
     record_state already_deployed
     exit 0
   fi
@@ -111,45 +126,79 @@ fi
 rc=0
 check_dev_tip || rc=$?
 if (( rc == 10 )); then
-  info "SUPERSEDED before the switch: dev is at $SUPERSEDED_BY. Version $NEW_VERSION was published but the alias was NOT moved."
+  info "SUPERSEDED before the switch: dev is at $SUPERSEDED_BY. Version $NEW_VERSION was published but the $(pick "alias was" "aliases were") NOT moved."
   record_state superseded
   exit 0
 fi
-alias_read || die "cannot re-read alias before the switch (nothing changed)"
-[[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
-  || die "alias changed by someone else during the release (now $ALIAS_VERSION); not touched"
-if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$LAMBDA_RELEASE_ALIAS" \
-    --function-version "$NEW_VERSION" --revision-id "$ALIAS_REV" --output json >/dev/null 2>"$ERR"; then
-  alias_read || die "update-alias result unknown and alias unreadable; check $LAMBDA_RELEASE_ALIAS manually (not retried)"
-  case "$ALIAS_VERSION" in
-    "$NEW_VERSION")
-      info "update-alias reported an error but the alias already points at $NEW_VERSION; verifying" ;;
-    "$PREV_VERSION")
-      die "alias switch refused (revision conflict or error); alias still at $PREV_VERSION (not retried)" ;;
-    *)
-      die "alias changed to $ALIAS_VERSION during the switch; not touched further (not retried)" ;;
-  esac
-fi
-info "alias $LAMBDA_RELEASE_ALIAS moved to $NEW_VERSION; verifying"
+# Every alias is checked and its RevisionId kept before the first write. Any change makes the whole release stop.
+for alias_name in $RELEASE_ALIASES; do
+  alias_read "$alias_name" || die "cannot re-read alias $(alias_tag "$alias_name")before the switch (nothing changed)"
+  [[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
+    || die "alias $(alias_tag "$alias_name")changed by someone else during the release (now $ALIAS_VERSION); not touched"
+  ALIAS_REVS[$alias_name]="$ALIAS_REV"
+done
 
-# ---- 7. Status check after the switch. Any failure reverts to the recorded previous version.
-if verify_live "$NEW_VERSION" "$B64"; then
-  info "RELEASED: alias $LAMBDA_RELEASE_ALIAS -> $NEW_VERSION (previous $PREV_VERSION)"
+# Failure during the switch: aliases this run already moved go back first. Nothing is reported as deployed.
+switch_fail() {
+  if (( ${#SWITCHED[@]} == 0 )); then
+    die "$1"
+  fi
+  echo "FAIL: $1" >&2
+  local rc=0
+  revert_moved "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+  finish_revert "$rc"
+}
+
+# Outcome after aliases were moved and then a failure: 0 = all back (failure, exit 1), otherwise exit 2 with each alias's state.
+finish_revert() {
+  local rc="$1" cur="${ALIAS_VERSION:-unknown}"
+  if (( rc == 0 )); then
+    echo "FAIL: release reverted; $(alias_subject) $(pick is are) back at $PREV_VERSION (not deployed)" >&2
+    record_state reverted
+    exit 1
+  fi
+  if (( rc == 3 )); then
+    if is_multi_alias; then
+      echo "FAIL: an alias is not at the version this run published. Not touched. Manual check required." >&2
+    else
+      echo "FAIL: alias is at $cur, not the version this run published. Not touched. Manual check required." >&2
+    fi
+  else
+    echo "FAIL: release failed and the revert also failed. Manual action required." >&2
+  fi
+  print_alias_states
+  exit 2
+}
+
+# Moves each alias in order with its own RevisionId. A failed write is re-read once and never retried.
+for alias_name in $RELEASE_ALIASES; do
+  if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$alias_name" \
+      --function-version "$NEW_VERSION" --revision-id "${ALIAS_REVS[$alias_name]}" --output json >/dev/null 2>"$ERR"; then
+    alias_read "$alias_name" || switch_fail "update-alias result unknown and alias unreadable; check $alias_name manually (not retried)"
+    case "$ALIAS_VERSION" in
+      "$NEW_VERSION")
+        info "update-alias reported an error but the alias already points at $NEW_VERSION; verifying" ;;
+      "$PREV_VERSION")
+        switch_fail "alias switch refused (revision conflict or error); alias still at $PREV_VERSION (not retried)" ;;
+      *)
+        switch_fail "alias changed to $ALIAS_VERSION during the switch; not touched further (not retried)" ;;
+    esac
+  fi
+  SWITCHED+=("$alias_name")
+  info "alias $alias_name moved to $NEW_VERSION; verifying"
+done
+
+# ---- 7. Status check after the switch, for every alias. Any failure reverts the moved aliases to the recorded previous version.
+ok=1
+for alias_name in $RELEASE_ALIASES; do
+  verify_live "$alias_name" "$NEW_VERSION" "$B64" || ok=0
+done
+if (( ok == 1 )); then
+  info "RELEASED: $(alias_subject) -> $NEW_VERSION (previous $PREV_VERSION)"
   record_state deployed
   exit 0
 fi
 echo "FAIL: post-switch check failed; reverting only if the alias is still at $NEW_VERSION" >&2
 rc=0
-rollback_to "$PREV_VERSION" "$NEW_VERSION" || rc=$?
-case "$rc" in
-  0)
-    echo "FAIL: release reverted; alias $LAMBDA_RELEASE_ALIAS is back at $PREV_VERSION (not deployed)" >&2
-    record_state reverted
-    exit 1 ;;
-  3)
-    echo "FAIL: alias is at $ALIAS_VERSION, not the version this run published. Not touched. Manual check required." >&2
-    exit 2 ;;
-  *)
-    echo "FAIL: release failed and the revert also failed. Manual action required." >&2
-    exit 2 ;;
-esac
+revert_moved "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+finish_revert "$rc"

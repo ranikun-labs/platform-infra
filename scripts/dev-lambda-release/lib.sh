@@ -6,7 +6,6 @@
 # Output rule: print state labels and version numbers only. Never print AWS response bodies, secret values or account data.
 # Retry rule: a write whose result is unknown is never retried. The code re-reads state once and stops.
 
-LAMBDA_RELEASE_ALIAS="live"
 LAMBDA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAMBDA_RELEASE_KEY_PREFIX="dev-lambda"
 
@@ -19,21 +18,56 @@ info() {
   echo "$*"
 }
 
-# Fixed allowlist: product -> function name and the only caller repository allowed for it. Anything else is refused.
+# Fixed allowlist: product -> function name, the only caller repository allowed for it, the aliases a release moves
+# (in move order) and whether the product has a database. Anything else is refused.
+# finance and carelog keep the single alias `live`. document-hub (RPL-633) has no database and moves `web` then `mcp`.
 resolve_product() {
   case "${1:-}" in
     finance)
       FUNCTION_NAME="ranikun-finance-dev-lambda"
       ALLOWED_REPO="ranikun-labs/finance-harness-be"
+      RELEASE_ALIASES="live"
+      PRODUCT_HAS_DB="yes"
       ;;
     carelog)
       FUNCTION_NAME="ranikun-carelog-dev-lambda"
       ALLOWED_REPO="ranikun-labs/carelog-be"
+      RELEASE_ALIASES="live"
+      PRODUCT_HAS_DB="yes"
+      ;;
+    document-hub)
+      FUNCTION_NAME="dev-platform-document-hub"
+      ALLOWED_REPO="ranikun-labs/platform-services"
+      RELEASE_ALIASES="web mcp"
+      # No database: the DB migration gate is declared off for this product (see db_gate), not switched off by an empty input.
+      PRODUCT_HAS_DB="no"
       ;;
     *)
-      die "product is not on the allowlist (finance, carelog)"
+      die "product is not on the allowlist (finance, carelog, document-hub)"
       ;;
   esac
+}
+
+# Message wording: one alias reads "alias live", several read "aliases web, mcp". pick returns the singular or plural text.
+is_multi_alias() {
+  [[ "$RELEASE_ALIASES" == *" "* ]]
+}
+
+alias_subject() {
+  if is_multi_alias; then
+    echo "aliases ${RELEASE_ALIASES// /, }"
+  else
+    echo "alias $RELEASE_ALIASES"
+  fi
+}
+
+pick() {
+  if is_multi_alias; then echo "$2"; else echo "$1"; fi
+}
+
+# Prefix for messages that do not name the alias when there is only one: "" or "web ".
+alias_tag() {
+  if is_multi_alias; then echo "$1 "; fi
 }
 
 # Static checks only (no AWS). Sets GATE_ENABLED to true or false.
@@ -89,6 +123,14 @@ check_dev_tip() {
 # Input: MIGRATION_PATH_REGEX (empty = gate off), DB_APPLIED_SHA or DB_APPLIED_SHA_SSM_PARAMETER (SSM wins), REPO_DIR (caller checkout, full history).
 db_gate() {
   local applied="${DB_APPLIED_SHA:-}" zero=0000000000000000000000000000000000000000 changed rc=0
+  # A product with no database (document-hub) is declared in resolve_product, so the gate is not applicable by design.
+  # An empty input never decides this alone: any migration input for such a product is refused, and no check is claimed.
+  if [[ "${PRODUCT_HAS_DB:-yes}" == "no" ]]; then
+    [[ -z "${MIGRATION_PATH_REGEX:-}" && -z "$applied" && -z "${DB_APPLIED_SHA_SSM_PARAMETER:-}" ]] \
+      || die "$PRODUCT has no database: migration inputs must be empty (fail closed)"
+    echo "DB migration gate: not applicable, $PRODUCT has no database (declared in lib.sh)"
+    return 0
+  fi
   if [[ -z "${MIGRATION_PATH_REGEX:-}" ]]; then
     echo "::warning title=DB migration gate is off::MIGRATION_PATH_REGEX is empty; migration paths are NOT checked for this product"
     return 0
@@ -154,10 +196,10 @@ verify_zip() {
   info "zip check ok: SHA-256 matches, uncompressed $unzipped bytes"
 }
 
-# Reads the live alias into ALIAS_VERSION and ALIAS_REV. Returns 1 on failure, makes no change.
+# Reads one alias (argument) into ALIAS_VERSION and ALIAS_REV. Returns 1 on failure, makes no change.
 alias_read() {
-  local out
-  if ! out="$(aws lambda get-alias --function-name "$FUNCTION_NAME" --name "$LAMBDA_RELEASE_ALIAS" \
+  local name="$1" out
+  if ! out="$(aws lambda get-alias --function-name "$FUNCTION_NAME" --name "$name" \
       --query '[FunctionVersion,RevisionId]' --output text)"; then
     return 1
   fi
@@ -176,48 +218,78 @@ fn_config() {
     --query "$query" --output text
 }
 
-# Checks that the live alias points at the expected version and that its code is the expected digest and Active.
+# Checks that one alias points at the expected version and that its code is the expected digest and Active.
 verify_live() {
-  local expect_version="$1" expect_b64="$2" state code
-  alias_read || return 1
+  local name="$1" expect_version="$2" expect_b64="$3" state code
+  alias_read "$name" || return 1
   [[ "$ALIAS_VERSION" == "$expect_version" ]] || return 1
-  if ! read -r state code <<<"$(fn_config "$LAMBDA_RELEASE_ALIAS" '[State,CodeSha256]')"; then
+  if ! read -r state code <<<"$(fn_config "$name" '[State,CodeSha256]')"; then
     return 1
   fi
   [[ "$state" == "Active" && "$code" == "$expect_b64" ]]
 }
 
-# rollback_to target [only_if_at]: moves the alias to target.
+# rollback_to alias target [only_if_at]: moves one alias to target.
 # only_if_at (optional): the version this run published. The alias is written only while it still points there.
 # Writes use the RevisionId read immediately before, so a change between read and write is refused by AWS.
 # Return codes: 0 = alias verified at target and Active. 3 = alias is elsewhere, not touched (manual check).
 # 2 = rollback failed (manual action). After a failed write the alias is re-read once: at target and Active = success.
 rollback_to() {
-  local target="$1" only_if_at="${2:-}" state
-  if ! alias_read; then
-    echo "ROLLBACK FAILED: could not read alias $LAMBDA_RELEASE_ALIAS. Manual action required (not retried)." >&2
+  local name="$1" target="$2" only_if_at="${3:-}" state
+  if ! alias_read "$name"; then
+    echo "ROLLBACK FAILED: could not read alias $name. Manual action required (not retried)." >&2
     return 2
   fi
   if [[ -n "$only_if_at" && "$ALIAS_VERSION" != "$only_if_at" ]]; then
-    echo "Manual check required: alias $LAMBDA_RELEASE_ALIAS is at $ALIAS_VERSION, not at $only_if_at published by this run. Not touched." >&2
+    echo "Manual check required: alias $name is at $ALIAS_VERSION, not at $only_if_at published by this run. Not touched." >&2
     return 3
   fi
-  if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$LAMBDA_RELEASE_ALIAS" \
+  if ! aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$name" \
       --function-version "$target" --revision-id "$ALIAS_REV" --output json >/dev/null 2>&1; then
-    if alias_read && [[ "$ALIAS_VERSION" == "$target" ]]; then
-      state="$(fn_config "$LAMBDA_RELEASE_ALIAS" State 2>/dev/null || true)"
+    if alias_read "$name" && [[ "$ALIAS_VERSION" == "$target" ]]; then
+      state="$(fn_config "$name" State 2>/dev/null || true)"
       if [[ "$state" == "Active" ]]; then
         info "revert write reported an error, but the alias is at $target and Active; treated as success"
         return 0
       fi
     fi
-    echo "ROLLBACK FAILED: update-alias to $target failed; alias $LAMBDA_RELEASE_ALIAS is at ${ALIAS_VERSION:-unknown}. Manual action required (not retried)." >&2
+    echo "ROLLBACK FAILED: update-alias to $target failed; alias $name is at ${ALIAS_VERSION:-unknown}. Manual action required (not retried)." >&2
     return 2
   fi
-  if alias_read && [[ "$ALIAS_VERSION" == "$target" ]]; then
-    state="$(fn_config "$LAMBDA_RELEASE_ALIAS" State 2>/dev/null || true)"
+  if alias_read "$name" && [[ "$ALIAS_VERSION" == "$target" ]]; then
+    state="$(fn_config "$name" State 2>/dev/null || true)"
     [[ "$state" == "Active" ]] && return 0
   fi
-  echo "ROLLBACK FAILED: alias $LAMBDA_RELEASE_ALIAS is at ${ALIAS_VERSION:-unknown} after rollback to $target. Manual action required." >&2
+  echo "ROLLBACK FAILED: alias $name is at ${ALIAS_VERSION:-unknown} after rollback to $target. Manual action required." >&2
   return 2
+}
+
+# Moves every alias this run already moved (array SWITCHED, in move order) back to prev, newest move first.
+# Each alias is written only while it still points at from. Return: 0 all back, 3 an alias is elsewhere (not touched),
+# 2 a revert failed. A failed revert is never retried here; the caller prints the state of each alias.
+revert_moved() {
+  local prev="$1" from="$2" i r rc=0
+  for (( i=${#SWITCHED[@]}-1; i>=0; i-- )); do
+    r=0
+    rollback_to "${SWITCHED[i]}" "$prev" "$from" || r=$?
+    if (( r == 2 )); then
+      rc=2
+    elif (( r == 3 && rc != 2 )); then
+      rc=3
+    fi
+  done
+  return $rc
+}
+
+# Multi-alias only: one line per alias with its current version, so a partial failure names the version each alias is on.
+print_alias_states() {
+  is_multi_alias || return 0
+  local a
+  for a in $RELEASE_ALIASES; do
+    if alias_read "$a"; then
+      echo "alias $a is at $ALIAS_VERSION" >&2
+    else
+      echo "alias $a: version unknown (read failed)" >&2
+    fi
+  done
 }
