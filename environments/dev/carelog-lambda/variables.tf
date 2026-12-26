@@ -39,7 +39,7 @@ variable "permissions_boundary_arn" {
 }
 
 variable "reserved_concurrency" {
-  description = "Owner cap. Must satisfy 2 x value <= db_connection_limit when db_type is postgresql."
+  description = "Owner cap. Must satisfy reserved_concurrency x db_pool_size <= db_connection_limit when db_type is postgresql."
   type        = number
 }
 

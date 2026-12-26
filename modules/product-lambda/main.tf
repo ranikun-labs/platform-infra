@@ -52,11 +52,35 @@ locals {
     }]
   })
 
+  # SSM parameters named by protected_value_refs (the exact ARNs, no #key). Read with GetParameters on those ARNs only.
+  # Decrypt for the parameter's key (aws/ssm, account-specific, so key/* as in the platform precedent) only through SSM,
+  # and only for the listed parameter ARNs via the encryption context. Empty when no SSM reference exists.
+  ssm_param_arns = sort(distinct([for r in values(var.protected_value_refs) : r if strcontains(r, ":ssm:")]))
+  ssm_read_statement = {
+    Sid      = "ReadReferencedSsmParameters"
+    Effect   = "Allow"
+    Action   = ["ssm:GetParameters"]
+    Resource = local.ssm_param_arns
+  }
+  ssm_decrypt_statement = {
+    Sid      = "DecryptReferencedSsmParameterKey"
+    Effect   = "Allow"
+    Action   = ["kms:Decrypt"]
+    Resource = ["arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/*"]
+    Condition = {
+      StringEquals = {
+        "kms:ViaService"                      = "ssm.${var.aws_region}.amazonaws.com"
+        "kms:EncryptionContext:PARAMETER_ARN" = local.ssm_param_arns
+      }
+    }
+  }
+  ssm_statements = [for s in [local.ssm_read_statement, local.ssm_decrypt_statement] : s if length(local.ssm_param_arns) > 0]
+
   # Read: GetSecretValue on the exact ARNs only. KMS: only when the secrets use a customer-managed key, Decrypt on
   # that exact key and only through Secrets Manager. The AWS-managed key needs no grant.
   secrets_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([{
+    Statement = concat(length(var.secret_arns) == 0 ? [] : [{
       Sid      = "ReadOwnProductSecretsOnly"
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
@@ -67,7 +91,7 @@ locals {
       Action    = ["kms:Decrypt"]
       Resource  = var.secret_kms_key_arn
       Condition = { StringEquals = { "kms:ViaService" = "secretsmanager.${var.aws_region}.amazonaws.com" } }
-    }])
+    }], local.ssm_statements)
   })
 
   dynamodb_policy = jsonencode({
@@ -124,12 +148,17 @@ resource "aws_iam_role_policy" "logs" {
 }
 
 resource "aws_iam_role_policy" "secrets" {
-  count  = local.on == 1 && length(var.secret_arns) > 0 ? 1 : 0
+  count  = local.on == 1 && (length(var.secret_arns) > 0 || length(local.ssm_param_arns) > 0) ? 1 : 0
   name   = "secrets"
   role   = aws_iam_role.this[0].id
   policy = local.secrets_policy
 
   lifecycle {
+    precondition {
+      # SSM references: same account and region as this stack, and only under this product's path.
+      condition     = alltrue([for r in local.ssm_param_arns : split(":", r)[3] == var.aws_region && split(":", r)[4] == var.aws_account_id && startswith(split("parameter/", r)[1], local.secret_prefix)])
+      error_message = "Every SSM protected value must be in this stack's account and region and under ranikun/dev/${var.product}/ (values not shown)."
+    }
     precondition {
       # A secret of another product (other prefix) must never be readable by this role.
       condition     = alltrue([for a in var.secret_arns : startswith(split(":secret:", a)[1], local.secret_prefix)])
@@ -137,8 +166,8 @@ resource "aws_iam_role_policy" "secrets" {
     }
     precondition {
       # The KMS key, when given, must be in this stack's region.
-      condition     = var.secret_kms_key_arn == null || split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region
-      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region})."
+      condition     = var.secret_kms_key_arn == null || (split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region && split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[4] == var.aws_account_id)
+      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region}) and account."
     }
     precondition {
       # ARN parts: arn:aws:secretsmanager:<region>:<account>:secret:<name>. Same account and region as this stack only.
@@ -230,14 +259,19 @@ resource "aws_lambda_function" "this" {
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
     }
     precondition {
+      # db_type none has no DB connection. A DB-shaped environment or protected name would mean an unchecked connection.
+      condition     = var.db_type != "none" || (alltrue([for k in keys(var.environment) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]) && alltrue([for k in keys(var.protected_value_refs) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port|password", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]))
+      error_message = "db_type none must not carry DB-shaped environment or protected names (the connection-count check would be skipped). Names are not shown."
+    }
+    precondition {
       # Reserved names are rejected whether or not they would be generated for this stack.
       condition     = length(setintersection(keys(var.environment), local.reserved_env_names)) == 0
       error_message = "environment must not set module-owned names (protected-value refs, Hikari pool settings). Values are not shown."
     }
     precondition {
       # Protected values: every ARN named in the location map must be one of the exact secret_arns (read grant).
-      condition     = alltrue([for r in values(var.protected_value_refs) : contains(var.secret_arns, split("#", r)[0])])
-      error_message = "Every protected_value_refs ARN must appear exactly in secret_arns."
+      condition     = alltrue([for r in values(var.protected_value_refs) : strcontains(r, ":ssm:") || contains(var.secret_arns, split("#", r)[0])])
+      error_message = "Every Secrets Manager protected_value_refs ARN must appear exactly in secret_arns (SSM references are checked on the policy)."
     }
     precondition {
       # PostgreSQL: concurrent execution environments x pool size must fit the approved connection budget.

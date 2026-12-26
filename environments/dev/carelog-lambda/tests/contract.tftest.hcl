@@ -276,3 +276,16 @@ run "rejects_hash_in_value" {
 
   expect_failures = [var.environment]
 }
+
+run "ssm_reference_passes_through_the_root" {
+  # The plan succeeding means the module accepted the SSM location (validation and policy preconditions).
+  command = plan
+
+  variables {
+    enabled               = true
+    secret_delivery_ready = true
+    secret_arns           = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf"]
+    protected_value_refs  = { "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/carelog/flag" }
+  }
+
+}
