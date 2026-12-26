@@ -75,9 +75,10 @@ run "exact_mcp_alias" {
   command = plan
 
   variables {
-    mcp_document_hub_invoke_enabled = true
-    u10_lambda_roles_enabled        = { mcp_resource = true }
-    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    mcp_document_hub_invoke_enabled       = true
+    u10_lambda_roles_enabled              = { mcp_resource = true }
+    lambda_permissions_boundary_arn       = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    mcp_resource_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-mcp-resource"
   }
 
   assert {
