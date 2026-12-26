@@ -38,6 +38,7 @@ data "aws_service_discovery_service" "finance" {
 
 module "service" {
   source                                = "../../../modules/ecs-service"
+  secret_scope                          = var.secret_scope
   region                                = var.region
   name                                  = module.naming.service_name
   existing_discovery_service_arn        = var.finance_discovery_service_arn

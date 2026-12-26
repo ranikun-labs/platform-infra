@@ -214,3 +214,16 @@ variable "service_name_override" {
     error_message = "service_name_override must be a lowercase DNS label."
   }
 }
+
+variable "secret_scope" {
+  description = "Optional ECS secret scope (modules/ecs-service, RPL-649). Null keeps the current plan. Set only with Owner-approved values."
+  type = object({
+    account_id        = string
+    region            = string
+    environment       = string
+    service           = string
+    shared_exceptions = optional(map(string), {})
+  })
+  default = null
+}
+

@@ -174,3 +174,16 @@ variable "finance_discovery_service_arn" {
     error_message = "Supply the exact Finance Cloud Map service ARN in the configured account and region."
   }
 }
+
+variable "secret_scope" {
+  description = "Optional ECS secret scope (modules/ecs-service, RPL-649). Null keeps the current plan. Set only with Owner-approved values."
+  type = object({
+    account_id        = string
+    region            = string
+    environment       = string
+    service           = string
+    shared_exceptions = optional(map(string), {})
+  })
+  default = null
+}
+
