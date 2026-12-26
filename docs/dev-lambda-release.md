@@ -24,6 +24,7 @@
 |---|---|---|
 | finance | `ranikun-finance-dev-lambda` | `ranikun-labs/finance-harness-be` |
 | carelog | `ranikun-carelog-dev-lambda` | `ranikun-labs/carelog-be` |
+| document-hub (RPL-633, 별칭 `web` 다음 `mcp`, DB 없음) | `dev-platform-document-hub` | `ranikun-labs/platform-services` |
 
 ## 2. 꺼짐 기본값
 
@@ -195,16 +196,30 @@ resource "aws_lambda_alias" "live" {
 
 `environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경은 Terraform을 고치지 않았다(Owner 결정 대상).
 
-- 추천 A: 릴리스 도구가 코드 버전과 두 별칭을 소유한다. Terraform은 별칭에 `ignore_changes = [function_version]`, 함수에 `ignore_changes = [s3_key, source_code_hash]`를 둔다. 되돌리기가 즉시 된다. 숨은 비용: `*_alias_version` 변수는 최초 생성 때만 의미가 있고, 현재 배포 상태의 근거는 S3 키·게시 버전·워크플로 로그로 옮겨간다.
+- 주석 주의: `environments/dev/document-hub/main.tf`의 주석은 두 별칭이 각자 되돌아간다고 쓰여 있다. 이 도구는 두 별칭을 함께 옮기고 함께 되돌린다. 소유권을 정할 때 그 주석도 함께 고친다(이번 변경은 Terraform 파일을 고치지 않았다).
+
+추천 A: 릴리스 도구가 코드 버전과 두 별칭을 소유한다. Terraform은 별칭에 `ignore_changes = [function_version]`, 함수에 `ignore_changes = [s3_key, source_code_hash]`를 둔다. 되돌리기가 즉시 된다. 숨은 비용: `*_alias_version` 변수는 최초 생성 때만 의미가 있고, 현재 배포 상태의 근거는 S3 키·게시 버전·워크플로 로그로 옮겨간다.
 - 선택지 B: Terraform이 계속 소유하고 릴리스 도구는 쓰지 않는다. 버전 변경은 변수 PR과 apply로 한다. 되돌리기가 느려지고, 릴리스 경로에 plan 자격 증명이 들어간다.
 
 ### 8.2 문서 허브 절 (RPL-633, 기본 꺼짐)
 
 - 함수 `dev-platform-document-hub`, 호출 저장소 `ranikun-labs/platform-services`, 별칭 `web` 다음 `mcp`(같은 버전으로 함께 이동).
 - 데이터베이스가 없다. `lib.sh`에서 `PRODUCT_HAS_DB=no`로 선언했고, 마이그레이션 입력(`migration_path_regex`, `db_applied_sha*`)이 하나라도 있으면 멈춘다. 빈 값은 "해당 없음"으로 안내하며 `::warning`을 내지 않는다.
-- 두 별칭이 처음부터 다른 버전이면 쓰기 전에 멈춘다. 릴리스 중 두 번째 별칭이 실패하면 이미 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝낸다(`deploy_state=reverted`). 되돌리기도 실패하면 별칭별 버전을 출력하고 exit 2로 끝낸다.
+- 두 별칭이 처음부터 다른 버전이면 쓰기 전에 멈춘다. 릴리스 중 두 번째 별칭이 실패하면 이미 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝낸다(`deploy_state=reverted`). 결과를 모르는 별칭(쓰기는 오류였지만 실제로 옮겨졌을 수 있는 별칭)도 되돌리기 대상이다. 다만 이번 실행이 게시한 버전일 때만 되돌리고, 다른 실행이 옮긴 버전은 건드리지 않는다. 마지막에 모든 별칭을 다시 읽어 전부 이전 버전일 때만 `reverted`(exit 1)로 기록한다. 하나라도 다르거나 못 읽으면 별칭별 상태를 출력하고 exit 2로 끝내며 `reverted`를 기록하지 않는다.
 - 되돌리기(`mode=rollback`)는 두 별칭을 같은 게시 버전으로 옮긴다. 시작 버전이 다르면 추측하지 않고 멈춘다.
-- 아직 없음, Owner 승인 필요(이번 변경에서 만들지 않았다): `platform-services` 저장소의 변수(`DEV_LAMBDA_RELEASE_ENABLED`, `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`), environment `dev-lambda-document-hub`(필수 검토자, `dev` 배포 브랜치 제한), 릴리스 역할의 권한(함수 `dev-platform-document-hub`의 별칭 `web`·`mcp`), 신뢰 정책의 `sub`(`repo:ranikun-labs/platform-services:environment:dev-lambda-document-hub`), 8.1의 Terraform 소유권 결정.
+- 아직 없음, Owner 승인 필요(이번 변경에서 만들지 않았다). 계정 번호와 실제 값은 적지 않는다(예시는 111122223333):
+  - `platform-services` 저장소의 변수: `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전 미설정), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`(기존 값 재사용).
+  - environment `dev-lambda-document-hub`: 필수 검토자, 배포 브랜치 `dev`만 허용.
+  - 신뢰 정책(5.1절과 같은 조건, 제품만 바꾼다): `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs/platform-services:environment:dev-lambda-document-hub`, `job_workflow_ref` = `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 커밋>`, `aud` = `sts.amazonaws.com`. 와일드카드 없음.
+  - S3 접두사: 버킷의 `dev-lambda/document-hub/` 아래만 쓰기·읽기·목록(목록은 접두사 조건). 삭제 권한 없음.
+  - 릴리스 역할 권한(정확한 ARN, 와일드카드 없음): `lambda:UpdateFunctionCode`, `lambda:PublishVersion`, `lambda:GetFunction`, `lambda:GetFunctionConfiguration`, 그리고 함수 `dev-platform-document-hub`의 별칭 `web`과 `mcp`에 대한 `lambda:GetAlias`, `lambda:UpdateAlias`.
+  - 8.1의 Terraform 소유권 결정.
+- 별칭이 갈렸을 때 사람이 복구하는 순서(자동 되돌리기가 실패해 exit 2가 나온 경우):
+  1. 실행 로그의 `alias web is at N`, `alias mcp is at N` 줄을 확인한다. `version unknown`이면 읽기 권한으로 `aws lambda get-alias`를 한 번 실행해 현재 버전을 본다.
+  2. `deploy_state`는 `reverted`가 아니다. 배포로도 되돌림으로도 보고하지 않는다.
+  3. 두 별칭이 같은 게시 버전이면(시작 버전이 같을 때만 되돌리기가 실행된다) Owner가 목표 버전을 정해 `mode=rollback`을 한 번 실행한다.
+  4. 두 별칭이 다르면 자동 도구는 추측하지 않고 멈춘다. Owner 승인 아래 사람이 `aws lambda update-alias`로 두 별칭을 같은 게시 버전으로 맞춘 뒤 3을 한다. 맞추는 명령은 별칭별로 RevisionId를 먼저 읽어 넣는다.
+  5. 복구 뒤 `aws lambda get-alias`로 두 별칭과 `get-function-configuration --qualifier`의 `State`를 확인하고 결과를 기록한다.
 - 주의: environment 이름을 워크플로가 참조하므로, 설정 전에 호출하면 GitHub가 보호 규칙 없는 environment를 만들 수 있다. 호출 워크플로를 붙이기 전에 environment를 먼저 만들고 보호 규칙을 건다.
 
 ## 9. 시험 (이번 변경)

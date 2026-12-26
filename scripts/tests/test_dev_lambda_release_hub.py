@@ -266,6 +266,7 @@ class HubReleaseTest(unittest.TestCase):
         script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
             _resp(out="5\tREVW"), _resp(out="5\tREVW"), _resp(out="6\tREVW2"), _resp(out="5\tREVW3")]
         script["lambda get-function-configuration q=web query=State"] = [_resp(out="Active")]
+        script["lambda get-function-configuration q=mcp query=State"] = [_resp(out="Active")]
         out = self.tmp / "gh_output"
         proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -397,6 +398,130 @@ class HubReleaseTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.calls_of("lambda update-alias"), [])
         self.assertEqual(out.read_text().strip(), "deploy_state=already_at_target")
+
+    # ---- review round (PR 161): an alias whose write result is unknown is reverted only if it is at this run's version,
+    # and the outcome is reported as reverted only when every alias is read back at the previous version.
+
+    def test_m1_a_unknown_write_on_second_alias_is_reverted_and_reported_truthfully(self):
+        # mcp was really moved to 6, but the update answered with an error and the next read failed once.
+        script = self.happy_script()
+        script["lambda update-alias n=mcp"] = [_resp(rc=1, err="throttled"), _resp(out="{}")]
+        script["lambda get-alias n=mcp query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVM"), _resp(out="5\tREVM"), _resp(rc=1, err="throttled"),
+            _resp(out="6\tREVM2"), _resp(out="5\tREVM3"), _resp(out="5\tREVM3")]
+        script["lambda get-function-configuration q=mcp query=State"] = [_resp(out="Active")]
+        script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVW"), _resp(out="5\tREVW"), _resp(out="6\tREVW2"), _resp(out="5\tREVW3"),
+            _resp(out="5\tREVW3")]
+        script["lambda get-function-configuration q=web query=State"] = [_resp(out="Active")]
+        script["lambda get-function-configuration q=mcp query=State"] = [_resp(out="Active")]
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        mcp = [c for c in self.calls_of("lambda update-alias") if "--name mcp" in c]
+        self.assertEqual(len(mcp), 2, "the moved mcp alias must be reverted, not left at 6")
+        self.assertIn("--function-version 5", mcp[1])
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("aliases web, mcp are back at 5", proc.stderr)
+
+    def test_m1_a_unreadable_second_alias_is_never_reported_as_reverted(self):
+        script = self.happy_script()
+        script["lambda update-alias n=mcp"] = [_resp(rc=1, err="throttled")]
+        script["lambda get-alias n=mcp query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVM"), _resp(out="5\tREVM"), _resp(rc=1, err="throttled"), _resp(rc=1, err="throttled")]
+        script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVW"), _resp(out="5\tREVW"), _resp(out="6\tREVW2"), _resp(out="5\tREVW3")]
+        script["lambda get-function-configuration q=web query=State"] = [_resp(out="Active")]
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("alias mcp: version unknown", proc.stderr)
+        self.assertNotIn("back at 5", proc.stderr)
+        self.assertNotIn("deploy_state=reverted", out.read_text() if out.exists() else "")
+
+    def test_m1_b_alias_moved_by_another_run_is_not_touched_and_not_reported_as_reverted(self):
+        script = self.happy_script()
+        script["lambda update-alias n=mcp"] = [_resp(rc=1, err="PreconditionFailed")]
+        script["lambda get-alias n=mcp query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVM"), _resp(out="5\tREVM"), _resp(out="7\tREVZ"), _resp(out="7\tREVZ")]
+        script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="5\tREVW"), _resp(out="5\tREVW"), _resp(out="6\tREVW2"), _resp(out="5\tREVW3")]
+        script["lambda get-function-configuration q=web query=State"] = [_resp(out="Active")]
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("alias mcp is at 7", proc.stderr)
+        self.assertIn("alias web is at 5", proc.stderr)
+        self.assertNotIn("release reverted", proc.stderr)
+        mcp = [c for c in self.calls_of("lambda update-alias") if "--name mcp" in c]
+        self.assertEqual(len(mcp), 1, "the alias another run moved must not be written")
+
+    def test_m1_c_rollback_reverts_an_alias_whose_state_check_failed(self):
+        script = self.rollback_script()
+        script["lambda get-function-configuration q=mcp query=State"] = [
+            _resp(out="Pending"), _resp(out="Active")]
+        script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="6\tREVW"), _resp(out="6\tREVW"), _resp(out="5\tREVW2"), _resp(out="5\tREVW2"),
+            _resp(out="6\tREVW3"), _resp(out="6\tREVW3")]
+        script["lambda get-alias n=mcp query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="6\tREVM"), _resp(out="6\tREVM"), _resp(out="5\tREVM2"), _resp(out="5\tREVM2"),
+            _resp(out="6\tREVM3"), _resp(out="6\tREVM3")]
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5",
+                               EVENT_NAME="workflow_dispatch")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        mcp = [c for c in self.calls_of("lambda update-alias") if "--name mcp" in c]
+        self.assertEqual(len(mcp), 2, "the moved mcp alias must be put back, not left at 5")
+        self.assertIn("--function-version 6", mcp[1])
+        self.assertIn("aliases web, mcp are back at 6", proc.stderr)
+
+    def test_m1_c_rollback_state_check_failure_right_after_web_move_is_put_back(self):
+        script = self.rollback_script()
+        script["lambda get-function-configuration q=web query=State"] = [
+            _resp(out="Pending"), _resp(out="Active")]
+        script["lambda get-alias n=web query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="6\tREVW"), _resp(out="6\tREVW"), _resp(out="5\tREVW2"), _resp(out="5\tREVW2"),
+            _resp(out="6\tREVW3"), _resp(out="6\tREVW3")]
+        script["lambda get-alias n=mcp query=[FunctionVersion,RevisionId]"] = [
+            _resp(out="6\tREVM"), _resp(out="6\tREVM"), _resp(out="6\tREVM")]
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5",
+                               EVENT_NAME="workflow_dispatch")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        web = [c for c in self.calls_of("lambda update-alias") if "--name web" in c]
+        self.assertEqual(len(web), 2)
+        self.assertIn("--function-version 6", web[1])
+        self.assertEqual(len([c for c in self.calls_of("lambda update-alias") if "--name mcp" in c]), 0)
+        self.assertIn("aliases web, mcp are back at 6", proc.stderr)
+
+    # ---- review round (PR 161) M2: update-function-code failure names the aliases (no unset variable)
+
+    def test_m2_update_function_code_failure_finance_message_is_unchanged(self):
+        script = {
+            "s3api head-object query=Metadata.sha256": [
+                _resp(rc=1, err="An error occurred (404) when calling the HeadObject operation: Not Found"),
+                _resp(out=self.sha)],
+            "s3api head-object query=VersionId": [_resp(out="VER123")],
+            "s3api head-object query=Metadata.sha256 vid=VER123": [_resp(out=self.sha)],
+            "s3api put-object": [_resp(out="{}")],
+            "lambda get-alias n=live query=[FunctionVersion,RevisionId]": [_resp(out="5\tREVA")],
+            "lambda get-function-configuration query=RevisionId": [_resp(out="REVF1")],
+            "lambda update-function-code": [_resp(rc=1, err="ResourceConflictException")],
+        }
+        proc = self.run_script("release.sh", script, PRODUCT="finance",
+                               CALLER_REPOSITORY="ranikun-labs/finance-harness-be")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("FAIL: update-function-code failed; alias live unchanged (not retried)", proc.stderr)
+        self.assertNotIn("unbound", proc.stderr)
+        self.assertEqual(self.calls_of("lambda publish-version"), [])
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_m2_update_function_code_failure_hub_names_both_aliases(self):
+        script = self.happy_script()
+        script["lambda update-function-code"] = [_resp(rc=1, err="ResourceConflictException")]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("FAIL: update-function-code failed; aliases web, mcp unchanged (not retried)", proc.stderr)
+        self.assertNotIn("unbound", proc.stderr)
+        self.assertEqual(self.calls_of("lambda publish-version"), [])
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
 
     # ---- the workflow and the allowlist stay in step
 
