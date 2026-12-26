@@ -38,6 +38,10 @@ on:
         description: Extended regex of DB migration paths. Empty disables the gate. A migration change between db_applied_sha and test_sha, or an unknown db_applied_sha, skips the deploy (publish still runs).
         default: ''
         type: string
+      gateway_keepalive_origin:
+        description: Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS repository variable. While a live rollout waits, one unauthenticated GET per minute goes to it, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy.
+        default: ''
+        type: string
     outputs:
       deploy_mode:
         description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
@@ -142,6 +146,8 @@ jobs:
           DB_APPLIED_SHA: ${{ inputs.db_applied_sha }}
           DB_APPLIED_SHA_SSM_PARAMETER: ${{ inputs.db_applied_sha_ssm_parameter }}
           MIGRATION_PATH_REGEX: ${{ inputs.migration_path_regex }}
+          KEEPALIVE_ORIGIN: ${{ inputs.gateway_keepalive_origin }}
+          KEEPALIVE_ALLOWED_HOSTS: ${{ vars.DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
@@ -149,6 +155,12 @@ jobs:
           [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
           [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
           [[ "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: test_sha must be a full commit SHA" >&2; exit 1; }
+          keepalive_host=""
+          if [[ -n "${KEEPALIVE_ORIGIN:-}" ]]; then
+            [[ "$KEEPALIVE_ORIGIN" =~ ^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)$ ]] || { echo "Deploy blocked: gateway_keepalive_origin must be an https origin with a host only" >&2; exit 1; }
+            keepalive_host="${BASH_REMATCH[1]}"
+            [[ " ${KEEPALIVE_ALLOWED_HOSTS//,/ } " == *" $keepalive_host "* ]] || { echo "Deploy blocked: gateway_keepalive_origin host is not in the allow-list" >&2; exit 1; }
+          fi
           [[ -z "$DEPLOY_REF" || ( "$DEPLOY_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$DEPLOY_REF" != *..* ) ]] || { echo "Deploy blocked: deploy_ref has an invalid format" >&2; exit 1; }
           if [[ -z "$DEPLOY_REF" && "$REQUIRE_CURRENT_DEV_TIP" == true ]]; then
             DEPLOY_REF=dev
@@ -377,6 +389,14 @@ jobs:
             echo "Deploy blocked: candidate $candidate is not the service revision at desiredCount 0 after update" >&2
             exit 1
           fi
+          # Keep-alive (live rollouts only, called from the wait loop once a minute). One GET with no token, cookie or
+          # custom header; the response is discarded and failures are ignored, so a request never fails the deploy.
+          # Only the origin's /api/v1/auth/ path is used, because the Gateway tunnel allows that prefix.
+          keepalive_ping() {
+            [[ -n "$keepalive_host" ]] || return 0
+            curl --silent --output /dev/null --proto '=https' --max-redirs 0 --max-time 10 \
+              "${KEEPALIVE_ORIGIN}/api/v1/auth/finance-reference/login" >/dev/null 2>&1 || true
+          }
           attempted=false
           rollback() {
             code=$?
@@ -403,9 +423,20 @@ jobs:
                       echo "Rollback stabilized on $previous" >&2
                       break
                     fi
+                    if jq -e --arg previous "$previous" '
+                      (.failures | length == 0) and (.services | length == 1) and
+                      (.services[0] | .taskDefinition == $previous and .desiredCount == 0 and
+                       any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $previous and .rolloutState == "COMPLETED"))
+                    ' <<<"$state" >/dev/null 2>&1; then
+                      restored=dormant
+                      echo "Rollback target $previous is PRIMARY at desiredCount 0 (scaled to zero during rollback). It applies on the next wake; it was not verified running in this run." >&2
+                      break
+                    fi
                     sleep 10
                   done
-                  [[ "$restored" == true ]] || echo "Rollback requested but did not stabilize within 10 minutes" >&2
+                  if [[ "$restored" == false ]]; then
+                    echo "Rollback requested but did not stabilize within 10 minutes" >&2
+                  fi
                 else
                   echo "Rollback request failed" >&2
                 fi
@@ -420,6 +451,7 @@ jobs:
           attempted=true
           aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null
           for ((i=0; i<120; i++)); do
+            if (( i % 6 == 0 )); then keepalive_ping; fi
             state=$(describe_service)
             # ECS reads can briefly show the old revision after an accepted update.
             # Wait up to one minute only while the original stable deployment remains visible.
@@ -431,6 +463,13 @@ jobs:
             ' <<<"$state" >/dev/null; then
               sleep 10
               continue
+            fi
+            if jq -e --arg candidate "$candidate" '
+              (.services | length == 1) and (.services[0] | .desiredCount == 0 and .taskDefinition == $candidate and
+               any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate and .rolloutState != "FAILED"))
+            ' <<<"$state" >/dev/null; then
+              echo "Deploy not verified: candidate $candidate is PRIMARY but desiredCount is 0 (scaled to zero during the release). It applies on the next wake; runtime was not verified in this run. This is not a live deployment." >&2
+              false
             fi
             jq -e --arg candidate "$candidate" --argjson desired "$desired" '
               (.failures | length == 0) and (.services | length == 1) and

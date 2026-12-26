@@ -35,6 +35,9 @@ PREVIOUS = TD_PREFIX + "5"   # service's current revision (a release revision)
 BASE = TD_PREFIX + "4"       # Terraform baseline revision
 CANDIDATE = TD_PREFIX + "7"
 SERVICE_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{SERVICE}"
+KEEPALIVE_HOST = "gateway.dev.example.invalid"
+KEEPALIVE_ORIGIN = f"https://{KEEPALIVE_HOST}"
+KEEPALIVE_PATH = "/api/v1/auth/finance-reference/login"
 ZERO_SHA = "0" * 40
 TEST_SHA = "b" * 40
 OTHER_SHA = "c" * 40
@@ -75,6 +78,10 @@ WOKEN = svc(2, CANDIDATE, 0, 1, [dep("dep-1", CANDIDATE, "IN_PROGRESS")])
 CAND_FAILED = svc(2, CANDIDATE, 0, 1, [dep("dep-1", CANDIDATE, "FAILED")])
 EXTERNAL_ZERO = svc(0, CANDIDATE, 0, 0, [dep("dep-1", CANDIDATE, "IN_PROGRESS")])
 RESTORED = svc(2, PREVIOUS, 2, 0, [dep("dep-2", PREVIOUS)])
+THIRD = TD_PREFIX + "9"
+EXT_ZERO_PREVIOUS = svc(0, PREVIOUS, 0, 0, [dep("dep-0", PREVIOUS)])
+EXT_ZERO_THIRD = svc(0, THIRD, 0, 0, [dep("dep-3", THIRD, "IN_PROGRESS")])
+RESTORED_ZERO = svc(0, PREVIOUS, 0, 0, [dep("dep-2", PREVIOUS)])
 
 AWS_STUB = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -143,6 +150,12 @@ if args[:1] == ["api"] and any("/git/ref/heads/" in a for a in args):
     print(late if (late and n >= 1) else os.environ["FAKE_TIP"])
     sys.exit(0)
 sys.exit(1)
+"""
+CURL_STUB = r"""#!/usr/bin/env python3
+import os, sys
+with open(os.path.join(os.environ["FAKE_DIR"], "calls.log"), "a") as f:
+    f.write("curl " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(int(os.environ.get("FAKE_CURL_RC", "0")))
 """
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -230,14 +243,15 @@ class ReleaseStepTest(unittest.TestCase):
 
     def run_step(self, queue, *, tds=None, listing=(), test_sha=TEST_SHA, deploy_ref="", tip=TEST_SHA,
                  gh_fail=False, db_applied_sha="", regex="", repo=None, workload="core", after_restore=None,
-                 require_dev_tip=False, tip_late=None, ssm_parameter="", ssm=None):
+                 require_dev_tip=False, tip_late=None, ssm_parameter="", ssm=None,
+                 keepalive_origin="", allowed_hosts=KEEPALIVE_HOST, curl_rc=0):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         fake = tmp / "fake"
         fake.mkdir()
-        for name, body in (("aws", AWS_STUB), ("gh", GH_STUB), ("sleep", "#!/bin/sh\nexit 0\n")):
+        for name, body in (("aws", AWS_STUB), ("gh", GH_STUB), ("curl", CURL_STUB), ("sleep", "#!/bin/sh\nexit 0\n")):
             (bin_dir / name).write_text(body, encoding="utf-8")
             (bin_dir / name).chmod(0o755)
         (fake / "describe.json").write_text(json.dumps(queue), encoding="utf-8")
@@ -264,6 +278,8 @@ class ReleaseStepTest(unittest.TestCase):
             "FAKE_TIP_LATE": tip_late or "",
             "DB_APPLIED_SHA_SSM_PARAMETER": ssm_parameter,
             "REQUIRE_CURRENT_DEV_TIP": "true" if require_dev_tip else "false",
+            "KEEPALIVE_ORIGIN": keepalive_origin, "KEEPALIVE_ALLOWED_HOSTS": allowed_hosts,
+            "FAKE_CURL_RC": str(curl_rc),
         }
         proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
                               text=True, timeout=120)
@@ -620,6 +636,96 @@ class ReleaseStepTest(unittest.TestCase):
         r = self.run_step([IDLE_ZERO, IDLE_ZERO, not_primary], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
         self.assertNotEqual(r["rc"], 0)
         self.assertIsNone(r["mode"])
+
+    # Mid-release scale-to-zero and keep-alive (RPL-249)
+
+    def curl_calls(self, calls):
+        return [l for l in calls.splitlines() if l.startswith("curl ")]
+
+    def test_zero_during_release_with_previous_or_third_revision_is_blocked_without_restore_claim(self):
+        for name, zero in (("previous", EXT_ZERO_PREVIOUS), ("third", EXT_ZERO_THIRD)):
+            with self.subTest(revision=name):
+                r = self.run_step([IDLE, IDLE, zero])
+                self.assertNotEqual(r["rc"], 0)
+                self.assertIsNone(r["mode"])
+                self.assertIn("Deploy blocked: candidate", r["err"])
+                self.assertNotIn("Rollback stabilized", r["err"])
+                self.assertNotIn("Deploy not verified", r["err"])
+                self.assertEqual(len(self.updates(r["calls"])), 1, r["calls"])
+
+    def test_zero_during_release_with_candidate_primary_is_reported_as_not_verified(self):
+        r = self.run_step([IDLE, IDLE, EXTERNAL_ZERO])
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIsNone(r["mode"])  # never reported as live
+        self.assertIn("Deploy not verified: candidate", r["err"])
+        self.assertIn("applies on the next wake", r["err"])
+        self.assertNotIn("Deployment completed", r["out"])
+
+    def test_zero_during_rollback_never_claims_restored(self):
+        r = self.run_step([IDLE, IDLE, CAND_FAILED], after_restore=RESTORED_ZERO)
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("Rollback target " + PREVIOUS + " is PRIMARY at desiredCount 0", r["err"])
+        self.assertNotIn("Rollback stabilized", r["err"])
+        self.assertIsNone(r["mode"])
+
+    def test_keepalive_disabled_when_origin_empty(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin="")
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(self.curl_calls(r["calls"]), [])
+
+    def test_keepalive_never_runs_in_dormant_mode(self):
+        r = self.run_step([IDLE_ZERO, IDLE_ZERO, DORMANT_READY], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])},
+                          keepalive_origin=KEEPALIVE_ORIGIN)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "dormant")
+        self.assertEqual(self.curl_calls(r["calls"]), [])
+
+    def test_keepalive_live_sends_one_unauthenticated_get_to_allowed_origin(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "live")
+        calls = self.curl_calls(r["calls"])
+        self.assertEqual(len(calls), 1, calls)
+        args = calls[0].split()[1:]
+        self.assertEqual(args[-1], KEEPALIVE_ORIGIN + KEEPALIVE_PATH)
+        self.assertIn("--proto", args)
+        self.assertIn("--max-redirs", args)
+        for forbidden in ("-H", "--header", "-b", "--cookie", "-d", "--data", "-X", "--request", "-u", "--user"):
+            self.assertNotIn(forbidden, args)
+        self.assertNotIn("Authorization", calls[0])
+
+    def test_keepalive_is_bounded_by_the_wait_loop(self):
+        # Wait loop: 120 iterations, one ping every 6 iterations, so at most 20 pings.
+        queue = [IDLE, IDLE] + [WOKEN] * 130 + [READY]
+        r = self.run_step(queue, keepalive_origin=KEEPALIVE_ORIGIN)
+        self.assertLessEqual(len(self.curl_calls(r["calls"])), 20, r["calls"])
+
+    def test_keepalive_request_failure_does_not_fail_the_deploy(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, curl_rc=7)
+        self.assertEqual(r["rc"], 0, r["err"])
+        self.assertEqual(r["mode"], "live")
+
+    def test_invalid_keepalive_origin_is_blocked_before_any_write(self):
+        bad = ["http://" + KEEPALIVE_HOST, KEEPALIVE_ORIGIN + "/", KEEPALIVE_ORIGIN + ":8443",
+               "https://user@" + KEEPALIVE_HOST, "https://evil.example.invalid", "https://" + KEEPALIVE_HOST + "?x=1",
+               "https://" + KEEPALIVE_HOST.upper()]
+        for origin in bad:
+            with self.subTest(origin=origin):
+                r = self.run_step([IDLE, IDLE, READY], keepalive_origin=origin)
+                self.assertNotEqual(r["rc"], 0)
+                self.assertEqual(self.writes(r["calls"]), [], r["calls"])
+                self.assertEqual(self.curl_calls(r["calls"]), [])
+
+    def test_keepalive_host_outside_allow_list_is_blocked(self):
+        r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, allowed_hosts="other.example.invalid")
+        self.assertNotEqual(r["rc"], 0)
+        self.assertIn("not in the allow-list", r["err"])
+        self.assertEqual(self.writes(r["calls"]), [])
+
+    def test_keepalive_input_is_optional_and_defaults_to_empty(self):
+        wf = WORKFLOW.read_text(encoding="utf-8")
+        self.assertRegex(wf, r"      gateway_keepalive_origin:\n(?:        .*\n)*?        default: ''\n")
+        self.assertIn("KEEPALIVE_ORIGIN: ${{ inputs.gateway_keepalive_origin }}", wf)
 
 
 if __name__ == "__main__":
