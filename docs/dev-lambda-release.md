@@ -16,6 +16,7 @@
 | `scripts/dev-lambda-release/release.sh` | 릴리스 본체 |
 | `scripts/dev-lambda-release/rollback.sh` | 되돌리기 전용(지정한 게시 버전으로 alias만 전환) |
 | `scripts/tests/test_dev_lambda_release.py` | 가짜 `aws`로 시험. 기존 CI의 platform 행렬이 `scripts/tests`를 자동 실행하므로 CI 워크플로는 고치지 않았다 |
+| `scripts/tests/test_dev_lambda_release_hub.py` | 문서 허브(RPL-633) 두 별칭 시험. 가짜 `aws`가 별칭 이름(`n=`)으로 응답을 나눈다 |
 
 허용 목록(고정, `lib.sh`):
 
@@ -189,6 +190,22 @@ resource "aws_lambda_alias" "live" {
 후속으로 정리할 것: `alias_version` 변수는 최초 생성 때만 쓰인다는 설명으로 바꾸거나 제거한다. `published_version` 출력은 최신 값을 보장하지 않는다는 설명을 붙인다. `modules/product-lambda` 시험에 `ignore_changes` 검사를 추가한다.
 
 숨은 비용: Terraform이 코드 드리프트를 더 이상 잡지 못한다. 현재 배포 상태의 근거는 S3 키, Lambda 버전 기록, 워크플로 로그로 옮겨간다. 감사 추적은 이 세 곳에서 확인해야 한다.
+
+### 8.1 문서 허브(RPL-633)의 소유권 충돌 (확인함, 해결하지 않음)
+
+`environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경은 Terraform을 고치지 않았다(Owner 결정 대상).
+
+- 추천 A: 릴리스 도구가 코드 버전과 두 별칭을 소유한다. Terraform은 별칭에 `ignore_changes = [function_version]`, 함수에 `ignore_changes = [s3_key, source_code_hash]`를 둔다. 되돌리기가 즉시 된다. 숨은 비용: `*_alias_version` 변수는 최초 생성 때만 의미가 있고, 현재 배포 상태의 근거는 S3 키·게시 버전·워크플로 로그로 옮겨간다.
+- 선택지 B: Terraform이 계속 소유하고 릴리스 도구는 쓰지 않는다. 버전 변경은 변수 PR과 apply로 한다. 되돌리기가 느려지고, 릴리스 경로에 plan 자격 증명이 들어간다.
+
+### 8.2 문서 허브 절 (RPL-633, 기본 꺼짐)
+
+- 함수 `dev-platform-document-hub`, 호출 저장소 `ranikun-labs/platform-services`, 별칭 `web` 다음 `mcp`(같은 버전으로 함께 이동).
+- 데이터베이스가 없다. `lib.sh`에서 `PRODUCT_HAS_DB=no`로 선언했고, 마이그레이션 입력(`migration_path_regex`, `db_applied_sha*`)이 하나라도 있으면 멈춘다. 빈 값은 "해당 없음"으로 안내하며 `::warning`을 내지 않는다.
+- 두 별칭이 처음부터 다른 버전이면 쓰기 전에 멈춘다. 릴리스 중 두 번째 별칭이 실패하면 이미 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝낸다(`deploy_state=reverted`). 되돌리기도 실패하면 별칭별 버전을 출력하고 exit 2로 끝낸다.
+- 되돌리기(`mode=rollback`)는 두 별칭을 같은 게시 버전으로 옮긴다. 시작 버전이 다르면 추측하지 않고 멈춘다.
+- 아직 없음, Owner 승인 필요(이번 변경에서 만들지 않았다): `platform-services` 저장소의 변수(`DEV_LAMBDA_RELEASE_ENABLED`, `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`), environment `dev-lambda-document-hub`(필수 검토자, `dev` 배포 브랜치 제한), 릴리스 역할의 권한(함수 `dev-platform-document-hub`의 별칭 `web`·`mcp`), 신뢰 정책의 `sub`(`repo:ranikun-labs/platform-services:environment:dev-lambda-document-hub`), 8.1의 Terraform 소유권 결정.
+- 주의: environment 이름을 워크플로가 참조하므로, 설정 전에 호출하면 GitHub가 보호 규칙 없는 environment를 만들 수 있다. 호출 워크플로를 붙이기 전에 environment를 먼저 만들고 보호 규칙을 건다.
 
 ## 9. 시험 (이번 변경)
 
