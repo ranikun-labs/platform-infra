@@ -111,3 +111,34 @@ run "force_ssl_group_when_enabled" {
     error_message = "When enabled, the cluster must attach the opt-in group (not the default group)."
   }
 }
+
+run "ipv6_path_off_creates_nothing" {
+  command = plan
+
+  assert {
+    condition     = length(aws_vpc_ipv6_cidr_block_association.shared) == 0 && length(aws_egress_only_internet_gateway.shared) == 0 && length(aws_route.private_ipv6_egress) == 0
+    error_message = "With the IPv6 switch off, no IPv6 resource may be planned."
+  }
+  assert {
+    condition     = alltrue([for s in aws_subnet.private : s.ipv6_cidr_block == null])
+    error_message = "With the IPv6 switch off, private subnets must keep no IPv6 CIDR (no in-place change)."
+  }
+}
+
+run "ipv6_path_on_is_egress_only_and_private" {
+  command = plan
+
+  variables {
+    ipv6_ssm_path_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_egress_only_internet_gateway.shared) == 1 && length(aws_route.private_ipv6_egress) == 1 && aws_route.private_ipv6_egress[0].destination_ipv6_cidr_block == "::/0"
+    error_message = "The IPv6 path must be one egress-only gateway and a ::/0 route on the private table."
+  }
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.database) == 0 && length(aws_vpc_security_group_ingress_rule.valkey) == 0
+    error_message = "The IPv6 switch must not open any inbound rule."
+  }
+}
+

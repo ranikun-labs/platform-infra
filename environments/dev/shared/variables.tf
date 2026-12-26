@@ -140,3 +140,12 @@ variable "valkey_ingress_security_group_ids" {
     error_message = "Valkey ingress sources must be security group IDs."
   }
 }
+
+# RPL-636 DEV test switch for VPC IPv6 egress (SSM dual-stack path). Off: no resource changes at all.
+# On: an Amazon-provided IPv6 block on the existing VPC, a /64 on each private subnet, an egress-only gateway and a
+# ::/0 route on the private table only. No inbound IPv6 rule is added, and the egress-only gateway blocks inbound IPv6.
+variable "ipv6_ssm_path_enabled" {
+  description = "DEV test switch (RPL-636): IPv6 egress for VPC workloads through an egress-only gateway. Default false. Shares state with the Dev AI; coordinate before apply."
+  type        = bool
+  default     = false
+}
