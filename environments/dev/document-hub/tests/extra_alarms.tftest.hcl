@@ -23,7 +23,7 @@ run "extra_alarms_off_by_default" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.extra_table) == 0 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 0
+    condition     = length(aws_cloudwatch_metric_alarm.extra_table_system_errors) == 0 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 0
     error_message = "With the extra switch off the plan must add no alarm."
   }
 }
@@ -38,16 +38,36 @@ run "extra_alarms_on" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.extra_table) == 2 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 1
-    error_message = "The extra switch must add two table alarms and one function duration alarm."
+    condition     = length(aws_cloudwatch_metric_alarm.extra_table_system_errors) == 1 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 1
+    error_message = "The extra switch must add one table SystemErrors alarm and one function duration alarm."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.extra_function_duration[0].threshold == 23200 && aws_cloudwatch_metric_alarm.extra_function_duration[0].extended_statistic == "p95"
     error_message = "Duration must be p95 at 80% of the 29 second timeout (23200 ms)."
   }
   assert {
-    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.extra_table : startswith(a.alarm_name, "dev-devai-document-hub-")])
-    error_message = "Extra alarm names must keep the dev-devai-document-hub- prefix."
+    condition     = startswith(aws_cloudwatch_metric_alarm.extra_table_system_errors[0].alarm_name, "dev-devai-document-hub-")
+    error_message = "The extra alarm name must keep the dev-devai-document-hub- prefix."
+  }
+  assert {
+    condition     = length([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q if length(q.metric) > 0]) == 6
+    error_message = "The SystemErrors alarm must read exactly the six operations the hub calls."
+  }
+  assert {
+    condition     = toset([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q.metric[0].dimensions["Operation"] if length(q.metric) > 0]) == toset(["BatchGetItem", "GetItem", "PutItem", "Query", "TransactWriteItems", "UpdateItem"])
+    error_message = "Operation dimensions must be exactly the hub operation list."
+  }
+  assert {
+    condition     = alltrue([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q.metric[0].dimensions["TableName"] == "dev-platform-document-hub" && q.metric[0].metric_name == "SystemErrors" && q.metric[0].namespace == "AWS/DynamoDB" if length(q.metric) > 0])
+    error_message = "Every metric must be SystemErrors of the hub table, namespace AWS/DynamoDB."
+  }
+  assert {
+    condition     = anytrue([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : strcontains(q.expression, "FILL(m0,0)+") && strcontains(q.expression, "FILL(m5,0)") if q.expression != null])
+    error_message = "The total must sum each operation with FILL(m,0) so a missing series counts as zero."
+  }
+  assert {
+    condition     = length([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q if q.return_data]) == 1
+    error_message = "Exactly one query may return data: the total."
   }
 }
 
@@ -59,7 +79,7 @@ run "extra_alarms_without_hub_create_nothing" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.extra_table) == 0 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 0
+    condition     = length(aws_cloudwatch_metric_alarm.extra_table_system_errors) == 0 && length(aws_cloudwatch_metric_alarm.extra_function_duration) == 0
     error_message = "Without the hub switches the extra alarms must not exist."
   }
 }

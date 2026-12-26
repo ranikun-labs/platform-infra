@@ -61,36 +61,57 @@ check "alarms_reach_someone" {
   }
 }
 
-# ---- Extra alarms (RPL-633), OFF by default. Same topics, names and tags as above. Turn on with document_hub_extra_alarms_enabled.
-# SystemErrors: DynamoDB-side failures (the 5xx-class errors the table reports). UserErrors: client-side request errors. The erasure
-# tool's delete failures are not a metric of this table: they are counted in the tool's ledger, so this alarm is only a proxy (UNKNOWN).
+# ---- Extra alarms (RPL-633), OFF by default. Same topics, name prefix and tags as above. Turn on with document_hub_extra_alarms_enabled.
+# SystemErrors is reported per (TableName, Operation) only, so the table alarm is one metric-math sum over the operations the hub's
+# DynamoDB adapter calls (platform-services origin/dev, document-hub adapter/dynamodb: GetItem, BatchGetItem, Query, PutItem,
+# UpdateItem, TransactWriteItems). FILL(m,0) counts an operation with no data point as 0, so a quiet operation cannot hide an error
+# elsewhere. Operations the hub never calls are not in the list. DeleteItem is not called by the hub code (the operator erasure
+# tool calls it, outside this alarm). Reference: DynamoDB metrics and dimensions, Amazon DynamoDB Developer Guide.
 locals {
-  extra_table_alarms = var.document_hub_extra_alarms_enabled && local.table_on == 1 ? {
-    system-errors = { metric = "SystemErrors", threshold = 1 }
-    user-errors   = { metric = "UserErrors", threshold = var.user_errors_alarm_threshold }
-  } : {}
+  hub_system_error_operations = ["BatchGetItem", "GetItem", "PutItem", "Query", "TransactWriteItems", "UpdateItem"]
 
   # Duration p95 against 80% of the function timeout, so it moves with the timeout instead of a second number.
+  extra_table_on             = var.document_hub_extra_alarms_enabled && local.table_on == 1
   extra_function_duration_on = var.document_hub_extra_alarms_enabled && local.function_on == 1
 }
 
-resource "aws_cloudwatch_metric_alarm" "extra_table" {
-  for_each = local.extra_table_alarms
+resource "aws_cloudwatch_metric_alarm" "extra_table_system_errors" {
+  count = local.extra_table_on ? 1 : 0
 
-  alarm_name          = "dev-devai-document-hub-table-${each.key}"
-  alarm_description   = "Document hub table ${each.value.metric}."
-  namespace           = "AWS/DynamoDB"
-  metric_name         = each.value.metric
-  dimensions          = { TableName = local.name }
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
+  alarm_name          = "dev-devai-document-hub-table-system-errors"
+  alarm_description   = "Document hub table SystemErrors, summed over the operations the hub calls."
   comparison_operator = "GreaterThanOrEqualToThreshold"
-  threshold           = each.value.threshold
+  evaluation_periods  = 1
+  threshold           = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = var.alarm_topic_arns
   ok_actions          = var.alarm_topic_arns
   tags                = local.tags
+
+  dynamic "metric_query" {
+    for_each = toset(local.hub_system_error_operations)
+    content {
+      id          = "m${index(local.hub_system_error_operations, metric_query.value)}"
+      return_data = false
+      metric {
+        namespace   = "AWS/DynamoDB"
+        metric_name = "SystemErrors"
+        period      = 300
+        stat        = "Sum"
+        dimensions = {
+          TableName = local.name
+          Operation = metric_query.value
+        }
+      }
+    }
+  }
+
+  metric_query {
+    id          = "total"
+    label       = "SystemErrors (hub operations)"
+    expression  = join("+", [for i, _ in local.hub_system_error_operations : "FILL(m${i},0)"])
+    return_data = true
+  }
 }
 
 resource "aws_cloudwatch_metric_alarm" "extra_function_duration" {
