@@ -311,3 +311,57 @@ run "reject_bad_expected_user" {
   }
   expect_failures = [var.core_db_readonly_check]
 }
+
+# Report (RPL-548): status groups, V4-V6 presence, open transactions. Catalog reads only; no new grant; no HCL-unsafe characters.
+run "readonly_report_queries" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }
+  }
+  assert {
+    condition     = can(regex("pg_stat_activity", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("unreadable_sessions", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("open_over_60s", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must count open transactions from pg_stat_activity, including the unreadable (masked) sessions and the over-60-seconds count."
+  }
+  assert {
+    condition     = can(regex("platform_accounts_status_check", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("WITHDRAWN", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("기타", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The status report must check the V4 CHECK name and WITHDRAWN, and group anything outside the allowed values as 기타."
+  }
+  assert {
+    condition     = can(regex("shared_signup", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("dev_ai_access", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("platform_accounts_version_column", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must print presence (있음/없음) for shared_signup, dev_ai_access and version without reading them."
+  }
+  assert {
+    condition     = can(regex("lock_timeout = '3s'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("statement_timeout = '30s'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The lock and statement timeouts and the READ ONLY transaction must stay in the session."
+  }
+  assert {
+    condition     = !can(regex("FROM identity[.]shared_signup|FROM shared_signup", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && !can(regex("pg_monitor|pg_read_all_stats|pg_signal_backend|GRANT", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must not read shared_signup and must not need or grant any role (no pg_monitor, no pg_read_all_stats)."
+  }
+  assert {
+    condition     = !can(regex("[\"\\\\]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The session SQL is embedded in an HCL double-quoted string: it must not contain a double quote or a backslash."
+  }
+  assert {
+    condition     = can(regex("datname = current_database[(][)]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("visible_oldest_open_seconds", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("확인 불가", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "Session counts must be limited to the current database, and an unreadable other-role session must print 확인 불가 instead of 없음 or 0."
+  }
+  assert {
+    condition     = can(regex("FROM pg_locks l", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("l[.]locktype = 'relation'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("l[.]locktype = 'virtualxid'", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("virtualxid_held_cluster_wide_excl_self", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must read pg_locks: relation locks on platform_accounts (held and waiting) and the cluster-wide virtualxid count."
+  }
+  assert {
+    condition     = !can(regex("SELECT [a-z.]*pid|usename AS|client_addr|query AS|application_name", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The report must not print pid, user names, client addresses or query text."
+  }
+}
