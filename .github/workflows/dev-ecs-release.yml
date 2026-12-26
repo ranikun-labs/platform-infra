@@ -391,11 +391,12 @@ jobs:
           fi
           # Keep-alive (live rollouts only, called from the wait loop once a minute). One GET with no token, cookie or
           # custom header; the response is discarded and failures are ignored, so a request never fails the deploy.
-          # Only the origin's /api/v1/auth/ path is used, because the Gateway tunnel allows that prefix.
+          # The path is a protected one (/api/v1/users/customers): the Gateway JWT filter answers 401 before routing and
+          # never forwards it, so no downstream service is reached. Public auth routes are not used.
           keepalive_ping() {
             [[ -n "$keepalive_host" ]] || return 0
             curl --silent --output /dev/null --proto '=https' --max-redirs 0 --max-time 10 \
-              "${KEEPALIVE_ORIGIN}/api/v1/auth/finance-reference/login" >/dev/null 2>&1 || true
+              "${KEEPALIVE_ORIGIN}/api/v1/users/customers" >/dev/null 2>&1 || true
           }
           attempted=false
           rollback() {
@@ -411,6 +412,7 @@ jobs:
                 if aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$previous" >/dev/null; then
                   restored=false
                   for ((j=0; j<60; j++)); do
+                    if (( j % 6 == 0 )); then keepalive_ping; fi
                     state=$(describe_service || true)
                     if jq -e --arg previous "$previous" --argjson desired "$desired" '
                       (.failures | length == 0) and (.services | length == 1) and
@@ -441,6 +443,12 @@ jobs:
                   echo "Rollback request failed" >&2
                 fi
               else
+                if jq -e --arg candidate "$candidate" '
+                  (.services | length == 1) and (.services[0] | .desiredCount == 0 and .taskDefinition == $candidate and
+                   any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
+                ' <<<"${state:-}" >/dev/null 2>&1; then
+                  echo "Candidate $candidate is PRIMARY at desiredCount 0. This run did not change desiredCount, so no restore was made." >&2
+                fi
                 echo "Release failed; service changed externally, so rollback was skipped" >&2
               fi
             fi

@@ -37,7 +37,7 @@ CANDIDATE = TD_PREFIX + "7"
 SERVICE_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{SERVICE}"
 KEEPALIVE_HOST = "gateway.dev.example.invalid"
 KEEPALIVE_ORIGIN = f"https://{KEEPALIVE_HOST}"
-KEEPALIVE_PATH = "/api/v1/auth/finance-reference/login"
+KEEPALIVE_PATH = "/api/v1/users/customers"
 ZERO_SHA = "0" * 40
 TEST_SHA = "b" * 40
 OTHER_SHA = "c" * 40
@@ -694,11 +694,29 @@ class ReleaseStepTest(unittest.TestCase):
             self.assertNotIn(forbidden, args)
         self.assertNotIn("Authorization", calls[0])
 
+    def test_keepalive_path_is_a_protected_constant(self):
+        wf = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn('"${KEEPALIVE_ORIGIN}/api/v1/users/customers"', wf)
+        self.assertNotIn("/api/v1/auth/", step_text())
+
+    def test_keepalive_continues_during_rollback_wait(self):
+        # Live loop pings at iteration 0, then the rollback stabilize loop pings at its iteration 0: at least two.
+        r = self.run_step([IDLE, IDLE, CAND_FAILED], after_restore=RESTORED_ZERO, keepalive_origin=KEEPALIVE_ORIGIN)
+        self.assertNotEqual(r["rc"], 0)
+        self.assertGreaterEqual(len(self.curl_calls(r["calls"])), 2, r["calls"])
+
+    def test_candidate_primary_at_zero_states_no_restore_in_precise_words(self):
+        r = self.run_step([IDLE, IDLE, EXTERNAL_ZERO])
+        self.assertIn("Candidate " + CANDIDATE + " is PRIMARY at desiredCount 0. This run did not change desiredCount", r["err"])
+        self.assertIn("service changed externally, so rollback was skipped", r["err"])
+        self.assertNotIn("Rollback stabilized", r["err"])
+
     def test_keepalive_is_bounded_by_the_wait_loop(self):
-        # Wait loop: 120 iterations, one ping every 6 iterations, so at most 20 pings.
+        # Wait loop: 120 iterations, one ping per 6 iterations = 20. A timed-out wait then rolls back, and the
+        # rollback stabilize loop (60 iterations) pings once per 6 = 10. Total bound: 30.
         queue = [IDLE, IDLE] + [WOKEN] * 130 + [READY]
         r = self.run_step(queue, keepalive_origin=KEEPALIVE_ORIGIN)
-        self.assertLessEqual(len(self.curl_calls(r["calls"])), 20, r["calls"])
+        self.assertLessEqual(len(self.curl_calls(r["calls"])), 30, r["calls"])
 
     def test_keepalive_request_failure_does_not_fail_the_deploy(self):
         r = self.run_step([IDLE, IDLE, READY], keepalive_origin=KEEPALIVE_ORIGIN, curl_rc=7)
