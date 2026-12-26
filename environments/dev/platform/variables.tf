@@ -206,9 +206,12 @@ variable "dev_dual_auth" {
         var.dev_dual_auth.finance_trusted_context_secret_arn,
         var.dev_dual_auth.carelog_enrollment_secret_arn,
         var.dev_dual_auth.product_claims_secret_arn,
-      ] : arn != null && can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", arn))
+        ] : arn != null && (
+        can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", arn)) ||
+        can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/ranikun/dev/shared/[A-Za-z0-9_./-]+$", arn))
+      )
     ])
-    error_message = "dev_dual_auth requires Secrets Manager secret ARNs (without JSON-key suffixes) for all four secret fields."
+    error_message = "dev_dual_auth requires Secrets Manager secret ARNs (no JSON-key suffix) or SSM parameters under ranikun/dev/shared/ in this region and account, for all four secret fields."
   }
   validation {
     condition     = !var.dev_dual_auth.enabled || var.dev_dual_auth.redis_tls_enabled != null

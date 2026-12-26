@@ -2,6 +2,9 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111122223333", arn = "arn:aws:sts::111122223333:assumed-role/test/test", user_id = "AROATEST" }
+  }
 }
 
 variables {
@@ -63,4 +66,67 @@ run "connector_uses_only_the_tunnel_secret_and_waits_for_gateway" {
     ]) && length(jsondecode(aws_ecs_task_definition.baseline.container_definitions)) == 2
     error_message = "The connector must wait for Gateway, use its dedicated token, and expose no port."
   }
+}
+
+# RPL-636: the Tunnel token may also be an SSM parameter of this stack's gateway path (no JSON key, no wildcard).
+run "tunnel_token_may_be_an_ssm_parameter_of_this_stack" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/tunnel-token"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.baseline.container_definitions) :
+      c.name != "cloudflared" ? true : c.secrets[0].valueFrom == "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/tunnel-token"
+    ])
+    error_message = "An SSM Tunnel token must be passed to the connector unchanged."
+  }
+}
+
+run "tunnel_token_rejects_ssm_json_key_suffix" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/tunnel-token#key"
+    }
+  }
+
+  expect_failures = [var.cloudflared]
+}
+
+run "tunnel_token_rejects_ssm_of_another_service" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/carelog/tunnel-token"
+    }
+  }
+
+  expect_failures = [var.cloudflared]
+}
+
+run "ssm_parameter_in_another_account_is_refused_by_precondition" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:999988887777:parameter/ranikun/dev/gateway/tunnel-token"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.execution]
 }
