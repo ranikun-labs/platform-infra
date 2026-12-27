@@ -12,7 +12,7 @@ run "disabled_plans_zero_resources" {
   # Full inputs with the switch left at its default: the switch alone must keep everything off.
   variables {
     rehearsal_number         = "1234"
-    operator_role_arn        = "arn:aws:iam::111122223333:role/ops-admin"
+    operator_role_arn        = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
     permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
   }
 
@@ -26,7 +26,16 @@ run "disabled_plans_zero_resources" {
   }
 }
 
-run "enabled_without_boundary_creates_nothing" {
+run "disabled_without_inputs_plans_zero" {
+  command = plan
+
+  assert {
+    condition     = length(aws_dynamodb_table.identity) == 0 && length(aws_iam_role.load) == 0 && length(aws_iam_role_policy.rollback) == 0
+    error_message = "Switch off with no inputs must plan zero resources."
+  }
+}
+
+run "enabled_missing_boundary_fails" {
   command = plan
 
   variables {
@@ -35,11 +44,31 @@ run "enabled_without_boundary_creates_nothing" {
     operator_role_arn                 = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
     permissions_boundary_arn          = null
   }
+  expect_failures = [output.rehearsal_inputs_complete]
+}
 
-  assert {
-    condition     = length(aws_iam_role.load) == 0 && length(aws_iam_role.rollback) == 0 && length(aws_dynamodb_table.identity) == 0
-    error_message = "Without the permissions boundary nothing may be created: both roles require it."
+run "enabled_missing_number_fails" {
+  command = plan
+
+  variables {
+    identity_transfer_staging_enabled = true
+    rehearsal_number                  = null
+    operator_role_arn                 = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
+    permissions_boundary_arn          = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
   }
+  expect_failures = [output.rehearsal_inputs_complete]
+}
+
+run "enabled_missing_operator_fails" {
+  command = plan
+
+  variables {
+    identity_transfer_staging_enabled = true
+    rehearsal_number                  = "7"
+    operator_role_arn                 = null
+    permissions_boundary_arn          = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
+  }
+  expect_failures = [output.rehearsal_inputs_complete]
 }
 
 run "enabled_contract" {
@@ -182,6 +211,36 @@ run "enabled_contract" {
     error_message = "Each table statement must carry exactly its contract actions on its own table."
   }
 
+  # Exact NotResource set: the three rehearsal table ARNs and no others.
+  assert {
+    condition = alltrue([
+      for role in [aws_iam_role_policy.load[0].policy, aws_iam_role_policy.rollback[0].policy] :
+      sort([for s in jsondecode(role).Statement : try(s.NotResource, []) if s.Sid == "DenyTablesOutsideThisRehearsal"][0]) == sort([
+        "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-identity-stg-1234-identity",
+        "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-identity-stg-1234-account-status",
+        "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-identity-stg-1234-transfer-run",
+      ])
+    ])
+    error_message = "NotResource must be exactly the three rehearsal table ARNs of this number."
+  }
+  # DescribeTable has no condition in either role (a key condition there would block describe).
+  assert {
+    condition = alltrue([
+      [for s in jsondecode(aws_iam_role_policy.load[0].policy).Statement : try(s.Condition, "none") if s.Sid == "DescribeRehearsalTables"][0] == "none",
+      [for s in jsondecode(aws_iam_role_policy.rollback[0].policy).Statement : try(s.Condition, "none") if s.Sid == "DescribeRehearsalTables"][0] == "none",
+    ])
+    error_message = "DescribeRehearsalTables must carry no Condition block."
+  }
+  # Trust principal: exactly the operator ARN, and its account equals the DEV account.
+  assert {
+    condition = alltrue([
+      split(":", jsondecode(aws_iam_role.load[0].assume_role_policy).Statement[0].Principal.AWS)[4] == "111122223333",
+      split(":", jsondecode(aws_iam_role.rollback[0].assume_role_policy).Statement[0].Principal.AWS)[4] == "111122223333",
+      jsondecode(aws_iam_role.load[0].assume_role_policy).Statement[0].Principal.AWS == "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000",
+    ])
+    error_message = "Trust principal must be the operator SSO role in the DEV account."
+  }
+
   # Lock and checkpoint release: load deletes the lock key only; rollback also deletes the checkpoint key.
   assert {
     condition = alltrue([
@@ -221,7 +280,7 @@ run "rejects_bad_rehearsal_number" {
   variables {
     identity_transfer_staging_enabled = true
     rehearsal_number                  = "12345"
-    operator_role_arn                 = "arn:aws:iam::111122223333:role/ops-admin"
+    operator_role_arn                 = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
     permissions_boundary_arn          = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
   }
   expect_failures = [var.rehearsal_number]
@@ -233,7 +292,7 @@ run "rejects_name_like_rehearsal_number" {
   variables {
     identity_transfer_staging_enabled = true
     rehearsal_number                  = "dev-platform-x"
-    operator_role_arn                 = "arn:aws:iam::111122223333:role/ops-admin"
+    operator_role_arn                 = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
     permissions_boundary_arn          = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
   }
   expect_failures = [var.rehearsal_number]
@@ -300,8 +359,41 @@ run "rejects_other_boundary_name" {
   variables {
     identity_transfer_staging_enabled = true
     rehearsal_number                  = "1"
-    operator_role_arn                 = "arn:aws:iam::111122223333:role/ops-admin"
+    operator_role_arn                 = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
     permissions_boundary_arn          = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
   }
   expect_failures = [var.permissions_boundary_arn]
+}
+
+run "rejects_other_account_sso_operator" {
+  command = plan
+
+  variables {
+    rehearsal_number         = "1"
+    operator_role_arn        = "arn:aws:iam::444455556666:role/aws-reserved/sso.amazonaws.com/ap-northeast-2/AWSReservedSSO_Example_0000000000000000"
+    permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
+  }
+  expect_failures = [var.operator_role_arn]
+}
+
+run "rejects_non_sso_role_in_same_account" {
+  command = plan
+
+  variables {
+    rehearsal_number         = "1"
+    operator_role_arn        = "arn:aws:iam::111122223333:role/ci-admin"
+    permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
+  }
+  expect_failures = [var.operator_role_arn]
+}
+
+run "rejects_sso_wildcard_path" {
+  command = plan
+
+  variables {
+    rehearsal_number         = "1"
+    operator_role_arn        = "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_Example_0000000000000000"
+    permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-identity-stg-transfer"
+  }
+  expect_failures = [var.operator_role_arn]
 }

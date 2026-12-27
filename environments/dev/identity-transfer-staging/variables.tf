@@ -32,15 +32,16 @@ variable "rehearsal_number" {
 }
 
 variable "operator_role_arn" {
-  description = "The one exact IAM role ARN allowed to assume both rehearsal roles (the Owner administrator SSO role). No wildcard, account root, user, OIDC or federated principal. Max session 1 hour."
+  description = "The one exact AWS SSO role ARN of this DEV account allowed to assume both rehearsal roles (the Owner administrator SSO role, arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/.../AWSReservedSSO_<name>). Same form as devai-grant-operator. No wildcard, root, user, OIDC, federated or non-SSO role. Max session 1 hour."
   type        = string
   default     = null
   validation {
     condition = var.operator_role_arn == null || (
-      # The character class has no * or ?, so wildcards fail the regex. Only role ARNs match.
-      can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.operator_role_arn))
+      can(regex("^arn:aws:iam::[0-9]{12}:role/aws-reserved/sso\\.amazonaws\\.com/(.+/)?AWSReservedSSO_[A-Za-z0-9_+=,.@-]+$", var.operator_role_arn)) &&
+      !can(regex("[*?]", var.operator_role_arn)) &&
+      try(split(":", var.operator_role_arn)[4], "") == var.aws_account_id
     )
-    error_message = "operator_role_arn must be one exact IAM role ARN (arn:aws:iam::<12 digits>:role/...). Wildcards, account roots, users, OIDC and federated principals are rejected."
+    error_message = "operator_role_arn must be one exact AWS SSO role ARN of aws_account_id (arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/.../AWSReservedSSO_<name>). Wildcards, other accounts, account roots, users, OIDC, federated and non-SSO roles are rejected."
   }
 }
 

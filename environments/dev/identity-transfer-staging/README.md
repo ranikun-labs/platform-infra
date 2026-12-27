@@ -14,11 +14,11 @@ PostgreSQL 회원 데이터를 DynamoDB로 옮기는 도구를 합성 데이터�
 | 변수 | 값 | 비고 |
 |---|---|---|
 | `identity_transfer_staging_enabled` | `true` | 켜기 전에는 아무것도 만들지 않는다 |
-| `rehearsal_number` | 연습 번호 (1~4자리) | 번호마다 자원 세트가 따로 생긴다 |
-| `operator_role_arn` | 관리자 SSO 역할의 정확한 ARN 1개 | 와일드카드, 계정 root, 사용자, OIDC, 임시 세션 ARN은 거절한다 |
+| `rehearsal_number` | 연습 번호 (1~4자리) | 상태 파일 하나에 번호 하나만 둔다. 번호를 바꾸면 기존 자원이 교체로 계산되어 게이트가 막는다 |
+| `operator_role_arn` | 이 계정의 관리자 SSO 역할 ARN 1개(`role/aws-reserved/sso.amazonaws.com/.../AWSReservedSSO_*`) | 다른 계정, 와일드카드, 계정 root, 사용자, OIDC, 임시 세션, SSO가 아닌 역할은 거절한다 |
 | `permissions_boundary_arn` | `release-boundaries`가 만든 `/dev-boundary/dev-identity-stg-transfer` ARN | 비어 있으면 두 역할 모두 만들지 않는다 |
 
-세 값(`rehearsal_number`, `operator_role_arn`, `permissions_boundary_arn`) 중 하나라도 비면 스위치를 켜도 아무것도 만들지 않는다.
+켜졌는데 세 값(`rehearsal_number`, `operator_role_arn`, `permissions_boundary_arn`) 중 하나라도 비면 계획이 실패한다(`rehearsal_inputs_complete` 출력의 사전 조건). 꺼져 있으면 입력 없이 자원 0개다.
 
 ## 적용 순서
 1. 권한 상한을 먼저 적용한다. `environments/dev/release-boundaries`에서 `identity_transfer_staging_boundary_enabled = true`로 관리자가 로컬 적용한다. 출력된 ARN을 다음 단계에 넣는다.
@@ -35,10 +35,33 @@ PostgreSQL 회원 데이터를 DynamoDB로 옮기는 도구를 합성 데이터�
 - 테이블은 삭제 보호와 시점 복구(PITR)를 끈다. 합성 데이터이고 연습 뒤 지울 대상이기 때문이다.
 
 ## 지우는 방법
+한 번에 번호 하나만 둔다. 새 번호로 다시 하려면 먼저 지운 뒤 새 번호로 만든다. 상태 파일이 하나라서 두 번호를 같이 둘 수 없다.
+
 1. 결과 기록(실행 ID, 건수, 시간, 종료 코드)을 먼저 남긴다. 계정 번호와 비밀값은 적지 않는다.
-2. 삭제 계획을 저장해 검토한다. 삭제 대상이 이 번호의 테이블 3개와 역할 2개뿐이어야 한다.
-3. 그 계획만 적용한다. 다시 조회해 이름이 남지 않았는지 확인한다.
-4. 권한 상한(`release-boundaries`)은 남긴다. 다음 번호에서 다시 쓴다.
+2. `identity_transfer_staging_enabled = false`로 계획을 저장한다(번호와 ARN 입력은 필요 없다). 계획은 위 자원 7개를 삭제로 보여야 한다. 삭제 게이트가 허용할 주소 7개를 정확히 넘긴다(`--approval-ref`는 한 번만). 주소는 아래와 같다.
+   - `aws_dynamodb_table.identity[0]`
+   - `aws_dynamodb_table.account_status[0]`
+   - `aws_dynamodb_table.transfer_run[0]`
+   - `aws_iam_role.load[0]`
+   - `aws_iam_role.rollback[0]`
+   - `aws_iam_role_policy.load[0]`
+   - `aws_iam_role_policy.rollback[0]`
+3. 예시(인자 형식은 `scripts/dev-terraform`의 usage와 같다. 계획 파일은 저장소 밖에 둔다):
+   ```
+   scripts/dev-terraform plan identity-transfer-staging /private/path/rpl565-teardown.tfplan \
+     --allow-delete-address 'aws_dynamodb_table.identity[0]' \
+     --allow-delete-address 'aws_dynamodb_table.account_status[0]' \
+     --allow-delete-address 'aws_dynamodb_table.transfer_run[0]' \
+     --allow-delete-address 'aws_iam_role.load[0]' \
+     --allow-delete-address 'aws_iam_role.rollback[0]' \
+     --allow-delete-address 'aws_iam_role_policy.load[0]' \
+     --allow-delete-address 'aws_iam_role_policy.rollback[0]' \
+     --approval-ref RPL-565
+   ```
+   검토가 끝나면 출력된 SHA-256으로 `scripts/dev-terraform apply identity-transfer-staging <계획 파일> <SHA-256>`을 한다. 이 명령도 Owner 승인이 필요하다.
+   계획에 주소 7개 밖의 삭제나 교체가 있으면 게이트가 계획 전체를 막는다. 그때는 아무것도 적용하지 않는다.
+4. 다시 조회해 이름이 남지 않았는지 확인한다.
+5. 권한 상한(`release-boundaries`)은 남긴다. 다음 번호에서 다시 쓴다.
 
 상한 정책은 `prevent_destroy`로 보호된다. 끄려면 코드 변경과 Owner 승인이 필요하다.
 
