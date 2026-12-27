@@ -10,17 +10,40 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TF_FILE="${TF_FILE:-$HERE/../core-db-readonly-check.tf}"
 
-# Static guard (RPL-548): every pg_locks statement must exclude only this backend with IS DISTINCT FROM,
-# not <>, because <> drops rows whose pid is NULL (prepared transactions), which must still be counted.
+# Static guard (RPL-548): in the wide scope every pg_locks and pg_stat_activity statement excludes only this backend with
+# IS DISTINCT FROM, not <>, because <> drops rows whose pid is NULL (prepared transactions), which must still be counted.
+# The narrow scope must not read sessions, locks or settings.
 python3 -I - "$TF_FILE" <<'PY'
 import re, sys
 src = open(sys.argv[1], encoding="utf-8").read()
-line = next(l for l in src.splitlines() if l.startswith('  core_check_session_sql = "'))
-stmts = [s for s in line.split(";") if "FROM pg_locks" in s]
-bad = [s for s in stmts if "l.pid IS DISTINCT FROM pg_backend_pid()" not in s or re.search(r"l\.pid\s*<>\s*pg_backend_pid\(\)", s)]
-if len(stmts) != 2 or bad:
-    sys.exit("repro: pg_locks statements must use 'l.pid IS DISTINCT FROM pg_backend_pid()' (statements=%d, bad=%d)" % (len(stmts), len(bad)))
-print("ok: pg_locks self-exclusion uses IS DISTINCT FROM (%d statements)" % len(stmts))
+defs = {}
+for l in src.splitlines():
+    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide))) = "(.*)"$', l)
+    if m:
+        defs[m.group(1)] = m.group(2)
+def resolve(name):
+    def rep(m):
+        ref = m.group(1)
+        if ref == "var.core_db_readonly_check.expected_db_user":
+            return "__EXPECTED__"
+        if ref.startswith("local."):
+            return resolve(ref[len("local."):])
+        sys.exit("repro: unexpected interpolation " + ref)
+    return re.sub(r"\$\{([^}]+)\}", rep, defs[name])
+wide = resolve("core_check_session_sql_wide")
+narrow = resolve("core_check_session_sql_narrow")
+locks = [x for x in wide.split(";") if "FROM pg_locks" in x]
+bad = [x for x in locks if "l.pid IS DISTINCT FROM pg_backend_pid()" not in x or re.search(r"pid\s*<>", x)]
+if len(locks) != 2 or bad:
+    sys.exit("repro: pg_locks statements must use 'l.pid IS DISTINCT FROM pg_backend_pid()' (statements=%d, bad=%d)" % (len(locks), len(bad)))
+acts = [x for x in wide.split(";") if "FROM pg_stat_activity" in x]
+bad_a = [x for x in acts if "s.pid IS DISTINCT FROM pg_backend_pid()" not in x or re.search(r"pid\s*<>", x)]
+if len(acts) != 2 or bad_a:
+    sys.exit("repro: pg_stat_activity statements must use 's.pid IS DISTINCT FROM pg_backend_pid()' (statements=%d, bad=%d)" % (len(acts), len(bad_a)))
+for word in ("pg_locks", "pg_stat_activity", "SHOW ", "platform_accounts_count"):
+    if word in narrow:
+        sys.exit("repro: narrow scope must not contain " + word)
+print("ok: wide self-exclusions use IS DISTINCT FROM (locks=%d, sessions=%d); narrow reads no sessions, locks or settings" % (len(locks), len(acts)))
 PY
 
 if [ -z "${PG_BIN:-}" ]; then
@@ -42,21 +65,33 @@ PORT=$((55000 + RANDOM % 1000))
 cleanup() { "$PG_BIN/pg_ctl" -D "$WORK/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
-# Extract the session SQL template from the Terraform locals; keep the placeholder for the expected user.
-python3 -I - "$TF_FILE" "$WORK/session_template.sql" <<'PY'
-import sys
-src, out = sys.argv[1], sys.argv[2]
-line = next(l for l in open(src, encoding="utf-8") if l.startswith('  core_check_session_sql = "'))
-body = line.split('= "', 1)[1].rstrip("\n")
-assert body.endswith('"'), "unexpected HCL string end"
-body = body[:-1]
-marker = "${var.core_db_readonly_check.expected_db_user}"
-assert body.count(marker) == 1, "expected exactly one expected-user interpolation"
-open(out, "w", encoding="utf-8").write(body.replace(marker, "__EXPECTED__"))
+# Extract both session SQL templates from the Terraform locals; keep the placeholder for the expected user.
+python3 -I - "$TF_FILE" "$WORK" <<'PY'
+import os, sys
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+defs = {}
+for l in src.splitlines():
+    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide))) = "(.*)"$', l)
+    if m:
+        defs[m.group(1)] = m.group(2)
+def resolve(name):
+    def rep(m):
+        ref = m.group(1)
+        if ref == "var.core_db_readonly_check.expected_db_user":
+            return "__EXPECTED__"
+        if ref.startswith("local."):
+            return resolve(ref[len("local."):])
+        sys.exit("repro: unexpected interpolation " + ref)
+    return re.sub(r"\$\{([^}]+)\}", rep, defs[name])
+for name, scope in (("core_check_session_sql_narrow", "narrow"), ("core_check_session_sql_wide", "wide")):
+    body = resolve(name)
+    assert body.count("__EXPECTED__") == 1, "expected exactly one expected-user interpolation in " + scope
+    open(os.path.join(sys.argv[2], "session_template_%s.sql" % scope), "w", encoding="utf-8").write(body)
 PY
 
-render_sql() { # $1 = expected user name embedded in the SQL
-  python3 -I -c 'import sys; print(open(sys.argv[1], encoding="utf-8").read().replace("__EXPECTED__", sys.argv[2]), end="")' "$WORK/session_template.sql" "$1"
+render_sql() { # $1 = expected user name embedded in the SQL, $2 = scope (narrow|wide)
+  python3 -I -c 'import sys; print(open(sys.argv[1], encoding="utf-8").read().replace("__EXPECTED__", sys.argv[2]), end="")' "$WORK/session_template_$2.sql" "$1"
 }
 
 "$PG_BIN/initdb" -D "$WORK/data" -U postgres --auth=trust -E UTF8 >/dev/null
@@ -148,7 +183,7 @@ FAILS=0
 run_case() {
   # $1 = label, $2 = session user, $3 = expected user name embedded in the SQL, $4 = fail|pass, $5 = expected gate message (fail only)
   local label="$1" user="$2" expected="$3" want="$4" wantmsg="${5:-}" sql out rc
-  sql="$(render_sql "$expected")"
+  sql="$(render_sql "$expected" narrow)"
   set +e
   out="$("$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$WORK" -p "$PORT" -U "$user" -d platform -c "$sql" 2>&1)"
   rc=$?
@@ -156,9 +191,9 @@ run_case() {
   local got gate_msg="" ok=0
   if [ "$rc" -ne 0 ]; then got=fail; gate_msg="$(printf '%s\n' "$out" | grep -o 'gate: [^"]*' | head -1 || true)"; else got=pass; fi
   if [ "$want" = "pass" ]; then
-    if [ "$got" = "pass" ] && printf '%s\n' "$out" | grep -q platform_accounts_count; then ok=1; fi
+    if [ "$got" = "pass" ] && printf '%s\n' "$out" | grep -q label; then ok=1; fi
   else
-    if [ "$got" = "fail" ] && ! printf '%s\n' "$out" | grep -q platform_accounts_count && [ -n "$wantmsg" ] && printf '%s\n' "$out" | grep -qF "gate: $wantmsg"; then ok=1; fi
+    if [ "$got" = "fail" ] && ! printf '%s\n' "$out" | grep -q label && [ -n "$wantmsg" ] && printf '%s\n' "$out" | grep -qF "gate: $wantmsg"; then ok=1; fi
   fi
   [ "$ok" = "1" ] || FAILS=$((FAILS + 1))
   printf '%-34s user=%-13s want=%-4s got=%-4s rc=%s %s %s\n' "$label" "$user" "$want" "$got" "$rc" \
@@ -173,7 +208,7 @@ run_report() {
   local label="$1" db="$2" want_schema="$3" want_status="$4" want_tx="$5" want_locks="$6" min_vx="$7" oldest_want="$8"
   local sql out rc got_schema got_status tx_row got_tx got_oldest got_locks got_vx ok=1
   set +e  # empty grep matches (no lock rows, no tx row) are valid results here, not script failures
-  sql="$(render_sql core_readonly)"
+  sql="$(render_sql core_readonly wide)"
   set +e
   out="$("$PG_BIN/psql" -X -q -A -F '|' -v ON_ERROR_STOP=1 -h "$WORK" -p "$PORT" -U core_readonly -d "$db" -c "$sql" 2>&1)"
   rc=$?
@@ -205,6 +240,25 @@ run_report() {
     "$got_schema" "$got_status" "$got_tx" "$got_oldest" "${got_locks:-none}" "$got_vx"
 }
 
+# Narrow report (RPL-548): only the Flyway history and the status counts. Expect both result sets and no session,
+# lock, settings, column or constraint output.
+run_narrow() {
+  local label="$1" db="$2" want_status="$3" sql out rc got_status ok=1
+  sql="$(render_sql core_readonly narrow)"
+  set +e
+  out="$("$PG_BIN/psql" -X -q -A -F '|' -v ON_ERROR_STOP=1 -h "$WORK" -p "$PORT" -U core_readonly -d "$db" -c "$sql" 2>&1)"
+  rc=$?
+  set -e
+  got_status="$(printf '%s\n' "$out" | grep -E '^[1-5]\|(ACTIVE|INACTIVE|SUSPENDED|WITHDRAWN|기타)\|' | paste -sd';' -)"
+  [ "$rc" -eq 0 ] || ok=0
+  [ "$got_status" = "$want_status" ] || ok=0
+  printf '%s\n' "$out" | grep -qx 'version|success|checksum' || ok=0
+  printf '%s\n' "$out" | grep -qx '1|t|42' || ok=0
+  if printf '%s\n' "$out" | grep -qE 'visible_|virtualxid|lock_mode|server_version|shared_signup|platform_accounts_count|^3s$|^30s$'; then ok=0; fi
+  [ "$ok" = "1" ] || FAILS=$((FAILS + 1))
+  printf '%-30s db=%-15s rc=%s %s\n    status: %s\n' "$label" "$db" "$rc" "$([ "$ok" = "1" ] && echo OK || echo MISMATCH)" "$got_status"
+}
+
 run_case "a column INSERT only"        col_writer   col_writer   fail "direct write privilege on an identity table or column"
 run_case "b member of owner role"      owner_member owner_member fail "session user has role membership"
 run_case "c NOINHERIT, SET to writer"  set_writer   set_writer   fail "session user has role membership"
@@ -216,6 +270,8 @@ run_case "f control: name mismatch"    core_readonly other_user   fail "session 
 
 # Schema states. unreadable = sessions whose state is hidden (usename visible) in this database only.
 POST_STATUS="1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|1;4|WITHDRAWN|0;5|기타|0"
+run_narrow "narrow (approved queries only)" platform "$POST_STATUS"
+
 run_report "pre-V4 (V1 only)" platform_pre "없음|없음|있음|없음|없음" \
   "1|ACTIVE|2;2|INACTIVE|1;3|SUSPENDED|0;4|WITHDRAWN|0;5|기타|0" "0|0|0" "" 0 없음
 run_report "post (V4-V6 mirror)" platform "있음|있음|있음|있음|있음" "$POST_STATUS" "0|0|0" "" 0 없음

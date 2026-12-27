@@ -317,6 +317,7 @@ run "readonly_report_queries" {
   command = plan
   variables {
     core_db_readonly_check_enabled = true
+    core_db_readonly_check_scope   = "wide"
     core_db_readonly_check = {
       vpc_id                     = "vpc-0123456789abcdef0"
       vpc_cidr_ipv4              = "10.0.0.0/16"
@@ -363,5 +364,119 @@ run "readonly_report_queries" {
   assert {
     condition     = !can(regex("SELECT [a-z.]*pid|usename AS|client_addr|query AS|application_name", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
     error_message = "The report must not print pid, user names, client addresses or query text."
+  }
+}
+
+# Scope (RPL-548): the default is narrow. Owner approved only the Flyway history and the account status counts.
+# The privilege gate is kept in both scopes (it is a safety check, not a report query).
+run "scope_default_is_narrow" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }
+  }
+  assert {
+    condition     = var.core_db_readonly_check_scope == "narrow"
+    error_message = "The default scope must be narrow."
+  }
+  assert {
+    condition     = can(regex("FROM identity[.]flyway_schema_history", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("GROUP BY s[.]ord", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The narrow scope must read the Flyway history and the status counts."
+  }
+  assert {
+    condition     = !can(regex("pg_stat_activity|pg_locks|pg_attribute|pg_constraint|SHOW |platform_accounts_count|shared_signup|dev_ai_access|virtualxid|unreadable_sessions|pg_backend_pid", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The narrow scope must not read sessions, locks, settings, columns, constraints or shared_signup."
+  }
+  assert {
+    condition     = can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("RAISE EXCEPTION", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("pg_auth_members", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("COMMIT;$", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The narrow scope must keep the read-only transaction, the privilege gate and the COMMIT."
+  }
+}
+
+# Narrow: the rendered SQL is the gate, then the two approved queries, then COMMIT. Nothing else.
+run "narrow_renders_only_approved_queries" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }
+    core_db_readonly_check_scope = "narrow"
+  }
+  assert {
+    condition     = length(regexall("FROM identity[.]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) == 2
+    error_message = "The narrow scope must contain exactly two identity-table reads: flyway_schema_history and platform_accounts."
+  }
+  assert {
+    condition     = can(regex("FROM identity[.]platform_accounts[)] AS a ON", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && !can(regex("platform_accounts[.]version|dev_ai_access|status_check|information_schema|pg_catalog", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The status query must read only the status column of platform_accounts, with no catalog reads."
+  }
+}
+
+# Wide: the existing report queries stay, and every self-exclusion uses IS DISTINCT FROM (4 statements: 2 sessions, 1 lock, 1 virtualxid).
+run "wide_keeps_extended_queries" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }
+    core_db_readonly_check_scope = "wide"
+  }
+  assert {
+    condition     = can(regex("SHOW server_version; SHOW lock_timeout; SHOW statement_timeout;", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("platform_accounts_count", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("platform_accounts_status_check", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("FROM pg_stat_activity", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("FROM pg_locks l", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("virtualxid_held_cluster_wide_excl_self", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The wide scope must keep settings, counts, constraint presence, session and lock queries."
+  }
+  assert {
+    condition     = length(regexall("pid IS DISTINCT FROM pg_backend_pid[(][)]", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) == 4 && length(regexall("pid <> pg_backend_pid", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) == 0
+    error_message = "Every self-exclusion in the wide scope must use pid IS DISTINCT FROM pg_backend_pid() (sessions, locks, virtualxid), with no <> form."
+  }
+  assert {
+    condition     = can(regex("START TRANSACTION READ ONLY", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("RAISE EXCEPTION", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) && can(regex("COMMIT;$", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]))
+    error_message = "The wide scope must keep the read-only transaction, the gate and the COMMIT."
+  }
+}
+
+# Invalid scope values are rejected by the variable validation.
+run "reject_bad_scope" {
+  command = plan
+  variables {
+    core_db_readonly_check_scope = "all"
+  }
+  expect_failures = [var.core_db_readonly_check_scope]
+}
+
+# Default off stays zero resources in both scopes.
+run "disabled_wide_creates_nothing" {
+  command = plan
+  variables {
+    core_db_readonly_check_scope = "wide"
+  }
+  assert {
+    condition     = length(aws_ecs_task_definition.core_db_check) == 0 && length(aws_iam_role.core_db_check_execution) == 0 && length(aws_security_group.core_db_check) == 0
+    error_message = "With the check disabled, the wide scope must still create zero resources."
   }
 }

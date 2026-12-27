@@ -11,6 +11,18 @@
 - 열이나 표가 아직 없으면(V4 적용 전이 정상 입력) 오류 없이 `없음`으로 출력한다.
 - 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
 
+## 조회 범위 (RPL-548, `core_db_readonly_check_scope`)
+- Owner 승인: "적용된 Migration 이력과 계정 상태별 집계만 조회한다." DB 쓰기, Migration, 신규 권한 부여, AWS Apply는 이 승인에 없다.
+- `narrow` (기본값): 승인된 두 조회만 한다.
+  - `identity.flyway_schema_history`의 `version`, `success`, `checksum`, `installed_rank` 열 (최근 20행).
+  - `identity.platform_accounts`의 `status` 열을 상태별로 센다 (허용 밖 값은 `기타`). 행 값과 계정 식별 값은 읽지도 출력하지도 않는다.
+  - 그 밖의 카탈로그·활동 정보는 읽지 않는다: 설정 값(`SHOW`), 열·제약 존재(`pg_attribute`·`pg_constraint`), `shared_signup`, 세션(`pg_stat_activity`), 잠금(`pg_locks`), 총 행 수(`platform_accounts_count`).
+  - 권한 게이트(아래 3단계)는 두 범위 모두에서 그대로 실행한다. 게이트는 점검이 아니라 안전장치이므로 줄이지 않는다.
+- `wide`: `narrow`에 더해 설정 값, 총 행 수, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·열린 트랜잭션 집계(`pg_stat_activity`), 잠금 집계(`pg_locks`)를 읽는다. RPL-548 이전 점검과 같은 출력이다. 별도 Owner 승인이 필요한 범위다.
+- 잘못된 값(`narrow`·`wide` 외)은 plan 단계에서 거부한다.
+- 점검 자체를 켜는 `core_db_readonly_check_enabled`의 기본값 `false`는 바뀌지 않는다. 꺼져 있으면 두 범위 모두 리소스 0개다.
+- 두 범위의 SQL은 같은 게이트 뒤에 붙는다. `wide` SQL은 `narrow` SQL에 확장 블록을 덧붙인 것이라 `narrow`가 항상 앞부분이다.
+
 ## 이번 변경으로 생기는 것
 - 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개이다. 비밀번호 저장소(SSM)는 Terraform이 만들지도 읽지도 않는다. 병합만으로는 AWS 리소스가 생기지 않는다.
 - 상시 인프라는 없다. ECS 서비스·스케줄러·EventBridge 리소스를 만들지 않는다.
@@ -62,7 +74,10 @@
    - `identity` 테이블에 INSERT, UPDATE, DELETE, TRUNCATE 권한이 있다 (`has_table_privilege`), 또는 컬럼 INSERT·UPDATE 권한이 있다 (`has_any_column_privilege`).
    - 세션 사용자가 `identity` 스키마 또는 `identity` 테이블의 소유자다 (`nspowner`, `relowner`). 소유자는 자기 권한을 REVOKE해도 다시 GRANT할 수 있으므로 직접 소유를 막는다.
    - 멤버십이 0개이므로 도달 가능한 Role이 없다. Role 도달성(`pg_has_role`)과 ACL 순회는 쓰지 않는다. PUBLIC에 부여된 쓰기 권한은 `has_*_privilege`가 이미 포함한다.
-4. **점검 문장** (게이트 통과 후): `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다 (이미 있던 값, RPL-548에서 바꾸지 않음). 서버 버전, 설정 값, Flyway 이력(최근 20행), `platform_accounts` 행 수, 상태별 개수, V4-V6 객체 존재 여부(카탈로그만 조회), 현재 DB의 세션·잠금 집계를 출력한다. 질의 원문·사용자 이름·접속 주소·pid는 출력하지 않는다. `COMMIT`으로 끝난다.
+4. **점검 문장** (게이트 통과 후, 범위에 따라 다름):
+   - 두 범위 공통: `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다 (이미 있던 값, RPL-548에서 바꾸지 않음). Flyway 이력(최근 20행)과 상태별 개수를 출력한다. `COMMIT`으로 끝난다.
+   - `wide`에만 추가: 서버 버전·설정 값 출력, `platform_accounts` 총 행 수, 열·제약·`shared_signup` 존재 여부(카탈로그만), 현재 DB 세션·잠금 집계.
+   - 질의 원문·사용자 이름·접속 주소·pid·계정 식별 값은 출력하지 않는다.
 
 ### 게이트 반례 재현 (실제 PostgreSQL 16)
 - 스크립트: `environments/dev/release/platform/tests/core-db-gate-repro.sh`. 임시 PostgreSQL 16 클러스터를 띄우고 `.tf`의 실제 세션 SQL을 읽어 사용자 이름만 바꿔 실행한다. CI에 연결하지 않는다 (수동 실행).
@@ -147,6 +162,8 @@
 - 이미지 pull·데이터 전송 비용: 공인 IP 경로 기준 (단가 UNKNOWN).
 
 ## 필요한 DB 권한 (RPL-548)
+- 게이트가 읽는 카탈로그: `pg_roles`, `pg_auth_members`, `pg_namespace`, `pg_class`, `has_schema_privilege`·`has_database_privilege`·`has_table_privilege`·`has_any_column_privilege`. 권한 부여가 필요 없다.
+- `narrow`가 읽는 열: flyway `version`, `success`, `checksum`, `installed_rank`(`ORDER BY`에 쓰임), `platform_accounts.status`. 열 단위 `SELECT`로 좁힐 수 있다. 이 PR은 권한을 만들지 않는다. 사용자 생성과 `GRANT`는 Owner 승인 후 Core DB 관리자가 한다.
 - 추가 권한 0개. 기존 권한만 쓴다: `identity` 스키마 USAGE, `identity.flyway_schema_history`·`identity.platform_accounts` SELECT, CONNECT.
 - `pg_stat_activity`와 `pg_locks`는 모든 역할이 읽는다. `pg_monitor`·`pg_read_all_stats`는 요구하지 않는다. 역할 멤버십이라 게이트(멤버십 0개)가 실패하므로 부여하면 안 된다.
 - 다른 역할 세션의 `state`, `xact_start`, `backend_type`은 권한이 없으면 NULL로 가려진다. `usename`과 `datname`은 보인다. 이 점을 이용해 가려진 세션을 `unreadable_sessions`로 센다.
@@ -165,6 +182,8 @@
 - 게이트는 `pg_auth_members`로 멤버십 0개를 요구하므로 Role 이름(`rds_superuser`)에 의존하지 않는다.
 - 다른 역할의 세션은 상태·트랜잭션 시작 시각이 가려진다. 그 수는 `unreadable_sessions`로 따로 출력하고, 보이는 세션이 없을 때 최댓값 자리에 `확인 불가`로 출력한다. 0과 같은 뜻이 아니다.
 - `pg_locks`의 `virtualxid`에는 데이터베이스 정보가 없어 클러스터 전체 값이다. 트랜잭션이 있는 백엔드마다 1개를 잡으므로 실행 중인 문장과 자동 청소(autovacuum) 작업도 포함될 수 있다. 열린 트랜잭션 수와 같지 않고 상한값이다. 경과 시간은 알 수 없다. 이 환경에서 autovacuum 실행은 관찰하지 않았다 (UNKNOWN).
+- 좁은 범위(`narrow`)는 총 행 수(`platform_accounts_count`)를 출력하지 않는다. 상태별 개수의 합으로 대체한다.
+- 좁은 범위도 게이트가 카탈로그를 읽는다. 게이트를 줄이면 안전이 약해지므로 이 읽기는 남긴다 (권한 게이트 유지).
 - 잠금 대기(`waiting`)가 0보다 큰 경우는 이 시험에서 재현하지 않았다 (NOT_RUN).
 - 열린 트랜잭션 집계는 점검 순간의 스냅샷이다. 60초 기준은 고정값이다.
 
@@ -173,4 +192,7 @@
 - RPL-548 (현재 HEAD): `readonly_report_queries` 시험 추가 (문자열, 현재 DB 한정, pg_locks, 권한 없음, 출력 금지 항목, HCL 안전 문자). 이 환경에는 terraform 바이너리가 없어 fmt·validate·test는 이 HEAD에서 NOT_RUN이다. 현재 HEAD의 CI 결과는 PR 체크에서 확인한다.
 - 반례 재현 (실제 PostgreSQL 16, 로컬 임시 클러스터, `tests/core-db-gate-repro.sh`, RPL-548 HEAD에서 실행): 게이트 시나리오 8개, 상태 3개(V1만·V4-V6·CHECK 없이 허용 밖 값), 다른 역할만 트랜잭션을 연 상태(P1), 다른 역할이 `platform_accounts`를 읽고 연 상태(P2, `AccessShareLock` 1개 확인), 같은 역할 세션 보임·60초 경과(P3 두 시점) 모두 기대와 일치 (15개 확인, mismatches 0). 같은 스크립트를 수정 전 SQL(HEAD 기준)에 넣으면 상태 3개와 P1·P2·P3 항목이 실패한다 (출력 헤더 이름이 달라 실패함. 수정 전 값 자체는 실행으로 확인하지 않았고, SQL 분석상 다른 역할 세션은 0과 없음으로 보인다). 게이트 DO 블록은 바꾸지 않았다.
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
+- RPL-548 범위 분리 (이 HEAD): `narrow`가 기본이고 `wide`는 명시 선택이다. tftest에 기본값 단언, narrow의 승인 두 조회만 있음 단언, wide의 기존 조회 유지와 `pid IS DISTINCT FROM pg_backend_pid()` 4곳 단언, 잘못된 범위 거부, 기본 꺼짐에서 wide여도 리소스 0개 단언을 추가했다.
+- `terraform fmt`·`validate`·`test`: 이 환경에 terraform 바이너리가 없어 NOT_RUN이다 (설치하지 않음). CI 체크에서 확인한다.
+- `tests/core-db-gate-repro.sh` (로컬 PostgreSQL 16, 임시 클러스터, RPL-548 이 HEAD): 게이트 8개 시나리오 기대와 일치, narrow 출력이 승인 두 조회 결과만 보여줌, wide 상태·세션·잠금 시나리오 전부 일치 (mismatches 0).
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
