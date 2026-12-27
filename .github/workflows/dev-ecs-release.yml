@@ -46,6 +46,9 @@ on:
       deploy_mode:
         description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
         value: ${{ jobs.deploy.outputs.deploy_mode }}
+      deploy_outcome:
+        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant, starts on next wake), woken_unverified (woken during release, not verified), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed). Added in RPL-249; deploy_mode keeps its values."
+        value: ${{ jobs.outcome.outputs.deploy_outcome }}
 
 permissions:
   contents: read
@@ -114,6 +117,7 @@ jobs:
     environment: dev-${{ inputs.service }}-deploy
     outputs:
       deploy_mode: ${{ steps.deploy.outputs.deploy_mode }}
+      deploy_outcome: ${{ steps.deploy.outputs.deploy_outcome }}
     steps:
       - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
         with:
@@ -151,7 +155,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          emit_mode() { echo "deploy_mode=$1" >> "$GITHUB_OUTPUT"; }
+          emit_mode() { echo "deploy_mode=$1" >> "$GITHUB_OUTPUT"; echo "deploy_outcome=$2" >> "$GITHUB_OUTPUT"; }
           [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
           [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
           [[ "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: test_sha must be a full commit SHA" >&2; exit 1; }
@@ -175,7 +179,7 @@ jobs:
             [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: invalid tip response for $DEPLOY_REF" >&2; exit 1; }
             if [[ "$tip" != "$TEST_SHA" ]]; then
               echo "::notice title=Deploy skipped::superseded by newer commit ($DEPLOY_REF is at $tip; this run tested $TEST_SHA)"
-              emit_mode skipped
+              emit_mode skipped superseded
               exit 0
             fi
           }
@@ -206,7 +210,7 @@ jobs:
             if [[ "$applied_known" != true ]]; then
               echo "DB migration gate: db_applied_sha is empty, all-zero, unreachable or not an ancestor of test_sha; cannot prove that no migration is unapplied."
               echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
-              emit_mode skipped
+              emit_mode skipped blocked_migration
               exit 0
             fi
             changed=$(git diff --name-only --no-renames "$applied_sha" "$TEST_SHA")
@@ -215,7 +219,7 @@ jobs:
             (( rc <= 1 )) || { echo "Deploy blocked: migration_path_regex is not a valid extended regular expression" >&2; exit 1; }
             if (( rc == 0 )); then
               echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
-              emit_mode skipped
+              emit_mode skipped blocked_migration
               exit 0
             fi
           fi
@@ -378,7 +382,7 @@ jobs:
                  any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
               ' <<<"$state" >/dev/null; then
                 echo "Dormant deploy: $candidate is set on idle service $SERVICE (desiredCount 0). The new revision starts on the next wake; no task was started, so runtime health was not verified in this run."
-                emit_mode dormant
+                emit_mode dormant registered
                 exit 0
               fi
               # Desired moved above 0 during the release (wake raced). Succeed without waiting only when the service
@@ -390,7 +394,7 @@ jobs:
                   (.services | length == 1) and
                   (.services[0] | .taskDefinition == $candidate and any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
                 ' <<<"$state" >/dev/null; then
-                  emit_mode woken
+                  emit_mode woken woken_unverified
                   exit 0
                 fi
                 echo "Deploy blocked: service was woken onto a revision other than candidate $candidate; re-run the release" >&2
@@ -493,7 +497,7 @@ jobs:
               .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and
               .deployments[0].rolloutState == "COMPLETED" and .runningCount == $desired and .pendingCount == 0
             ' <<<"$state" >/dev/null; then
-              emit_mode live
+              emit_mode live deployed
               echo "Deployment completed: $candidate"
               exit 0
             fi
@@ -501,3 +505,47 @@ jobs:
           done
           echo "Deployment timed out" >&2
           false
+
+  # Reports the deploy outcome and fails the run when the DB migration gate blocked the deploy (RPL-249).
+  # Runs after publish and deploy in every case. It has no environment and no secrets.
+  #
+  # Caller impact (read before bumping a pinned ref of this workflow):
+  # - A DB migration block makes this job fail, so the caller's release job (needs.<release>.result) becomes "failure"
+  #   instead of "success". Stale-commit skips, publish-only runs and successful deploys stay "success".
+  # - Read needs.<release>.outputs.deploy_outcome to tell the reasons apart. deploy_mode keeps its old values.
+  # - Callers that also fail on their own migration check (platform-services core-blocked job) then show two failures
+  #   for one block. Their summary must map release "failure" with deploy_outcome blocked_migration to "막힘"
+  #   (blocked), not "실패" (failed). Change the caller in the same bump.
+  outcome:
+    name: Deploy outcome (fails when a DB migration blocked the deploy)
+    needs: [publish, deploy]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      deploy_outcome: ${{ steps.outcome.outputs.deploy_outcome }}
+    steps:
+      - name: Report deploy outcome
+        id: outcome
+        env:
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          DEPLOY_OUTCOME: ${{ needs.deploy.outputs.deploy_outcome }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "$PUBLISH_RESULT" != success ]]; then
+            outcome=failed
+          elif [[ "$DEPLOY_RESULT" == skipped ]]; then
+            outcome=publish_only
+          elif [[ "$DEPLOY_RESULT" != success || -z "$DEPLOY_OUTCOME" ]]; then
+            outcome=failed
+          else
+            outcome="$DEPLOY_OUTCOME"
+          fi
+          echo "deploy_outcome=$outcome" >> "$GITHUB_OUTPUT"
+          echo "Deploy outcome: $outcome"
+          if [[ "$outcome" == blocked_migration ]]; then
+            echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then re-run the deploy." >&2
+            exit 1
+          fi

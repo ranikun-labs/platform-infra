@@ -286,13 +286,14 @@ class ReleaseStepTest(unittest.TestCase):
         proc = subprocess.run(["bash", str(script)], env=env, cwd=str(repo or tmp), capture_output=True,
                               text=True, timeout=120)
         calls = (fake / "calls.log").read_text(encoding="utf-8") if (fake / "calls.log").exists() else ""
-        mode = None
+        mode = outcome = None
         if output.exists():
-            mode = dict(l.split("=", 1) for l in output.read_text(encoding="utf-8").splitlines() if "=" in l).get("deploy_mode")
+            emitted = dict(l.split("=", 1) for l in output.read_text(encoding="utf-8").splitlines() if "=" in l)
+            mode, outcome = emitted.get("deploy_mode"), emitted.get("deploy_outcome")
         registered = json.loads((fake / "registered.json").read_text(encoding="utf-8")) \
             if (fake / "registered.json").exists() else None
         return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr, "calls": calls,
-                "mode": mode, "registered": registered}
+                "mode": mode, "outcome": outcome, "registered": registered}
 
     @staticmethod
     def updates(calls):
@@ -310,6 +311,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("Dormant deploy", r["out"])
         self.assertIn("starts on the next wake", r["out"])
+        self.assertEqual(r["outcome"], "registered")
         self.assertEqual(r["mode"], "dormant")
         self.assertEqual(self.updates(r["calls"]),
                          [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {CANDIDATE}"])
@@ -337,6 +339,7 @@ class ReleaseStepTest(unittest.TestCase):
         r = self.run_step([IDLE_ZERO, IDLE_ZERO, WOKEN], listing=[BASE], tds={BASE: td_doc(tags=[TAG_BASELINE])})
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertEqual(r["mode"], "woken")
+        self.assertEqual(r["outcome"], "woken_unverified")
         self.assertIn("woken during the release; not waiting", r["err"])
         self.assertEqual(len(self.updates(r["calls"])), 1)
 
@@ -380,6 +383,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn(f"Deployment completed: {CANDIDATE}", r["out"])
         self.assertEqual(r["mode"], "live")
+        self.assertEqual(r["outcome"], "deployed")
         self.assertEqual(self.updates(r["calls"]),
                          [f"ecs update-service --cluster {CLUSTER} --service {SERVICE} --task-definition {CANDIDATE}"])
 
@@ -410,6 +414,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("superseded by newer commit", r["out"])
         self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["outcome"], "superseded")
         self.assertEqual(r["calls"], "")
 
     def test_tip_match_proceeds(self):
@@ -456,6 +461,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
         self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["outcome"], "blocked_migration")
         self.assertEqual(r["calls"], "")
 
     def test_non_migration_change_proceeds(self):
@@ -507,6 +513,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("DB migration changed — run migration manually then re-run deploy", r["out"])
         self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["outcome"], "blocked_migration")
         self.assertEqual(self.writes(r["calls"]), [])
 
     def test_ssm_source_wins_over_legacy_input(self):
@@ -618,6 +625,7 @@ class ReleaseStepTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0, r["err"])
         self.assertIn("superseded by newer commit", r["out"])
         self.assertEqual(r["mode"], "skipped")
+        self.assertEqual(r["outcome"], "superseded")
         self.assertEqual(self.updates(r["calls"]), [], r["calls"])
 
     def test_tip_moved_before_live_update_supersedes(self):
