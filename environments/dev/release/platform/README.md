@@ -2,14 +2,10 @@
 
 ## 목적
 - Core(platform-core identity)의 DEV DB에 마이그레이션을 적용하기 전에 현재 상태를 읽기 전용으로 확인한다.
-- 확인 내용: Flyway 이력(`identity.flyway_schema_history`)의 버전·성공 여부·checksum, 서버 버전, `lock_timeout`·`statement_timeout`, `identity.platform_accounts` 행 수 `count(*)`.
-- RPL-548 추가 (집계·존재 여부만): 상태별 개수(허용 밖 값은 `기타`로 묶고 원문은 출력하지 않음), `version`·`dev_ai_access` 열과 상태 CHECK 제약·`WITHDRAWN` 허용 여부, `shared_signup` 표 존재 여부.
-- RPL-548 추가 (세션, 현재 DB 기준): `visible_open_transactions`(보이는 열린 트랜잭션 수), `visible_open_over_60s`, `visible_oldest_open_seconds`(보이는 것 중 최댓값, 보이는 세션이 없고 못 보는 세션이 있으면 `확인 불가`), `unreadable_sessions`(다른 역할 세션 중 상태가 가려진 수).
-- RPL-548 추가 (잠금, 역할과 무관하게 보임): `platform_accounts` 관계 잠금의 잠금 방식별 보유·대기 수(현재 DB, 자기 세션 제외), `virtualxid` 보유 수(클러스터 전체 상한, 자기 세션 제외).
-  - 자기 세션 제외는 `pid IS DISTINCT FROM pg_backend_pid()`로 한다. `<>`는 pid가 NULL인 준비된 트랜잭션 잠금까지 빠지므로 쓰지 않는다.
-- 출력하지 않는 것: pid, 사용자 이름, 접속 주소, 질의 원문, 행 값.
-- 열이나 표가 아직 없으면(V4 적용 전이 정상 입력) 오류 없이 `없음`으로 출력한다.
-- 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
+- 기본 범위 `narrow` (Owner 승인 범위): Flyway 이력(`identity.flyway_schema_history`)의 `version`·`success`·`checksum`과 `identity.platform_accounts`의 상태별 개수(허용 밖 값은 `기타`)만 조회한다.
+- `wide` (명시 선택, 승인 범위 밖): `narrow`의 두 조회에 확장 조회를 더한다. 확장 조회는 설정 값, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·잠금 집계를 읽는다.
+- 출력하지 않는 것: pid, 사용자 이름, 접속 주소, 질의 원문, 행 값, 계정 식별 값.
+- 결과는 CloudWatch 로그로만 남는다.
 
 ## 조회 범위 (RPL-548, `core_db_readonly_check_scope`)
 - Owner 승인: "적용된 Migration 이력과 계정 상태별 집계만 조회한다." DB 쓰기, Migration, 신규 권한 부여, AWS Apply는 이 승인에 없다.
@@ -18,7 +14,7 @@
   - `identity.platform_accounts`의 `status` 열을 상태별로 센다 (허용 밖 값은 `기타`). 행 값과 계정 식별 값은 읽지도 출력하지도 않는다.
   - 그 밖의 카탈로그·활동 정보는 읽지 않는다: 설정 값(`SHOW`), 열·제약 존재(`pg_attribute`·`pg_constraint`), `shared_signup`, 세션(`pg_stat_activity`), 잠금(`pg_locks`), 총 행 수(`platform_accounts_count`).
   - 권한 게이트(아래 3단계)는 두 범위 모두에서 그대로 실행한다. 게이트는 점검이 아니라 안전장치이므로 줄이지 않는다.
-- `wide`: `narrow`에 더해 설정 값, 총 행 수, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·열린 트랜잭션 집계(`pg_stat_activity`), 잠금 집계(`pg_locks`)를 읽는다. RPL-548 이전 점검과 같은 출력이다. 별도 Owner 승인이 필요한 범위다.
+- `wide`: `narrow`에 더해 설정 값, 총 행 수, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·열린 트랜잭션 집계(`pg_stat_activity`), 잠금 집계(`pg_locks`)를 읽는다. RPL-548 이전 점검의 출력 항목을 모두 포함한다. 별도 Owner 승인이 필요한 범위다.
 - 잘못된 값(`narrow`·`wide` 외)은 plan 단계에서 거부한다.
 - 점검 자체를 켜는 `core_db_readonly_check_enabled`의 기본값 `false`는 바뀌지 않는다. 꺼져 있으면 두 범위 모두 리소스 0개다.
 - 두 범위의 SQL은 같은 게이트 뒤에 붙는다. `wide` SQL은 `narrow` SQL에 확장 블록을 덧붙인 것이라 `narrow`가 항상 앞부분이다.
@@ -29,7 +25,7 @@
 - Terraform 코드와 mock 테스트만 추가한다. 이 변경으로 plan/apply를 실행하지 않았다.
 
 ## 리소스 (enabled = true 일 때)
-예상 Plan (create 8개, 기존 리소스 변경 0 가정):
+예상 Plan (create 9개, 기존 리소스 변경 0 가정):
 
 | 주소 | action |
 |---|---|
@@ -105,14 +101,21 @@
    ALTER ROLE core_readonly SET default_transaction_read_only = on;
    GRANT CONNECT ON DATABASE <db_name> TO core_readonly;
    GRANT USAGE ON SCHEMA identity TO core_readonly;
-   GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly;
+   GRANT SELECT (version, success, checksum, installed_rank) ON identity.flyway_schema_history TO core_readonly;
+   GRANT SELECT (status) ON identity.platform_accounts TO core_readonly;
    ```
    - 쓰기·DDL·다른 스키마 권한이 없어야 한다. 게이트가 이를 다시 확인한다. 적용 후 `\dn+`, `\dp identity.*`로 확인한다 (NOT_RUN).
-2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 8개 리소스만 생긴다. SSM 파라미터는 1단계에서 이미 있어야 한다.
+2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 9개 리소스만 생긴다. SSM 파라미터는 1단계에서 이미 있어야 한다.
 3. **shared 루트에서 DB 인바운드 연결**: DB 보안그룹의 인바운드는 `environments/dev/shared`의 `database_ingress_security_group_ids` 맵이 소유한다. 2단계에서 나온 점검 SG ID(`core_db_readonly_check_security_group_id`)를 그 맵에 추가하는 별도 변경을 Owner가 승인한다. 이 루트는 DB 인바운드를 만들지 않는다.
 4. **별도 Owner 승인 후 RunTask**: 위 세 단계가 끝난 뒤에만 수동으로 점검 태스크를 실행한다.
 
 점검 후 비활성으로 되돌릴지는 Owner가 정한다. 유지 시 비용은 로그 저장뿐이다.
+- 되돌리기 순서 (Owner 승인 후 Core DB 관리자가 DB를 바꾼다):
+  1. 점검 사용자의 권한을 회수한다: 대상 DB에서 `REVOKE SELECT (version, success, checksum, installed_rank) ON identity.flyway_schema_history FROM core_readonly;`, `REVOKE SELECT (status) ON identity.platform_accounts FROM core_readonly;`, `REVOKE USAGE ON SCHEMA identity FROM core_readonly;`, `REVOKE CONNECT ON DATABASE <db_name> FROM core_readonly;`. 또는 대상 DB에서 `DROP OWNED BY core_readonly;`로 한 번에 정리한다 (권한이 남아 있으면 `DROP ROLE`이 거부된다).
+  2. 점검 사용자를 `LOGIN` 제거 또는 `DROP ROLE core_readonly;`로 없앤다. 다른 DB에 권한이 있으면 그 DB에서도 1번을 먼저 한다.
+  3. shared 루트의 DB 인바운드 규칙을 제거한다 (별도 Owner 승인).
+  4. `core_db_readonly_check_enabled = false`로 plan과 Owner apply한다. 9개 리소스가 삭제된다 (로그 그룹 삭제 시 로그도 함께 지워진다).
+  5. 태스크 정의 개정본은 `skip_destroy = true` 때문에 남는다. 등록 해제는 수동 작업이며 Owner가 정한다.
 
 ## 네트워크 (공인 IP 서브넷 + 전용 보안그룹, 인바운드 0)
 - 기존 서비스와 같은 방식이다. 태스크는 **공인 IP 서브넷**에서 `assignPublicIp=ENABLED`로 실행한다. 서브넷 ID는 RunTask 때 넘긴다 (입력 `subnet_ids`, 값은 운영 레포 변수).
@@ -131,12 +134,12 @@
   aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-core-db-readonly-check --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<CORE_DB_CHECK_SG>],assignPublicIp=ENABLED}"
   ```
-- 결과: `aws logs tail /ecs/dev-core-db-readonly-check --since 30m`. 종료 코드가 0인지 `describe-tasks`로 확인한다.
+- 결과: RunTask 출력의 태스크 ARN 마지막 값을 `<TASK_ID>`로 두고 `aws logs get-log-events --log-group-name /ecs/dev-core-db-readonly-check --log-stream-name psql/core-db-readonly-check/<TASK_ID>`로 읽는다 (`awslogs-stream-prefix`=`psql`, 컨테이너 이름=`core-db-readonly-check`). 종료 코드가 0인지 `describe-tasks`로 확인한다.
 - 실행자 권한 초안 (이 PR은 적용하지 않음, Owner 검토 필요):
   - `ecs:RunTask` (task definition `dev-core-db-readonly-check:*`, cluster ARN, `ecs:cluster` 조건)
   - `ecs:DescribeTasks` (`task/<cluster>/*`, `ecs:cluster` 조건)
   - `iam:PassRole` (`dev-core-db-readonly-check-execution` 역할 ARN, `iam:PassedToService = ecs-tasks.amazonaws.com`)
-  - 로그 읽기(`logs:GetLogEvents`, `/ecs/dev-core-db-readonly-check`)는 별도 검토한다.
+  - `logs:GetLogEvents` (`/ecs/dev-core-db-readonly-check` 로그 그룹의 스트림, `get-log-events` 사용). `aws logs tail`은 `logs:FilterLogEvents`가 필요해서 쓰지 않는다.
 
 ## 실패·중단 조건 (하나라도 해당하면 중단하고 보고)
 - 태스크 시작 실패 (시크릿 접근 거부, KMS 거부, 이미지 pull 실패): 실행 역할·시크릿 이름·KMS 키 권한·서브넷 경로를 확인한다. 같은 방식으로 재시도하지 않는다.
@@ -163,8 +166,8 @@
 
 ## 필요한 DB 권한 (RPL-548)
 - 게이트가 읽는 카탈로그: `pg_roles`, `pg_auth_members`, `pg_namespace`, `pg_class`, `has_schema_privilege`·`has_database_privilege`·`has_table_privilege`·`has_any_column_privilege`. 권한 부여가 필요 없다.
-- `narrow`가 읽는 열: flyway `version`, `success`, `checksum`, `installed_rank`(`ORDER BY`에 쓰임), `platform_accounts.status`. 열 단위 `SELECT`로 좁힐 수 있다. 이 PR은 권한을 만들지 않는다. 사용자 생성과 `GRANT`는 Owner 승인 후 Core DB 관리자가 한다.
-- 추가 권한 0개. 기존 권한만 쓴다: `identity` 스키마 USAGE, `identity.flyway_schema_history`·`identity.platform_accounts` SELECT, CONNECT.
+- `narrow`가 읽는 열: flyway `version`, `success`, `checksum`, `installed_rank`(`ORDER BY`에 쓰임), `platform_accounts.status`. 이 열들에만 `SELECT`를 준다 (Apply 순서 1단계 예시의 열 단위 `GRANT`). 이 PR은 권한을 만들지 않는다. 사용자 생성과 `GRANT`는 Owner 승인 후 Core DB 관리자가 한다.
+- 신규 부여는 점검 사용자 1개에 대한 CONNECT, `identity` 스키마 USAGE, 위 열들의 SELECT다 (테이블 전체 SELECT가 아니다). `pg_monitor`·`pg_read_all_stats`는 주지 않는다 (게이트가 실패한다).
 - `pg_stat_activity`와 `pg_locks`는 모든 역할이 읽는다. `pg_monitor`·`pg_read_all_stats`는 요구하지 않는다. 역할 멤버십이라 게이트(멤버십 0개)가 실패하므로 부여하면 안 된다.
 - 다른 역할 세션의 `state`, `xact_start`, `backend_type`은 권한이 없으면 NULL로 가려진다. `usename`과 `datname`은 보인다. 이 점을 이용해 가려진 세션을 `unreadable_sessions`로 센다.
 - `shared_signup`과 `version`·`dev_ai_access`·CHECK는 카탈로그(`pg_attribute`·`pg_constraint`·`pg_class`)만 읽는다. SELECT 권한이 필요 없다.

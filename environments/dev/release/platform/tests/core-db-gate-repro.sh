@@ -18,7 +18,7 @@ import re, sys
 src = open(sys.argv[1], encoding="utf-8").read()
 defs = {}
 for l in src.splitlines():
-    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide))) = "(.*)"$', l)
+    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide)))\s+= "(.*)"$', l)
     if m:
         defs[m.group(1)] = m.group(2)
 def resolve(name):
@@ -72,7 +72,7 @@ import re, sys
 src = open(sys.argv[1], encoding="utf-8").read()
 defs = {}
 for l in src.splitlines():
-    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide))) = "(.*)"$', l)
+    m = re.match(r'^  (core_check_(?:sql_\w+|session_sql_(?:narrow|wide)))\s+= "(.*)"$', l)
     if m:
         defs[m.group(1)] = m.group(2)
 def resolve(name):
