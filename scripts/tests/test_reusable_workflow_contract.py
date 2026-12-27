@@ -34,7 +34,10 @@ BASELINE = {
             "migration_path_regex": ("string", False, ""),
             "gateway_keepalive_origin": ("string", False, ""),
         },
-        "outputs": {"deploy_mode": "${{ jobs.deploy.outputs.deploy_mode }}"},
+        "outputs": {
+            "deploy_mode": "${{ jobs.deploy.outputs.deploy_mode }}",  # value and meaning unchanged
+            "deploy_outcome": "${{ jobs.outcome.outputs.deploy_outcome }}",  # added in RPL-249
+        },
         "secrets": [],
     },
     "dev-lambda-release.yml": {
