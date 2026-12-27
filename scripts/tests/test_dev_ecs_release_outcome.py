@@ -70,12 +70,14 @@ class OutcomeJobStructureTest(unittest.TestCase):
         self.assertEqual(outputs["deploy_outcome"]["value"], "${{ jobs.outcome.outputs.deploy_outcome }}")
         self.assertEqual(outputs["deploy_mode"]["value"], "${{ jobs.deploy.outputs.deploy_mode }}")
 
-    def test_every_emit_mode_call_gives_an_outcome(self):
+    def test_every_emit_mode_call_gives_exactly_two_arguments(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        calls = re.findall(r"^\s*emit_mode (\S+) (\S+)\s*$", text, re.M)
+        # Every call site, including any call that is not a plain two-word line. The definition line "emit_mode() {"
+        # is not a call and is skipped.
+        calls = [m.group(1).split() for m in re.finditer(r"^\s*emit_mode(?! *\(\))(.*)$", text, re.M)]
         self.assertEqual(len(calls), 6, calls)
-        self.assertTrue(all(len(c) == 2 for c in calls))
-        self.assertEqual({o for _, o in calls},
+        self.assertTrue(all(len(args) == 2 for args in calls), calls)
+        self.assertEqual({args[1] for args in calls},
                          {"superseded", "blocked_migration", "registered", "woken_unverified", "deployed"})
 
 
@@ -104,9 +106,19 @@ class OutcomeLogicTest(unittest.TestCase):
         code, outcome, _ = run_outcome("failure", "skipped", "")
         self.assertEqual((code, outcome), (0, "failed"))
 
-    def test_success_without_outcome_is_failed_not_success(self):
-        code, outcome, _ = run_outcome("success", "success", "")
-        self.assertEqual((code, outcome), (0, "failed"))
+    def test_success_without_outcome_is_unknown_and_fails(self):
+        code, outcome, text = run_outcome("success", "success", "")
+        self.assertEqual((code, outcome), (1, "unknown"), text)
+
+    def test_cancelled_publish_or_deploy_is_recorded_as_cancelled(self):
+        code, outcome, _ = run_outcome("cancelled", "skipped", "")
+        self.assertEqual((code, outcome), (0, "cancelled"))
+        code, outcome, _ = run_outcome("success", "cancelled", "")
+        self.assertEqual((code, outcome), (0, "cancelled"))
+
+    def test_migration_block_message_says_to_re_run_all_jobs(self):
+        _, _, text = run_outcome("success", "success", "blocked_migration")
+        self.assertIn("Re-run all jobs", text)
 
 
 if __name__ == "__main__":
