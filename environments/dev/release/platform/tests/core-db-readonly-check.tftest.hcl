@@ -402,6 +402,29 @@ run "scope_default_is_narrow" {
   }
 }
 
+# Narrow, exact: after the gate, the rendered SQL must be exactly the two approved statements and COMMIT.
+run "narrow_sql_is_exactly_the_approved_statements" {
+  command = plan
+  variables {
+    core_db_readonly_check_enabled = true
+    core_db_readonly_check = {
+      vpc_id                     = "vpc-0123456789abcdef0"
+      vpc_cidr_ipv4              = "10.0.0.0/16"
+      subnet_ids                 = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+      db_security_group_id       = "sg-0123456789abcdef0"
+      db_host                    = "core-db.internal.example"
+      db_name                    = "platform"
+      db_password_parameter_name = "/dev/platform/core-db-check/password"
+      expected_db_user           = "core_readonly"
+    }
+    core_db_readonly_check_scope = "narrow"
+  }
+  assert {
+    condition     = substr([for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0], length([for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0]) - length("SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT s.ord, s.label, count(a.st) AS count FROM (VALUES (1, 'ACTIVE'), (2, 'INACTIVE'), (3, 'SUSPENDED'), (4, 'WITHDRAWN'), (5, '기타')) AS s(ord, label) LEFT JOIN (SELECT CASE WHEN status IN ('ACTIVE', 'INACTIVE', 'SUSPENDED', 'WITHDRAWN') THEN status ELSE '기타' END AS st FROM identity.platform_accounts) AS a ON a.st = s.label GROUP BY s.ord, s.label ORDER BY s.ord; COMMIT;"), -1) == "SELECT version, success, checksum FROM identity.flyway_schema_history ORDER BY installed_rank DESC LIMIT 20; SELECT s.ord, s.label, count(a.st) AS count FROM (VALUES (1, 'ACTIVE'), (2, 'INACTIVE'), (3, 'SUSPENDED'), (4, 'WITHDRAWN'), (5, '기타')) AS s(ord, label) LEFT JOIN (SELECT CASE WHEN status IN ('ACTIVE', 'INACTIVE', 'SUSPENDED', 'WITHDRAWN') THEN status ELSE '기타' END AS st FROM identity.platform_accounts) AS a ON a.st = s.label GROUP BY s.ord, s.label ORDER BY s.ord; COMMIT;" && length(regexall("^START TRANSACTION READ ONLY; SET LOCAL lock_timeout = .3s.; SET LOCAL statement_timeout = .30s.; DO [$]gate[$] BEGIN", [for e in jsondecode(aws_ecs_task_definition.core_db_check[0].container_definitions)[0].environment : e.value if e.name == "SESSION_SQL"][0])) == 1
+    error_message = "The narrow SQL after the gate must be exactly the flyway history query, the status count query and COMMIT (no extra column, table or catalog)."
+  }
+}
+
 # Narrow: the rendered SQL is the gate, then the two approved queries, then COMMIT. Nothing else.
 run "narrow_renders_only_approved_queries" {
   command = plan
