@@ -516,6 +516,8 @@ jobs:
   # - Callers that also fail on their own migration check (platform-services core-blocked job) then show two failures
   #   for one block. Their summary must map release "failure" with deploy_outcome blocked_migration to "막힘"
   #   (blocked), not "실패" (failed). Change the caller in the same bump.
+  # - Not verified by a real run: whether a failed reusable workflow's outputs reach the caller job. Confirm it in a real
+  #   DEV run (a DB-migration block or a deliberate failure) before a product bumps its pinned ref to this version.
   outcome:
     name: Deploy outcome (fails when a DB migration blocked the deploy)
     needs: [publish, deploy]
@@ -534,18 +536,29 @@ jobs:
           DEPLOY_OUTCOME: ${{ needs.deploy.outputs.deploy_outcome }}
         run: |
           set -Eeuo pipefail
-          if [[ "$PUBLISH_RESULT" != success ]]; then
+          # Order matters: a cancelled publish or deploy is reported as cancelled, not as failed.
+          if [[ "$PUBLISH_RESULT" == cancelled || "$DEPLOY_RESULT" == cancelled ]]; then
+            outcome=cancelled
+          elif [[ "$PUBLISH_RESULT" != success ]]; then
             outcome=failed
           elif [[ "$DEPLOY_RESULT" == skipped ]]; then
             outcome=publish_only
-          elif [[ "$DEPLOY_RESULT" != success || -z "$DEPLOY_OUTCOME" ]]; then
+          elif [[ "$DEPLOY_RESULT" != success ]]; then
             outcome=failed
+          elif [[ -z "$DEPLOY_OUTCOME" ]]; then
+            # Deploy succeeded but emitted no reason. Do not guess: record unknown and fail.
+            outcome=unknown
           else
             outcome="$DEPLOY_OUTCOME"
           fi
           echo "deploy_outcome=$outcome" >> "$GITHUB_OUTPUT"
           echo "Deploy outcome: $outcome"
           if [[ "$outcome" == blocked_migration ]]; then
-            echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then re-run the deploy." >&2
+            # Re-running only the failed jobs does not run deploy again. Use "Re-run all jobs".
+            echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then use \"Re-run all jobs\" (re-running only the failed jobs does not run deploy again)." >&2
+            exit 1
+          fi
+          if [[ "$outcome" == unknown ]]; then
+            echo "::error title=Deploy outcome unknown::The deploy job succeeded but reported no deploy_outcome. Check the deploy job log before treating the release as done." >&2
             exit 1
           fi
