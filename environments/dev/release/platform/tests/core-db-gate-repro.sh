@@ -10,6 +10,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TF_FILE="${TF_FILE:-$HERE/../core-db-readonly-check.tf}"
 
+# Static guard (RPL-548): every pg_locks statement must exclude only this backend with IS DISTINCT FROM,
+# not <>, because <> drops rows whose pid is NULL (prepared transactions), which must still be counted.
+python3 -I - "$TF_FILE" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+line = next(l for l in src.splitlines() if l.startswith('  core_check_session_sql = "'))
+stmts = [s for s in line.split(";") if "FROM pg_locks" in s]
+bad = [s for s in stmts if "l.pid IS DISTINCT FROM pg_backend_pid()" not in s or re.search(r"l\.pid\s*<>\s*pg_backend_pid\(\)", s)]
+if len(stmts) != 2 or bad:
+    sys.exit("repro: pg_locks statements must use 'l.pid IS DISTINCT FROM pg_backend_pid()' (statements=%d, bad=%d)" % (len(stmts), len(bad)))
+print("ok: pg_locks self-exclusion uses IS DISTINCT FROM (%d statements)" % len(stmts))
+PY
+
 if [ -z "${PG_BIN:-}" ]; then
   if [ -x /usr/lib/postgresql/16/bin/postgres ]; then PG_BIN=/usr/lib/postgresql/16/bin; else PG_BIN="$(dirname "$(command -v pg_ctl)")"; fi
 fi

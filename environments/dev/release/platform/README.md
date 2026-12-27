@@ -6,6 +6,7 @@
 - RPL-548 추가 (집계·존재 여부만): 상태별 개수(허용 밖 값은 `기타`로 묶고 원문은 출력하지 않음), `version`·`dev_ai_access` 열과 상태 CHECK 제약·`WITHDRAWN` 허용 여부, `shared_signup` 표 존재 여부.
 - RPL-548 추가 (세션, 현재 DB 기준): `visible_open_transactions`(보이는 열린 트랜잭션 수), `visible_open_over_60s`, `visible_oldest_open_seconds`(보이는 것 중 최댓값, 보이는 세션이 없고 못 보는 세션이 있으면 `확인 불가`), `unreadable_sessions`(다른 역할 세션 중 상태가 가려진 수).
 - RPL-548 추가 (잠금, 역할과 무관하게 보임): `platform_accounts` 관계 잠금의 잠금 방식별 보유·대기 수(현재 DB, 자기 세션 제외), `virtualxid` 보유 수(클러스터 전체 상한, 자기 세션 제외).
+  - 자기 세션 제외는 `pid IS DISTINCT FROM pg_backend_pid()`로 한다. `<>`는 pid가 NULL인 준비된 트랜잭션 잠금까지 빠지므로 쓰지 않는다.
 - 출력하지 않는 것: pid, 사용자 이름, 접속 주소, 질의 원문, 행 값.
 - 열이나 표가 아직 없으면(V4 적용 전이 정상 입력) 오류 없이 `없음`으로 출력한다.
 - 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
