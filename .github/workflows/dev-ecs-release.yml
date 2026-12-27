@@ -39,7 +39,7 @@ on:
         default: ''
         type: string
       gateway_keepalive_origin:
-        description: Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS variable of the calling repository or of the deploy environment. The origin must reach the Gateway directly: a front-end address that answers other paths with 404 itself has no effect, because the Gateway never sees the request. While a live rollout waits (and at its start and before task definition registration), one unauthenticated GET per minute goes to the origin path /api/v1/users/customers, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy.
+        description: "Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS variable of the calling repository or of the deploy environment. The origin must reach the Gateway directly: a front-end address that answers other paths with 404 itself has no effect, because the Gateway never sees the request. While a live rollout waits (and at its start and before task definition registration), one unauthenticated GET per minute goes to the origin path /api/v1/users/customers, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy."
         default: ''
         type: string
     outputs:
