@@ -84,6 +84,12 @@ class WorkflowYamlParseTest(unittest.TestCase):
             + "\n".join(failures),
         )
 
+    def test_real_composite_action_is_in_the_checked_set(self):
+        # The dev-terraform-plan action is a real file. The check must read it, not skip it.
+        action = ACTIONS_DIR / "dev-terraform-plan" / "action.yml"
+        self.assertTrue(action.is_file(), f"{action} is missing")
+        self.assertIn(action, _target_files())
+
     def test_error_reporting_points_at_the_bad_line(self):
         # 실패 보고 경로 자체가 위치를 내는지 고정한다. 실제 워크플로와 무관한 합성 입력이다.
         import yaml
