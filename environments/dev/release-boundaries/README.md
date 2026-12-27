@@ -169,3 +169,7 @@ v1에 없고 finance deploy v2에 있는 문장 3개를 추가했다.
 1. 이 root에서 plan·apply(위 적용 방법 2~4단계). 출력 `migrate_execution_boundary_arn`을 확인한다.
 2. `environments/dev/release/carelog`의 reviewed tfvars에 `migrate.execution_permissions_boundary_arn`을 그 ARN으로 바꾸고 해당 root를 plan한다. 변경은 실행 역할의 상한 연결 1건만 나와야 한다.
 3. 두 단계 모두 Owner 승인 후에만 실행한다.
+
+## RPL-565 이관 연습 상한 (기본 꺼짐)
+
+`dev-identity-stg-transfer`(`/dev-boundary/`)는 준비용 이관 연습 역할 2개의 상한이다. 정의는 `identity-transfer-staging.tf`에 있다. `identity_transfer_staging_boundary_enabled`를 켜야 만들어지며, 기본값은 자원 0개다. 운영 테이블(`dev-platform-*`)에는 어떤 작업도 허용하지 않는다. 상한은 권한을 주지 않는다. 실제 권한은 `environments/dev/identity-transfer-staging`의 역할 정책이 정한다. 상한도 `prevent_destroy`다.
