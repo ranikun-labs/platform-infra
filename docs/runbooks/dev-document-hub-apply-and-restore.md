@@ -74,9 +74,9 @@
 | DescribeTimeToLive | 운영 표 | `restore:87` | LiveDocumentHubDescribe |
 | DescribeTimeToLive | 복원 표 | `restore:105` | RestoredDocumentHubDescribe |
 | DescribeContinuousBackups | 복원 표 | `restore:103` | RestoredDocumentHubDescribe |
-| Scan (강한 일관 읽기, 속성 4개) | 운영 표 | `restore:154`(read_marks) | LiveDocumentHubScanMarks |
-| Scan (속성 5개) | 복원 표 | `restore:291`(digest, 실행 전후) | RestoredDocumentHubScanDigest |
-| Query | 복원 표 | `erasure:388`(read_document_hub, ACCT#·RL#), `erasure:675`(delete_hub_row 재확인), `restore:233`(recount) | RestoredDocumentHubQueryAccountRows |
+| Scan (강한 일관 읽기, 속성 5개: pk, sk, type, schemaVersion, status) | 운영 표 | `restore:154`(read_marks, 속성 4개), closed_outside_ledger 호출(속성 pk·sk·status, 운영 표) | LiveDocumentHubScanMarks |
+| Scan (속성 6개: pk, sk, type, version, contentVersion, status) | 복원 표 | `restore:291`(digest, 실행 전후, 속성 5개), closed_outside_ledger 호출(속성 pk·sk·status, 복원 표) | RestoredDocumentHubScanDigest |
+| Query (속성 11개: 기존 10개와 version) | 복원 표 | `erasure:388`(read_document_hub, ACCT#·RL#, 속성 pk·sk·type·version·status), `erasure:675`(delete_hub_row 재확인), `restore:233`(recount, 속성 10개) | RestoredDocumentHubQueryAccountRows |
 | GetItem (속성 6개: pk, sk, status, sizeBytes, categoryId, version) | 복원 표 | `get()` 함수(USAGE, DOC#, BODY#, DEL# 읽기. CAT#는 읽지 않는다). 함수 이름으로 적어 줄 번호 변화에 흔들리지 않게 했다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 6개, 기본 키 pk·sk 포함) |
 | GetItem | 상태 표 | `erasure:428`(read_status), 호출 `restore:333·364` | AccountStatusReadAndCheck |
 | ConditionCheckItem | 상태 표 | `erasure:575`(status_guard, 조건 확인만) | AccountStatusReadAndCheck |
