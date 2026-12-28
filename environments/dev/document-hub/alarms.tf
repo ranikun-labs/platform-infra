@@ -6,6 +6,8 @@ locals {
     transaction-conflicts = { metric = "TransactionConflict", threshold = var.transaction_conflicts_threshold, periods = 1 }
     # Cost signal before the ceiling: average write use over 5 minutes, three times in a row.
     write-usage = { metric = "ConsumedWriteCapacityUnits", threshold = coalesce(var.max_write_request_units, 1) * 300 * var.write_usage_alarm_percent / 100, periods = 3 }
+    # Read side of the same signal, before the read ceiling throttles. Quiet use stays far below it. Missing data is not breaching.
+    read-usage = { metric = "ConsumedReadCapacityUnits", threshold = coalesce(var.max_read_request_units, 1) * 300 * var.read_usage_alarm_percent / 100, periods = 3 }
   } : {}
 
   # Function-wide, so a call that skips the aliases is counted too. An error the app answers itself (a 503) is not in Errors.
