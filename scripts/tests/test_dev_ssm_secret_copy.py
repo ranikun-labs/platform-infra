@@ -398,6 +398,17 @@ class DevSsmSecretCopyTest(unittest.TestCase):
         for service in ("shared", "gateway", "core", "carelog", "finance"):
             self.assert_result(self.run_tool(new=f"/ranikun/dev/{service}/a.b/c-d_e"), 0, "같음")
 
+    def test_json_key_is_refused_for_the_whole_text_name(self):
+        # Copy and compare would both use the wrong field and still agree, so this must stop before any read.
+        secret = json.dumps({"signing_key": "fake-key-one"})
+        for op in ("copy", "compare"):
+            for new in (NEW_WHOLE, "/ranikun/dev/shared/other/finance_reference_key"):
+                with self.subTest(op=op, new=new):
+                    param = {"Type": "SecureString", "Value": "fake-key-one"} if op == "compare" else None
+                    result = self.run_tool(op, "--json-key", "signing_key", old_value=secret, new=new, param=param)
+                    self.assert_refused(result)
+                    self.assertIn("--json-key", result.stderr)
+
     def test_shared_db_admin_is_refused(self):
         for old in ("ranikun/dev/shared-db-admin", "ranikun/dev/shared/db-admin", "ranikun/dev/Shared_DB_Admin"):
             for op in ("copy", "compare"):

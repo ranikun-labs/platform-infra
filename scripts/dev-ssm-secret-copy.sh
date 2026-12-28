@@ -154,6 +154,8 @@ for name in "$old_name" "$new_name"; do
   [[ ! $flat =~ (db|database|aurora|rds)(admin|master) ]] || refuse '공용 DB 관리자 비밀은 이 도구로 옮기거나 비교하지 않는다.'
 done
 [[ -z $json_key || $json_key =~ ^[A-Za-z0-9_.-]+$ ]] || refuse '--json-key 형식이 잘못됐다.'
+# 이 이름은 비밀 원문 전체용이다. 필드 하나를 넣으면 copy와 compare가 같은 실수로 "같음"이 된다.
+[[ -z $json_key || $new_name != *finance_reference_key ]] || refuse 'finance_reference_key 는 비밀 원문 전체를 옮기는 이름이라 --json-key 를 줄 수 없다.'
 [[ $region =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || refuse '--region 형식이 잘못됐다.'
 [[ $expected_account =~ ^[0-9]{12}$ ]] || refuse '기대 계정 번호(--expected-account 또는 DEV_AWS_ACCOUNT_ID)가 필요하다.'
 # 별칭은 가리키는 키가 바뀔 수 있고, 저장된 표기와 맞춰 볼 수 없어 받지 않는다.

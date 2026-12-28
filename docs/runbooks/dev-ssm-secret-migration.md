@@ -52,12 +52,13 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 
 | 읽는 방식 | 환경 변수 | 새 SSM 이름 | 도구 옵션 |
 | --- | --- | --- | --- |
-| ① `signing_key` 필드만 | `JWT_SECRET_KEY`(carelog-api, core), `JWT_VERIFICATION_SECRET`(gateway) | `/ranikun/dev/shared/jwt/signing_key` | `--json-key signing_key` |
+| ① `signing_key` 필드만 | `JWT_SECRET_KEY`(carelog-api), `PLATFORM_IDENTITY_JWT_SECRET_KEY`(core), `PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET`(gateway) | `/ranikun/dev/shared/jwt/signing_key` | `--json-key signing_key` |
 | ② 비밀 전체(JSON 원문) | `PLATFORM_IDENTITY_FINANCE_REFERENCE_JWT_SIGNING_KEY`(core), `PLATFORM_GATEWAY_FINANCE_REFERENCE_JWT_VERIFICATION_KEY`(gateway) | `/ranikun/dev/shared/jwt/finance_reference_key` | `--json-key`를 주지 않는다 |
 
 - ②는 JSON 원문 자체가 키다. 공백, 줄바꿈, 필드 순서, 이스케이프 중 1바이트라도 다르면 core가 서명한 토큰을 gateway가 검증하지 못한다. 보기 좋게 다시 정리하거나 콘솔에 붙여 넣지 말고 도구로만 옮긴다.
-- core와 gateway를 차례로 바꾸는 동안 한쪽은 옛 비밀을, 다른 쪽은 새 파라미터를 읽는다. 둘의 원문이 같아야 안전하다. ①도 같다. 그래서 첫 서비스를 바꾸기 직전부터 마지막 서비스를 바꿀 때까지 옛 비밀도 새 파라미터도 고치지 않고, 서비스를 바꿀 때마다 ①과 ②를 모두 `compare`로 다시 확인한다.
-- platform 루트에서는 `dev_dual_auth.jwt_signing_key_secret_arn` 하나를 core와 gateway가 함께 쓴다(②). 이 값을 바꾸면 두 서비스의 설정이 같이 바뀐다. 그래서 core와 gateway가 모두 c 단계를 통과한 뒤에 바꾼다.
+- core와 gateway를 차례로 바꾸는 동안 한쪽은 옛 비밀을, 다른 쪽은 새 파라미터를 읽는다. 둘의 원문이 같아야 안전하다. ①도 같다. 되돌리면 다시 옛 비밀을 읽는다. 그래서 값을 옮긴 뒤로는, 옛 비밀을 읽는 곳이 하나라도 남아 있거나 h 단계(삭제 예약) 전이면 옛 비밀도 새 파라미터도 고치지 않는다. 서비스를 바꿀 때마다 ①과 ②를 모두 `compare`로 다시 확인한다.
+- platform 루트에서는 `dev_dual_auth.jwt_signing_key_secret_arn` 하나를 core와 gateway가 함께 쓴다(②). 이 값을 바꾸면 두 서비스의 설정이 같이 바뀐다. 그래서 ②는 5단계 gateway의 d에서 core와 함께 한 번에 바꾼다(한 번에 한 서비스만 바꾸는 원칙의 예외). core와 gateway가 모두 c 단계를 통과한 뒤에 한다. 4단계 core의 d에서는 ①만 바꾼다. e의 기동 확인은 두 서비스 모두에서 하고, 되돌릴 때도 이 값 하나를 되돌려 두 서비스를 함께 되돌린다.
+- core는 4단계가 끝나도 ②로 옛 비밀을 계속 읽는다. core의 옛 jwt 읽기 권한은 5단계에서 ②까지 바꾼 뒤에 뺀다(f).
 - 상한 입력(`ssm_parameter_names`)에는 core와 gateway는 ①과 ②를, carelog는 ①만 넣는다.
 - 키 교체와 두 방식을 하나로 합치는 일은 이번 범위가 아니다.
 
@@ -129,7 +130,7 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 | 3 | 확인 실패 | 한쪽이라도 읽지 못했거나, JSON 키가 없거나, 빈 값이다. 또는 암호화 키를 읽지 못했거나 기대한 키가 아니다. "같음"이 아니다 | 화면의 이유를 보고 권한, 이름, 암호화 키를 확인한다. 암호화 키가 다르면 멈추고 a 단계 되돌리기를 따른다. "아무것도 쓰지 않았다"가 나왔으면 `copy`를, 그 밖에는 `compare`를 다시 한다 |
 | 4 | (쓰기 실패 이유) | 이미 있는 이름이거나, 저장됐는지 알 수 없다 | `compare`로 확인한다 |
 
-- 도구가 막는 것: 허용 경로 밖 이름, 공용 DB 관리자 비밀, 기대와 다른 계정, 문자열이 아닌 값, 4096바이트 초과, NUL이나 CR(윈도 줄바꿈)이 있는 값, 기대와 다른 암호화 키, 2.13 미만 aws CLI, 이미 있는 이름 덮어쓰기, `set -x`, aws CLI의 `cli_history` 기록.
+- 도구가 막는 것: `finance_reference_key`로 끝나는 새 이름에 `--json-key`를 준 경우, 허용 경로 밖 이름, 공용 DB 관리자 비밀, 기대와 다른 계정, 문자열이 아닌 값, 4096바이트 초과, NUL이나 CR(윈도 줄바꿈)이 있는 값, 기대와 다른 암호화 키, 2.13 미만 aws CLI, 이미 있는 이름 덮어쓰기, `set -x`, aws CLI의 `cli_history` 기록.
 - 도구가 막지 못하는 것: 관리자 비밀의 내용이 다른 이름의 비밀에 들어 있는 경우. 이름으로만 판단한다.
 - 끝 줄바꿈도 값의 일부로 그대로 옮기고 비교한다.
 - 이전 중 값 교체 금지: 비교가 맞지 않는다고 값을 새로 발급하거나 회전하지 않는다.
@@ -137,7 +138,7 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 
 ## 단계 (RPL-636 0~7)
 
-각 단계 안의 서비스 절차는 아래 공통 절차 a~h를 따른다. 공통 절차에 멈출 조건과 되돌리기를 붙였다. 한 번에 한 서비스만 바꾼다.
+각 단계 안의 서비스 절차는 아래 공통 절차 a~h를 따른다. 공통 절차에 멈출 조건과 되돌리기를 붙였다. 한 번에 한 서비스만 바꾼다. 예외는 jwt의 ② 하나다(위 "jwt 비밀은 두 개로 옮긴다").
 
 ### 전체 순서
 
@@ -159,12 +160,19 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 
 ### 공통 절차 (서비스마다 반복)
 - a. 값 옮기기: 새 상한의 생성과 비교(순서 1, 2), 위 원칙과 읽기 주체 조사를 먼저 통과한 뒤 Owner가 도구의 `copy`를 실행한다. 멈출 조건: 종료 코드가 0이 아니다. 같은 이름이 이미 있으면(4) `compare`를 실행하고, "같음"일 때만 이어 간다. 전용 키를 선택했으면 `compare`에도 `--kms-key-id`를 준다. 덮어쓰지 않는다. 되돌리기: 이번에 새로 만든 파라미터만 아래 "확인용 자원 정리"대로 지운다. 전부터 있던 파라미터의 값이나 키가 다르면 지우지 말고 Owner에게 묻는다. 옛 비밀은 그대로다.
+  - a를 하기 전에 옛 비밀마다 자동 교체가 꺼져 있는지 확인한다. 켜져 있으면 전환 중에 옛 값만 바뀐다. 아래 명령은 교체 여부만 보여 주고 값과 ARN은 출력하지 않는다. 오류 문구에는 계정 정보가 섞일 수 있으니 PR이나 채팅에 붙이지 않는다.
+
+    ```bash
+    aws secretsmanager describe-secret --secret-id ranikun/dev/<옛 이름> --region ap-northeast-2 --query RotationEnabled --output json
+    ```
+
+  - `false`나 `null`이면 꺼져 있다. `true`이거나 명령이 실패하면 멈추고 Owner에게 묻는다. 교체 설정을 이 절차에서 바꾸지 않는다. 실제 설정은 아직 확인하지 못했다(UNKNOWN).
 - b. 값 비교: d 단계 직전에 도구의 `compare`를 다시 실행한다(전용 키면 `--kms-key-id` 포함). 값과 암호화 키를 함께 확인한다. 처음 실행 때는 `describe-parameters`의 `KeyId`가 어떤 표기로 나오는지 확인한다(값은 나오지 않는다). 도구는 기본 키를 `alias/aws/ssm`으로 기대하며, 실제 표기는 아직 확인하지 못했다(UNKNOWN). 표기가 달라 "확인 실패"가 나오면 넘어가지 말고 도구를 먼저 고친다. 멈출 조건: "같음"(종료 코드 0)이 아니다. "확인 실패"도 멈춘다. 되돌리기: 이번에 새로 만든 파라미터만 아래 "확인용 자원 정리"대로 지우고 a부터 다시 한다. 옛 비밀은 고치지 않는다. 서비스 설정은 아직 바뀌지 않았다.
 - c. 권한 상한 확인: 상한이 SSM 읽기를 막으면 서비스 기동이 실패한다. 그래서 서비스를 건드리기 전에 일회성 작업으로 먼저 확인한다. 자세한 방법은 상한 절차서의 마, 바 단계를 따른다.
   - c-1. 일회성 읽기 확인: 새 상한을 붙인 일회성 작업이 첫 파라미터 하나만 읽어 성공하는지 본다. 일회성 작업과 그 역할을 만드는 것도 별도 Owner 승인을 받는다. 값은 로그에 찍지 않는다. 정책 시뮬레이터 결과만으로 통과시키지 않는다. 멈출 조건: 권한 거부 또는 KMS 거부. 되돌리기: 아래 "확인용 자원 정리"를 따른다. 서비스는 아직 바뀌지 않았다.
   - c-2. 새 상한 연결: c-1이 성공한 뒤 서비스 하나에만 새 상한을 연결한다. 비밀은 아직 Secrets Manager에서 읽는다. 정상 시작, 헬스 체크, 로그인과 인증을 확인한다. 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패. 되돌리기: 역할의 상한을 옛 상한으로 되돌리고 새 배포를 낸다.
   - c-1과 c-2가 모두 성공하기 전에는 d로 가지 않는다.
-- d. 서비스 설정 전환: `secrets` 값을 옛 Secrets Manager 주소에서 SSM 주소로 바꾸고, 같은 PR에서 실행 역할 목록(`execution_secret_arns`)에도 같은 주소를 넣는다. JSON 키 접미사가 있던 참조는 키마다 만든 파라미터를, 접미사가 없던 참조는 원문 파라미터를 가리키게 한다. 멈출 조건: plan에 서비스 설정 외의 변화가 있다. 되돌리기: 옛 주소로 되돌리고 새 배포를 낸다. 옛 주소 형식은 모듈이 계속 받는다.
+- d. 서비스 설정 전환: `secrets` 값을 옛 Secrets Manager 주소에서 SSM 주소로 바꾸고, 같은 PR에서 실행 역할 목록(`execution_secret_arns`)에도 같은 주소를 넣는다. JSON 키 접미사가 있던 참조는 키마다 만든 파라미터를, 접미사가 없던 참조는 원문 파라미터를 가리키게 한다. jwt의 ②는 4단계 core가 아니라 5단계 gateway에서 바꾼다. 멈출 조건: plan에 서비스 설정 외의 변화가 있다. 되돌리기: 옛 주소로 되돌리고 새 배포를 낸다. 옛 주소 형식은 모듈이 계속 받는다.
 - e. 기동 확인: 서버를 켜서 정상 시작, 헬스 체크, 로그인과 인증(토큰 발급과 검증)을 확인한다. 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패. 되돌리기: d와 같다.
 - f. 옛 권한 제거: 서비스가 안정되면 옛 Secrets Manager 주소를 실행 역할 목록에서 뺀다. 멈출 조건: 같은 비밀을 아직 쓰는 서비스가 남아 있다. 되돌리기: 목록에 옛 주소를 다시 넣는다.
 - g. 관찰: Owner가 기간을 정한다. 권장 기준은 정상 로그인과 인증이 여러 번 확인된 뒤 7일 이상이다. 멈출 조건: 관찰 중 오류가 난다.
@@ -208,11 +216,11 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 - #11 `carelog/migrate-db`는 일회성 release 작업이라 이 단계의 범위 밖이다(Owner 확인).
 
 ### 4. Core·공용
-- 공통 절차 a~h를 core에 적용한다. 대상 비밀은 #1, #3, #4, #5다. #2 `shared-db-admin`은 여기서 옮기지 않는다.
+- 공통 절차 a~h를 core에 적용한다. 대상 비밀은 #1, #3, #4, #5다. #3 jwt는 ①만 바꾼다. #2 `shared-db-admin`은 여기서 옮기지 않는다.
 - #2 `shared-db-admin`은 어느 서비스에서도 SSM으로 옮기지 않는다. 서비스별 전용 DB 계정으로 바꿔 참조를 없애는 별도 작업이 끝나고 release 작업 `finance-runtime-db-role`도 바뀐 뒤에만 옛 비밀을 지울 수 있다. 그 전까지 Secrets Manager에 유지한다. Aurora 관리자 비밀 후보이므로 최종 유지 여부는 Owner가 정한다.
 
 ### 5. Gateway·공용
-- 공통 절차 a~h를 gateway에 적용한다. 대상 비밀은 #3, #5, #6, #8, #9다. cloudflared 토큰(#9)은 Tunnel 연결을 확인한다.
+- 공통 절차 a~h를 gateway에 적용한다. 대상 비밀은 #3, #5, #6, #8, #9다. #3 jwt는 ①과 ②를 바꾸며, ②는 core와 함께 한 번에 바뀐다. cloudflared 토큰(#9)은 Tunnel 연결을 확인한다.
 - 이 단계가 끝나야 #3, #5, #6, #8, #9의 옛 비밀을 지울 수 있다.
 
 ### 6. 깨우기
@@ -226,6 +234,7 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 
 모두 통과해야 옛 비밀 삭제 예약을 한다.
 - 저장소 전체 검색: 옛 주소가 Terraform, 작업 정의, 스크립트, 문서 어디에도 남아 있지 않은지 확인한다.
+- 저장소에 없는 실제 설정값: 저장소 검색으로는 커밋하지 않은 tfvars를 찾지 못한다. `shared-identity/jwt`를 지우기 전에는 실제 `dev_dual_auth.jwt_signing_key_secret_arn` 값이 `/ranikun/dev/shared/jwt/finance_reference_key`의 SSM 주소인지 확인한다. 주소를 PR이나 채팅에 붙이지 않는다.
 - 등록된 작업 정의: 리비전 목록에서 옛 주소를 가리키는 활성 리비전이 없는지 확인한다.
 - 일회성 release 작업: `environments/dev/release/platform/finance-runtime-db-role.tf`, `environments/dev/release/carelog/migrate.tf` 등 JSON 키 참조를 쓰는 작업을 확인한다.
 - CloudTrail: 옛 비밀에 대한 `GetSecretValue` 호출이 없는 기간을 확인한다. Owner가 기간을 정한다.
