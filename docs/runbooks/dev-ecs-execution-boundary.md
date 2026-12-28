@@ -105,8 +105,15 @@
 
 바. 서비스 하나에 새 상한 연결 (별도 Owner 승인, 비밀은 아직 Secrets Manager)
 - 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
-- 적용 경로(코드 기준, `.github/workflows/dev-terraform-apply.yml`·`terraform-validate.yml`):
-  - gateway, core: platform 루트 변경이므로 CI 경로다. 연결 PR을 dev에 병합하면 `dev-platform-plan`이 계획을 만들고, dev 푸시에서 `dev-infra-apply` 환경 승인을 거쳐 적용한다. 승인 게이트가 Owner 확인 지점이다. 관리자 로컬 apply가 아니다.
+- 적용 경로(코드 기준, `.github/workflows/dev-platform-plan.yml`·`dev-terraform-apply.yml`):
+  - gateway, core: 연결 값은 저장소 커밋이 아니다. 값은 GitHub 환경 secret `DEV_PLATFORM_TFVARS_JSON`에서 읽는다(`dev-platform-plan.yml`의 plan 단계). 실제 순서:
+    1. 운영 담당이 secret 값에 새 ARN을 넣는다(GitHub 환경 설정, 운영 세션 담당. secret은 다시 읽을 수 없으므로 원본을 가진 사람이 전체 값을 다시 넣는다).
+    2. 계획은 수동 실행이 없다. `environments/dev/platform/**` 등 정해진 경로가 바뀐 dev 푸시로만 시작한다. 그 푸시를 만든다(이 경로 변경이 없으면 계획이 시작되지 않는다).
+    3. 계획 결과가 의도한 변경 1건(해당 서비스 역할의 `permissions_boundary`)뿐인지 검토한다.
+    4. `dev-infra-apply` 환경 승인으로 적용한다(`dev-terraform-apply.yml`, dev 푸시에서만). 이 승인이 Owner 확인 지점이다.
+    5. 기동과 인증을 확인한다.
+    - 금지: `dev-pinned.tfvars`에 ARN을 커밋해 우회하지 않는다. 이 파일은 secret 뒤에 적용되어 preserve 객체 전체를 덮어쓴다.
+    - 되돌리기도 같은 경로다. secret의 옛 ARN을 다시 넣고 같은 푸시 경로로 계획·승인·적용한다.
   - carelog-api: carelog 루트는 CI 적용 대상이 아니므로 관리자 로컬 plan·apply다(Owner 승인 후).
   - 상한 root(`environments/dev/release-boundaries`)의 생성(가 단계)만 관리자 로컬 apply다.
   - 이 바 단계의 상한 ARN은 상한 root 출력(`ecs_execution_boundary_arns`)에서 받아 각 루트 입력에 넣는다.

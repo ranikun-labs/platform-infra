@@ -921,8 +921,9 @@ run "accept_gateway_sidecar_on_own_app_repository_once" {
   }
 }
 
-# Own-repository sidecar for core and carelog is allowed by the same rule, and the pull list keeps both ARNs once.
-run "accept_core_and_carelog_own_repository_as_additional_once" {
+# Own app repository listed as additional is allowed for carelog and core (the same rule as gateway), listed once.
+# core lists its own repository together with the trust-init repository; the pull list keeps two ARNs.
+run "accept_own_repository_as_additional_once_for_carelog_and_core" {
   command = plan
 
   variables {
@@ -937,7 +938,7 @@ run "accept_core_and_carelog_own_repository_as_additional_once" {
       }
       core = {
         ecr_repository_name             = "ranikun/platform/core"
-        additional_ecr_repository_names = ["ranikun/platform/core-trust-init"]
+        additional_ecr_repository_names = ["ranikun/platform/core", "ranikun/platform/core-trust-init"]
         log_group_name                  = "/ecs/ranikun-platform-dev-core"
         old_secret_arns                 = []
         ssm_parameter_names             = ["/ranikun/dev/core/claims"]
@@ -959,7 +960,12 @@ run "accept_core_and_carelog_own_repository_as_additional_once" {
 
   assert {
     condition     = length([for s in jsondecode(aws_iam_policy.ecs_execution["core"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource) == 2
-    error_message = "core: app + trust-init expected (2)."
+    error_message = "core: own app repository listed as additional must not duplicate; app + trust-init expected (2)."
+  }
+
+  assert {
+    condition     = contains([for s in jsondecode(aws_iam_policy.ecs_execution["core"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource, "arn:aws:ecr:ap-northeast-2:123456789012:repository/ranikun/platform/core")
+    error_message = "core: its own app repository ARN must be in the pull statement."
   }
 }
 
