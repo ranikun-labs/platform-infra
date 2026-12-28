@@ -12,6 +12,7 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 - 파라미터 이름은 `/`로 시작한다. 예: `/ranikun/dev/shared/<이름>`, `/ranikun/dev/<서비스>/<이름>`.
 - 값을 옮기는 동안 값 자체를 바꾸지 않는다(회전하지 않는다). 옮김과 회전을 한 번에 하지 않는다.
 - 값은 명령줄 인자, 채팅, PR, 이슈, Terraform state, 셸 기록에 남기지 않는다.
+- 값이 같다는 확인을 통과한 뒤에만 참조를 바꾼다. 값을 바꾸지 않으므로 순서는 로그인에 영향을 주지 않는다.
 - 여러 서비스가 함께 쓰는 서명 키는 발급하는 쪽과 검증하는 쪽을 같은 창에서 바꾸지 않는다. 검증 쪽을 먼저 새 주소로 바꾸고, 발급 쪽은 모든 검증 쪽이 바뀐 뒤에 바꾼다.
 
 ## 현재 상태 (읽기 전용 조회 결과, 값 제외)
@@ -28,7 +29,7 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 | # | 비밀 (생략 접두사 기준) | 사용 서비스·컨테이너 | 마지막 전환 단계 | 줄어드는 월 비용 |
 | --- | --- | --- | --- | --- |
 | 1 | `carelog/enrollment-service` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
-| 2 | `shared-db-admin` | finance-api 작업 정의 4(2), carelog-api(3), core(4) | 4 (Core·공용). Aurora 관리자 비밀 후보라 유지 여부를 Owner가 따로 정한다 | 0.40달러 (유지 시 0) |
+| 2 | `shared-db-admin` | finance-api 작업 정의 4(2), carelog-api(3), core(4), release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`은 Secrets Manager 주소만 받으므로 옛 비밀을 유지한다) | 옛 비밀 유지가 기본이다. finance는 전용 DB 계정(RPL-343)으로 참조를 없앤 뒤, core(4)·carelog-api(3)·release 작업이 모두 바뀌어야 지울 수 있다. Aurora 관리자 비밀 후보라 최종 유지 여부는 Owner가 정한다 | 0.40달러 (유지 시 0) |
 | 3 | `shared-identity/jwt` | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
 | 4 | `shared-identity/product-claims` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
 | 5 | `shared-identity/redis` | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
@@ -36,7 +37,7 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 | 7 | `carelog/enrollment-tls/server-bundle` | carelog-api의 tls-proxy 컨테이너(3) | 3 (Carelog). 크기 확인 필요(아래 참고) | 0.40달러 |
 | 8 | `finance/trusted-context` | finance-api(2), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
 | 9 | `cloudflare/tunnel-token` | gateway의 cloudflared 컨테이너(5) | 5 (Gateway·공용) | 0.40달러 |
-| 10 | `finance/db-runtime` | finance-api 작업 정의 5 (등록만 되고 서비스는 가리키지 않음) | 2 (Finance). 등록된 리비전 정리 후 | 0.40달러 |
+| 10 | `finance/db-runtime` | finance-api 작업 정의 5(등록만 되고 서비스는 가리키지 않음), release 작업 `finance-runtime-db-role`(`:48-53`, Secrets Manager 주소만 받는다) | 옛 비밀 유지. 등록 리비전 정리와 release 작업의 주소 전환 후에만 예약한다 | 0.40달러 |
 | 11 | `carelog/migrate-db` | carelog migrate 작업(일회성 release 작업, ECS 서비스 아님) | 별도 release 작업 전환 후(3 Carelog 범위 밖, Owner 확인) | 0.40달러 |
 
 - 비용은 비밀 1개가 삭제 예약까지 끝난 뒤에만 줄어든다. 삭제 예약 기간(최소 7일)에도 보관료가 나간다.
@@ -47,13 +48,14 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 
 SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계정 안에서 SSM을 거쳐 복호화할 수 있는 주체가 넓어질 수 있다. 읽기 전용 관리형 정책도 `ssm:Get*`를 포함할 수 있다. 그래서 값을 넣기 전에 다음을 확인한다.
 
-1. 계정 안에서 `ssm:GetParameter`, `ssm:GetParameters`, `ssm:Get*` 권한을 가진 역할과 사용자를 조사한다(IAM 정책 시뮬레이션 또는 정책 목록).
-2. 해당 경로를 읽을 필요가 없는 주체는 명시적 거부(Deny)를 먼저 적용한다.
-3. 1과 2가 정리되지 않으면 고객 관리형 KMS 키를 쓴다. 키 정책은 해당 실행 역할과 Owner만 허용하고, 키 ARN은 서비스의 `execution_kms_key_arns`에 넣는다.
+1. 조사: 계정 안에서 다음 액션 권한을 가진 역할과 사용자를 모두 찾는다(IAM 정책 목록과 정책 시뮬레이션). 대상 액션은 `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath`, `ssm:GetParameterHistory`와 `ssm:Get*` 전체다. 필요한 실행 역할은 조사 결과에서 제외한다.
+2. 거부 적용: 1에서 찾은 주체 중 이 경로를 읽을 필요가 없는 주체에 대해 `parameter/ranikun/dev/*` 자원의 위 액션을 명시적 거부(Deny)로 적용하고, 정책 시뮬레이션으로 적용됐는지 확인한다. 필요한 실행 역할은 거부 대상에서 제외한다.
+   - `GetParametersByPath`의 자원 단위(경로 ARN인지 파라미터 ARN인지)는 이 세션에서 확인하지 못했다(UNKNOWN). 확인 전에는 경로 전체와 파라미터 ARN 두 형태를 모두 거부 대상에 넣는다.
+3. 전용 키: 2를 확인할 수 없으면 고객 관리형 KMS 키를 쓴다. 키 정책은 해당 실행 역할과 Owner만 허용하고, 키 ARN은 서비스의 `execution_kms_key_arns`에 넣는다. 전용 키가 적용됐는지 확인한다.
 
-- 추천: 기본 키 + 읽기 주체 정리. 추가 비용이 없다.
-- 고객 관리형 키: 키당 월 요금이 든다. 제시된 값은 1달러/월이며 공식 가격 페이지 확인은 UNKNOWN이다. 읽기 주체를 정리할 수 없을 때만 쓴다.
-- 멈출 조건: 1~3 중 하나가 확인되기 전에는 값을 넣지 않는다.
+- 추천: 기본 키 + 읽기 주체 정리(2). 추가 비용이 없다.
+- 고객 관리형 키(3): 키당 월 요금이 든다. 제시된 값은 1달러/월이며 공식 가격 페이지 확인은 UNKNOWN이다. 읽기 주체를 정리할 수 없을 때만 쓴다.
+- 멈출 조건: 조사 완료만으로는 통과하지 않는다. (1 조사 완료 그리고 2 불필요한 주체의 거부 적용 확인) 또는 (1 조사 완료 그리고 3 전용 키 적용 확인) 둘 중 하나가 확인되기 전에는 값을 넣지 않는다.
 - 되돌리기: 해당 없음(값을 넣기 전이다).
 
 ## 크기 확인 (SSM Standard 값은 1개당 4KB까지)
@@ -65,8 +67,13 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 ## 값 비교 방법 (값을 출력하지 않는다)
 
 - JSON 키로 읽는 비밀은 해당 키만 꺼내서 비교한다. 나머지 키는 비교하지 않는다.
-- 값은 파이프로만 흘린다. 명령줄 인자, 환경 변수, 일반 파일에 두지 않는다. 임시 파일이 꼭 필요하면 `umask 077`로 만들고 `/dev/shm` 아래에 두며 쓰고 바로 지운다.
-- 양쪽을 같은 방식으로 뽑아서 SHA-256 해시 앞 12자리만 비교한다.
+- 값은 파이프로만 흘린다. 명령줄 인자, 환경 변수, 일반 파일에 두지 않는다.
+- 비교 형태(값과 해시는 화면, PR, 채팅, 기록에 남기지 않는다. 결과는 "같음" 또는 "다름"만 출력한다):
+  - 옛 쪽: `aws secretsmanager get-secret-value --secret-id <옛 이름> --query SecretString --output text | jq -r .<키> | sha256sum`
+  - 새 쪽: `aws ssm get-parameter --with-decryption --name <새 이름> --query Parameter.Value --output text | sha256sum`
+  - 두 해시를 비교해 "같음" 또는 "다름"만 낸다. JSON 키가 없는 비밀은 `jq` 단계를 뺀다.
+- 입력(a 단계)은 표준 입력으로 넘긴다. 예: `aws ssm put-parameter --type SecureString --name <주소> --value file:///dev/stdin`. 이 형태가 실제로 동작하는지는 이 세션에서 확인하지 못했다(UNKNOWN). 확인하지 못하면 아래 대안을 쓴다.
+- 대안: 임시 파일을 `umask 077`로 `/dev/shm` 아래에 만들고, 값을 넣은 뒤 바로 지운다. 어떤 방식이든 값을 명령 인자로 넘기지 않는다.
 - 줄바꿈 차이로 해시가 달라질 수 있다. 달라지면 값이 다른지 먼저 의심하지 말고, 두 쪽의 출력 형식(끝 줄바꿈 포함 여부)을 맞춰 다시 비교한다. 형식을 맞춰도 다르면 멈춘다.
 - 이전 중 값 교체 금지: 비교가 맞지 않는다고 값을 새로 발급하거나 회전하지 않는다.
 
@@ -84,8 +91,10 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 - g. 관찰: Owner가 기간을 정한다. 권장 기준은 정상 로그인과 인증이 여러 번 확인된 뒤 7일 이상이다. 멈출 조건: 관찰 중 오류가 난다.
 - h. 옛 비밀 삭제 예약(별도 Owner 승인): 아래 "삭제 예약 전 확인"을 모두 통과한 뒤, 최소 7일 복구 기간을 둔 예약만 한다. 즉시 삭제는 하지 않는다. 되돌리기: 예약 기간 안에 취소한다.
 
-### 0. Finance 계정 확인
+### 0. Finance 계정 확인과 선행 조건
 - 확인: 대상 계정과 리전이 DEV인지 확인한다. 이번 전환은 DEV 계정에서만 한다.
+- 선행 조건: Finance의 `shared-db-admin` 참조는 RPL-343 Finance 전용 DB 계정(`finance/db-runtime`)으로 바꿔 없앤다. SSM으로 옮기지 않는다. 이 전환이 끝나기 전에는 Finance 단계로 넘어가지 않는다.
+- 0단계의 "읽기 주체 조사"(위 절)가 통과해야 값을 넣을 수 있다.
 - 멈출 조건: 계정이나 리전이 다르다.
 - 되돌리기: 해당 없음.
 
@@ -95,9 +104,13 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 - 되돌리기: 해당 없음(조사 단계다).
 
 ### 2. Finance
-- 공통 절차 a~h를 finance-api에 적용한다. 대상 비밀은 #8 `finance/trusted-context`(단계 5에서 gateway 전환까지 끝나야 옛 비밀을 지운다)와 #2 `shared-db-admin`의 finance 작업 정의 4 참조다.
+- Finance의 `shared-db-admin` 참조는 SSM으로 옮기지 않는다. 공용 관리자 비밀을 옮기는 대신, RPL-343의 Finance 전용 DB 계정(`finance/db-runtime`)으로 바꿔 그 참조 자체를 없앤다. 이 전환이 이 단계의 선행 조건이다.
+- 다른 이름의 SSM 파라미터로 `shared-db-admin` 내용을 복제해 만들지 않는다.
+- `environments/dev/finance/variables.tf:77-79, 100`의 차단 규칙은 그대로 둔다.
+- 사용처가 모두 없어지기 전에는 `shared-db-admin`을 Secrets Manager에 유지한다.
+- 공통 절차 a~h는 finance-api의 #8 `finance/trusted-context` 전환에 적용한다(단계 5의 gateway 전환까지 끝나야 옛 비밀을 지운다).
 - finance 상한: `environments/dev/finance-bootstrap/main.tf:71-76`에 `ssm:GetParameters` 문장이 있다(PR 152, 기본 빈 목록). dev 브랜치에 병합되어 있다. 라이브 상한에 적용되었는지는 확인 필요(UNKNOWN). 적용 여부를 확인하기 전에는 finance에 SSM 주소를 넣지 않는다.
-- 등록만 된 작업 정의 5(#10 `finance/db-runtime`)는 리비전을 정리한 뒤 옛 비밀을 예약한다.
+- 등록만 된 작업 정의 5(#10 `finance/db-runtime`)는 리비전을 정리하고, release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`)이 옛 주소를 받지 않게 한 뒤에만 옛 비밀을 예약한다.
 
 ### 3. Carelog
 - 공통 절차 a~h를 carelog-api에 적용한다. 대상 비밀은 #1, #2, #3, #4, #5, #6, #7이다. 단, #7 `server-bundle`은 크기 확인이 끝나야 한다.
@@ -105,7 +118,7 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 
 ### 4. Core·공용
 - 공통 절차 a~h를 core에 적용한다. 대상 비밀은 #1, #2, #3, #4, #5다.
-- #2 `shared-db-admin`은 core, carelog-api, finance 작업 정의 4 모두가 옮겨진 뒤에야 옛 비밀을 지울 수 있다. Aurora 관리자 비밀 후보이므로 유지 여부를 Owner가 따로 정한다.
+- #2 `shared-db-admin`은 core·carelog-api의 전환, finance 전용 계정 전환(참조 제거), release 작업 `finance-runtime-db-role`의 전환이 모두 끝난 뒤에야 옛 비밀을 지울 수 있다. Aurora 관리자 비밀 후보이므로 유지 여부를 Owner가 따로 정한다.
 
 ### 5. Gateway·공용
 - 공통 절차 a~h를 gateway에 적용한다. 대상 비밀은 #3, #5, #6, #8, #9다. cloudflared 토큰(#9)은 Tunnel 연결을 확인한다.
