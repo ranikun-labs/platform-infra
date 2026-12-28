@@ -19,7 +19,8 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "dev-ssm-secret-copy.sh"
 ACCOUNT = "111122223333"
 OLD = "ranikun/dev/shared-identity/jwt"
-NEW = "/ranikun/dev/shared/jwt"
+NEW = "/ranikun/dev/shared/jwt/signing_key"
+NEW_WHOLE = "/ranikun/dev/shared/jwt/finance_reference_key"  # the whole secret text, not one JSON key
 VALUE = "fake-value-Zx81"
 DEFAULT_KEY = "alias/aws/ssm"
 KEY_ID = "00000000-1111-2222-3333-444444444444"
@@ -107,8 +108,9 @@ elif op == "put-parameter":
     if "--no-overwrite" in argv and os.path.exists(root + "/param.json"):
         sys.stderr.write("\\nAn error occurred (ParameterAlreadyExists) when calling the PutParameter operation: exists\\n")
         sys.exit(254)
-    json.dump({{"Type": arg("--type"), "Value": state.get("store_as", value),
-               "KeyId": arg("--key-id") if "--key-id" in argv else "alias/aws/ssm"}}, open(root + "/param.json", "w"))
+    with open(root + "/param.json", "w") as f:  # closed here, so a failed write (full disk) fails the stub
+        json.dump({{"Type": arg("--type"), "Value": state.get("store_as", value),
+                   "KeyId": arg("--key-id") if "--key-id" in argv else "alias/aws/ssm"}}, f)
     out(state.get("put_response", {{"Version": 1, "Tier": arg("--tier")}}))
 else:
     sys.exit(99)
@@ -188,6 +190,35 @@ class DevSsmSecretCopyTest(unittest.TestCase):
         secret = json.dumps({"signing.key": "only-this-한\n", "other": "not-this-one"})
         self.assert_result(self.run_tool("copy", "--json-key", "signing.key", old_value=secret), 0, "같음")
         self.assertEqual(self.stored(), "only-this-한\n")
+
+    # Two references read the whole jwt secret text as the key, so any re-formatting of the JSON would break tokens.
+    WHOLE_TEXTS = (
+        '{"signing_key":"fake-key-one","other":"x"}',
+        ' { "signing_key" : "fake-key-two" ,\n\t"other":"a\\/b\\u0041\\n\\"q\\"" }\n\n',
+        '{"z":"fake-한-🔑","a":1.0,"a":1e2,"big":12345678901234567890}\n',
+    )
+
+    def test_whole_json_secret_is_copied_byte_for_byte(self):
+        for text in self.WHOLE_TEXTS:
+            with self.subTest(text=text):
+                self.assert_result(self.run_tool(old_value=text, new=NEW_WHOLE), 0, "같음")
+                self.assertEqual(self.stored().encode(), text.encode())
+
+    def test_whole_json_secret_size_counts_the_whole_text(self):
+        for size, code, word in ((4096, 0, "같음"), (4097, 2, "")):
+            text = '{"signing_key":"fake-key-one","pad":"'
+            text += "p" * (size - len(text) - 2) + '"}'
+            self.assertEqual(len(text.encode()), size)
+            self.assert_result(self.run_tool(old_value=text, new=NEW_WHOLE), code, word)
+        self.assert_nothing_written()
+
+    def test_compare_whole_json_secret_is_exact(self):
+        for text in self.WHOLE_TEXTS:
+            field = json.loads(text).get("signing_key", "fake-field")
+            for other in (json.dumps(json.loads(text)), text + "\n", " " + text, text[:-1], field):
+                with self.subTest(text=text, other=other):
+                    param = {"Type": "SecureString", "Value": other}
+                    self.assert_result(self.run_tool("compare", old_value=text, new=NEW_WHOLE, param=param), 1, "다름")
 
     def test_bad_source_values_are_never_stored(self):
         keyed = {"missing": {"other": "x"}, "null": {"k": None}, "number": {"k": 7}, "object": {"k": {"a": "b"}},
