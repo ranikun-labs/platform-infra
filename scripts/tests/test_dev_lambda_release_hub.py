@@ -74,6 +74,10 @@ sys.exit(resp.get("rc", 0))
 
 GH_STUB = """#!{python}
 import json, os, sys
+if any("/compare/" in a for a in sys.argv[1:]):
+    # Descendant check (RPL-647): scripted status, not the dev-tip sequence.
+    sys.stdout.write(os.environ.get("FAKE_GH_COMPARE", "ahead") + "\\n")
+    sys.exit(0)
 with open(os.environ["FAKE_GH_SEQ"]) as f:
     seq = json.load(f)
 state = os.environ["FAKE_GH_STATE"]
@@ -151,6 +155,10 @@ class HubReleaseTest(unittest.TestCase):
         return env
 
     def run_script(self, name, script, **env_extra):
+        # RPL-647 fixture: the configuration read (fingerprint) answers with the same settings unless a test overrides it.
+        cfg = json.dumps({"Environment": {"Variables": {"FEATURE_FLAG": "on"}}, "MemorySize": 256,
+                          "Timeout": 10, "Runtime": "java21", "Handler": "app.Handler"})
+        script.setdefault("lambda get-function-configuration", [{"out": cfg, "rc": 0, "err": ""}])
         self.script_file.write_text(json.dumps(script))
         self.state.unlink(missing_ok=True)
         self.gh_state.unlink(missing_ok=True)
