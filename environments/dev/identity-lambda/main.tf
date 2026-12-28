@@ -452,6 +452,11 @@ resource "aws_lambda_function" "identity" {
       condition     = !var.document_hub_account_check_enabled || var.dev_ai_auth.enabled
       error_message = "document_hub_account_check_enabled needs dev_ai_auth.enabled = true (the check uses the Dev AI token verification)."
     }
+
+    # Code belongs to the release tool (docs/dev-lambda-release.md 12.8), not to this root. Without this, the next plan
+    # after a release would point the function back at the artifact in the variables (old code, old version).
+    # Environment, role, memory, timeout and reserved concurrency stay managed here.
+    ignore_changes = [filename, s3_bucket, s3_key, source_code_hash]
   }
 
   depends_on = [
@@ -468,6 +473,11 @@ resource "aws_lambda_alias" "live" {
   name             = local.alias_name
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
+
+  # The release tool moves live between published versions and rolls it back. A plan must not move it back (12.8).
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 # Document hub account check (RPL-633). Only the document hub role invokes it, by its own policy. No API route and no resource
@@ -477,6 +487,11 @@ resource "aws_lambda_alias" "document_hub" {
   name             = "document-hub"
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
+
+  # The release tool moves document-hub between published versions (docs/dev-lambda-release.md 12.7, 12.8). A plan must not move it back.
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 # ---- API Gateway: new integration and routes on the existing HTTP API. Payload 1.0 matches the AwsProxyRequest handler.
