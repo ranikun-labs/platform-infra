@@ -74,7 +74,7 @@ locals {
     PLATFORM_GATEWAY_AUTH_URI        = "http://${var.name_prefix}-core.${var.namespace_name}:8081"
   })
   gateway_container_secrets   = merge(var.gateway_runtime.secrets, local.gateway_dual_secrets)
-  gateway_container_execution = setunion(var.gateway_runtime.execution_secret_arns, toset(values(local.gateway_dual_secrets)))
+  gateway_container_execution = setunion(var.gateway_runtime.execution_secret_arns, toset(values(local.gateway_dual_secrets)), local.gateway_execution_ssm_arns)
   # Migrations run separately from app start. The release workflow requires this explicit non-secret value on the active TD.
   # Literal map is last, so it overrides any core_runtime.environment value.
   core_container_environment = merge(var.core_runtime.environment, local.core_dual_env, local.core_truststore_env, { PLATFORM_CORE_PORT = "8081", SPRING_FLYWAY_ENABLED = "false" })
@@ -130,7 +130,7 @@ module "gateway" {
   additional_containers                 = var.gateway_additional_containers
   additional_ecr_repository_arns        = var.gateway_additional_ecr_repository_arns
   depends_on                            = [aws_lb_listener.https]
-  execution_permissions_boundary_arn    = var.gateway_preserve.execution_permissions_boundary_arn
+  execution_permissions_boundary_arn    = local.gateway_execution_boundary_arn
   task_permissions_boundary_arn         = var.gateway_preserve.task_permissions_boundary_arn
   assume_role_source_conditions         = var.gateway_preserve.assume_role_source_conditions
   service_discovery_custom_health_check = var.gateway_preserve.service_discovery_custom_health_check
