@@ -14,14 +14,8 @@
 # No write action, no delete, no table administration, no other table. The scheduler role may invoke this one function.
 
 locals {
-  table_arn     = "arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/%s"
-  status_arn    = format(local.table_arn, var.account_status_table_name)
-  hub_arn       = format(local.table_arn, var.document_hub_table_name)
-  ssm_arn       = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/account-status-table"
-  log_group     = "/aws/lambda/${var.name}"
-  log_arn       = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
-  function_arn  = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${var.name}"
   handler       = "dev_ai_withdrawal_deadline_check.handler"
+  log_group     = "/aws/lambda/${var.name}"
   schedule_name = "${var.name}-daily"
 
   # Metric names are fixed by the tool (EMF lines). Namespace and names must match exactly.
@@ -30,67 +24,6 @@ locals {
   assume_lambda = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
-  })
-
-  # Attribute lists: the tool's ProjectionExpression for each call. Keys (accountId; pk, sk) are included.
-  status_attributes = ["accountId", "accountStatus", "withdrawnAt"]
-  hub_attributes    = ["pk", "sk", "type", "schemaVersion", "status"]
-
-  read_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "AccountStatusScanProjection"
-        Effect   = "Allow"
-        Action   = ["dynamodb:Scan"]
-        Resource = [local.status_arn]
-        Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = local.status_attributes }
-        }
-      },
-      {
-        Sid      = "DocumentHubDescribe"
-        Effect   = "Allow"
-        Action   = ["dynamodb:DescribeTable"]
-        Resource = [local.hub_arn]
-      },
-      {
-        Sid      = "DocumentHubQueryProjection"
-        Effect   = "Allow"
-        Action   = ["dynamodb:Query"]
-        Resource = [local.hub_arn]
-        Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = local.hub_attributes }
-          "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
-        }
-      },
-      {
-        Sid      = "DevAiGrantStatusTableName"
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter"]
-        Resource = [local.ssm_arn]
-      },
-    ]
-  })
-
-  logs_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid      = "OwnLogGroupOnly"
-      Effect   = "Allow"
-      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-      Resource = ["${local.log_arn}:*"]
-    }]
-  })
-
-  scheduler_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid      = "InvokeThisFunctionOnly"
-      Effect   = "Allow"
-      Action   = ["lambda:InvokeFunction"]
-      Resource = [local.function_arn]
-    }]
   })
 
   assume_scheduler = jsonencode({
@@ -104,6 +37,17 @@ locals {
   })
 }
 
+# Statements live in modules/withdrawal-check-policy (shared with the boundary in environments/dev/release-boundaries).
+module "policy" {
+  source = "../withdrawal-check-policy"
+
+  aws_region                = var.aws_region
+  aws_account_id            = var.aws_account_id
+  function_name             = var.name
+  account_status_table_name = var.account_status_table_name
+  document_hub_table_name   = var.document_hub_table_name
+}
+
 # ---- Function role (read-only, under the caller's boundary)
 resource "aws_iam_role" "check" {
   name                 = "${var.name}-exec"
@@ -115,13 +59,13 @@ resource "aws_iam_role" "check" {
 resource "aws_iam_role_policy" "read" {
   name   = "read-withdrawal-state"
   role   = aws_iam_role.check.id
-  policy = local.read_policy
+  policy = module.policy.read_policy_json
 }
 
 resource "aws_iam_role_policy" "logs" {
   name   = "logs"
   role   = aws_iam_role.check.id
-  policy = local.logs_policy
+  policy = module.policy.logs_policy_json
 }
 
 resource "aws_cloudwatch_log_group" "check" {
@@ -171,17 +115,18 @@ resource "aws_lambda_function_event_invoke_config" "check" {
 
 # ---- Daily schedule (EventBridge Scheduler). UTC, no flexible window: the start time is exact.
 resource "aws_iam_role" "scheduler" {
-  count              = var.schedule_enabled ? 1 : 0
-  name               = "${var.name}-scheduler"
-  assume_role_policy = local.assume_scheduler
-  tags               = var.tags
+  count                = var.schedule_enabled ? 1 : 0
+  name                 = "${var.name}-scheduler"
+  assume_role_policy   = local.assume_scheduler
+  permissions_boundary = var.scheduler_permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy" "scheduler_invoke" {
   count  = var.schedule_enabled ? 1 : 0
   name   = "invoke-withdrawal-check"
   role   = aws_iam_role.scheduler[0].id
-  policy = local.scheduler_policy
+  policy = module.policy.scheduler_policy_json
 }
 
 resource "aws_scheduler_schedule" "daily" {

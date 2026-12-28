@@ -11,7 +11,7 @@
 
 | 항목 | 확인 방법 | 없으면 |
 |---|---|---|
-| 권한 상한 역할(`/dev-boundary/...`) | release-boundaries 루트에 이 함수 전용 경계가 있고, 아래 "권한" 표의 동작만 허용하는지 확인 | 켜지 않는다. 입력 `withdrawal_check_permissions_boundary_arn`은 필수다 |
+| 권한 상한 두 개(`/dev-boundary/dev-platform-withdrawal-check`, `.../dev-platform-withdrawal-check-scheduler`) | release-boundaries 루트(`withdrawal-check-boundary.tf`)를 관리자가 로컬에서 적용해 만든다. 내용은 공용 모듈 `modules/withdrawal-check-policy`에서 온다 | 켜지 않는다. 입력 `withdrawal_check_permissions_boundary_arn`과 `withdrawal_check_scheduler_permissions_boundary_arn`은 필수다 |
 | 배포 ZIP | 두 스크립트가 ZIP 최상위에 평평하게 들어 있는지 확인. S3 버킷·키·객체 버전·base64 SHA-256 확인 | 켜지 않는다. 네 입력 모두 필수다 |
 | SSM 값 | `/dev/platform/devai-grant/account-status-table` 값이 `dev-platform-account-status`인지 확인. 이 파라미터는 platform 루트의 devai-grant 스위치가 켜져 있어야 생긴다 | 도구가 시작하지 않는다(설정 오류, 종료 코드 2) |
 | 동시 실행 예약 | 계정의 예약되지 않은 동시 실행 풀이 예약 1개를 뺀 뒤에도 Lambda 최소치를 지키는지 확인 | apply가 막힌다. 결과는 UNKNOWN(이 저장소에서 확인하지 않았다) |
@@ -26,10 +26,12 @@ ZIP 진입점 계약:
 ## 2. 켜는 순서
 
 1. 준비 표를 모두 채운다. ZIP 버전·해시를 PR 본문에 적는다(코드에는 고정하지 않는다).
-2. `withdrawal_check_enabled = true`만 켜서 apply한다. 일정은 아직 없다. Owner 승인 필요.
-3. 첫 실행을 손으로 한다(아래 3절). 결과 확인 뒤에만 다음 단계로 간다.
-4. `withdrawal_check_schedule_enabled = true`로 apply한다. 매일 12:00 UTC(한국 시간 21:00)에 실행된다.
-5. 첫 예약 실행 뒤 Completed 지표와 로그 한 줄을 확인한다.
+2. 권한 상한을 만든다(Owner Gate, 관리자 로컬 apply, CI는 이 루트를 적용하지 않는다). `environments/dev/release-boundaries`에서 `withdrawal_check_boundary_enabled = true`와 `withdrawal_check_scheduler_boundary_enabled = true`로 apply한다. 두 상한은 `prevent_destroy`다.
+3. 출력 `withdrawal_check_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_check_permissions_boundary_arn`에, 출력 `withdrawal_check_scheduler_boundary_arn`을 `withdrawal_check_scheduler_permissions_boundary_arn`에 넣는다.
+4. `withdrawal_check_enabled = true`만 켜서 apply한다(document-hub 루트). 일정은 아직 없다. Owner 승인 필요.
+5. 첫 실행을 손으로 한다(아래 3절). 결과 확인 뒤에만 다음 단계로 간다.
+6. `withdrawal_check_schedule_enabled = true`로 apply한다. 매일 12:00 UTC(한국 시간 21:00)에 실행된다. 켜는 날의 규칙은 아래 "완료 없음 경보의 첫날"을 따른다.
+7. 첫 예약 실행 뒤 Completed 지표와 로그 한 줄을 확인한다.
 
 ## 3. 첫 실행 확인
 
@@ -56,6 +58,13 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 경보 기간의 근거: 실행은 매일 12:00 UTC에 고정 시각으로 한다(유연 구간 없음). 평가 기간은 UTC 하루(86400초)다. 실행 한 번이 하루 기간 한 칸에 정확히 들어가고, 실행과 기간 경계 사이는 12시간이라 실행이 늦어져도 다음 기간으로 넘어가지 않는다. 결과 경보는 하루 기간이 끝나는 UTC 00:00(한국 시간 09:00)에 판정되므로, 문제는 실행 뒤 약 12시간 안에 보인다. 빠른 신호는 Errors 경보다.
 
 재시도 영향: 자동 재시도는 0이다(함수 비동기 호출과 일정 모두). 재시도가 있어도 Errors는 Sum이고 Completed는 Sum이라 판정은 같다. Overdue·Unreadable·DueSoon은 Maximum이라 같은 값이 두 번 나와도 결과가 같다.
+
+### 완료 없음 경보의 첫날 (completed-missing)
+
+- 거짓 경보가 날 수 있는 경우: 일정을 12:00 UTC 뒤에 켜면, 켠 날의 UTC 하루 기간 안에 예약 실행이 없다. 그 기간이 끝나는 00:00 UTC에 "데이터 없음 = 경보"로 판정되어 한 번 울릴 수 있다. 설계 규칙으로 막는다: 일정은 12:00 UTC 전에 켜거나, 켠 날 손 실행(3절)으로 같은 기간에 Completed를 하나 남긴다.
+- 빈 지표가 하루를 넘겼을 때: 기간마다 "데이터 없음 = 경보"로 판정되므로 경보 상태는 실행이 다시 Completed를 남긴 기간이 판정될 때까지 ALARM으로 남는다. 알림은 상태가 바뀔 때 가는 것이 기본이라 날마다 같은 알림이 반복되지는 않는다고 본다.
+- 확인하지 못한 것(UNKNOWN): CloudWatch가 켠 직후 기간을 어떻게 평가하는지, 빈 기간 알림이 반복되는지는 AWS에서 확인하지 않았다(AWS 호출 금지). 켜기 전 시험 계정 또는 손 실행 한 번으로 확인한다.
+- 일정을 끄면 이 경보도 같은 스위치로 함께 사라진다.
 
 ## 5. 되돌리기
 
@@ -96,8 +105,9 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
   - 일정 역할, 함수 호출(한 달 약 30회), 로그 적재: 소액(UNKNOWN, 로그량 미측정).
   - 상태 표 Scan과 허브 Query 비용: UNKNOWN(위 두 항목).
 
-## 9. 알려진 한계
+## 9. 결정과 알려진 한계
 
+- 결정(확정): 종료 코드 10(기한 넘긴 계정 있음)은 Lambda 실패로 올리지 않는다. 호출은 성공이고 Overdue 경보가 잡는다. 실패로 올리면 Errors 경보와 섞여 원인 구분이 어렵다.
 - 기한 판정 자체(7일, 닫힘 표시 등)는 도구 쪽 계약이다. 이 실행서는 법률 확인 전 잠정값을 바꾸지 않는다.
 - 경계 역할과 ZIP 빌드는 이 PR 밖이다. 켜기 전에 준비 표의 항목을 채운다.
 - 자동 재시도 0이므로 일시 실패는 다음 날에야 다시 확인된다. Errors 경보가 울리면 손 실행으로 한 번 다시 확인할 수 있다(횟수 제한: 하루 한 번).

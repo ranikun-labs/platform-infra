@@ -50,6 +50,7 @@ output "summary" {
     }
     retry_attempts      = aws_lambda_function_event_invoke_config.check.maximum_retry_attempts
     role_boundary       = aws_iam_role.check.permissions_boundary
+    scheduler_boundary  = one(aws_iam_role.scheduler[*].permissions_boundary)
     log_group           = aws_cloudwatch_log_group.check.name
     log_retention_days  = aws_cloudwatch_log_group.check.retention_in_days
     schedule_name       = one(aws_scheduler_schedule.daily[*].name)

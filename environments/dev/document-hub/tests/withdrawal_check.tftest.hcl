@@ -2,21 +2,22 @@
 mock_provider "aws" {}
 
 variables {
-  aws_account_id                             = "111122223333"
-  max_write_request_units                    = 100
-  max_read_request_units                     = 50
-  permissions_boundary_arn                   = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub"
-  lambda_handler                             = "example.Handler::handleRequest"
-  lambda_s3_bucket                           = "artifact-bucket"
-  lambda_s3_key                              = "document-hub/app.zip"
-  lambda_source_code_hash                    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-  reserved_concurrency                       = 5
-  alarm_topic_arns                           = ["arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"]
-  withdrawal_check_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-check"
-  withdrawal_check_package_s3_bucket         = "artifact-bucket"
-  withdrawal_check_package_s3_key            = "withdrawal-check/tools.zip"
-  withdrawal_check_package_s3_object_version = "3VersionIdExample"
-  withdrawal_check_package_source_code_hash  = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+  aws_account_id                                      = "111122223333"
+  max_write_request_units                             = 100
+  max_read_request_units                              = 50
+  permissions_boundary_arn                            = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub"
+  lambda_handler                                      = "example.Handler::handleRequest"
+  lambda_s3_bucket                                    = "artifact-bucket"
+  lambda_s3_key                                       = "document-hub/app.zip"
+  lambda_source_code_hash                             = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  reserved_concurrency                                = 5
+  alarm_topic_arns                                    = ["arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"]
+  withdrawal_check_permissions_boundary_arn           = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-check"
+  withdrawal_check_package_s3_bucket                  = "artifact-bucket"
+  withdrawal_check_package_s3_key                     = "withdrawal-check/tools.zip"
+  withdrawal_check_package_s3_object_version          = "3VersionIdExample"
+  withdrawal_check_package_source_code_hash           = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+  withdrawal_check_scheduler_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-check-scheduler"
 }
 
 # ---- Off: nothing is created, and no output shows a resource.
@@ -140,6 +141,31 @@ run "enabled_with_schedule" {
   assert {
     condition     = length(output.withdrawal_check_summary.alarms) == 5 && output.withdrawal_check_summary.alarms["completed-missing"].metric == "WithdrawalCheckCompleted" && output.withdrawal_check_summary.alarms["completed-missing"].missing == "breaching" && output.withdrawal_check_summary.alarms["completed-missing"].statistic == "Sum" && output.withdrawal_check_summary.alarms["completed-missing"].period == 86400 && output.withdrawal_check_summary.alarms["completed-missing"].operator == "LessThanThreshold"
     error_message = "Missing Completed must alarm: Sum below 1 over one UTC day, missing data counts as breaching."
+  }
+}
+
+run "schedule_without_scheduler_boundary_is_refused" {
+  command         = plan
+  expect_failures = [var.withdrawal_check_scheduler_permissions_boundary_arn]
+
+  variables {
+    withdrawal_check_enabled                            = true
+    withdrawal_check_schedule_enabled                   = true
+    withdrawal_check_scheduler_permissions_boundary_arn = null
+  }
+}
+
+run "scheduler_role_uses_its_own_boundary" {
+  command = plan
+
+  variables {
+    withdrawal_check_enabled          = true
+    withdrawal_check_schedule_enabled = true
+  }
+
+  assert {
+    condition     = output.withdrawal_check_summary.scheduler_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-check-scheduler" && output.withdrawal_check_summary.role_boundary != output.withdrawal_check_summary.scheduler_boundary
+    error_message = "The scheduler role needs its own ceiling, not the function's."
   }
 }
 
