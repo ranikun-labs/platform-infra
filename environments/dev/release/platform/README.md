@@ -199,3 +199,107 @@
 - `terraform fmt`·`validate`·`test`: 이 환경에 terraform 바이너리가 없어 NOT_RUN이다 (설치하지 않음). CI 체크에서 확인한다.
 - `tests/core-db-gate-repro.sh` (로컬 PostgreSQL 16, 임시 클러스터, RPL-548 이 HEAD): 게이트 8개 시나리오 기대와 일치, narrow 출력이 승인 두 조회 결과만 보여줌, wide 상태·세션·잠금 시나리오 전부 일치 (mismatches 0).
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
+
+## Identity DB V4~V6 점검·적용 (RPL-548, `identity-db-task.tf`·`identity-db-task.sh`)
+목적: DEV Core Identity DB에 V4~V6(계정 상태, dev AI 접근 열, shared_signup 표)을 **사람이 승인한 뒤에만** 적용한다. 자동 배포 게이트가 막고 있는 DB 변경을 한 번짜리 작업으로 옮긴 것이다. 이 PR은 코드·시험·절차만 만든다. 실행하지 않는다.
+
+### 현재 가능한 일과 아닌 일
+- 가능: 기본 꺼짐 태스크 정의 1개를 만든다. `check`는 컨테이너 1개, `migrate`는 컨테이너 3개(pre → Flyway → post)다.
+- 아님: 이 PR로 DB에 아무것도 적용되지 않는다. 자원 생성(`RunTask`), 서비스, 일정, IAM 역할, 보안그룹, DB 사용자, 비밀값은 만들지 않는다.
+
+### 입력 (`identity_db_task`, sensitive, 기본 `action = ""` → 자원 0)
+- `action`: `""`(끔) · `check` · `migrate`. 다른 값은 거부한다.
+- `db_host`, `db_port`, `db_name`: 접속 대상. 비밀값이 아니다.
+- `check_secret_arn`: 점검용 로그인 비밀의 전체 ARN(끝 `-XXXXXX` 필수, 이 계정·리전). **DEV에서는 관리자 비밀과 같은 ARN을 쓴다.** 그래서 읽기 전용은 계정 권한이 아니라 세션·트랜잭션 설정으로 강제한다(`PGOPTIONS`의 `default_transaction_read_only=on`과 점검 SQL의 `START TRANSACTION READ ONLY`).
+- `migrate_secret_arn`: identity 스키마 소유자의 기존 비밀 ARN. `migrate`가 로그인에 쓰고, 점검도 이 비밀의 username을 기대 소유자로 읽는다.
+- `runtime_secret_arn`: 앱 런타임 계정의 기존 비밀 ARN. 비우면 `migrate_secret_arn`과 같은 비밀을 쓴다(DEV). username만 읽는다.
+- `psql_image`: psql이 들어 있는 이미지, **digest 고정 필수**(태그 거부). pre·post·check 컨테이너가 쓴다. **UNKNOWN**: 이 이미지에 `wget`·`sha256sum`이 있는지 확인하지 않았다. 없으면 스크립트가 시작 시 멈춘다(fail closed). 확인 전에는 실행하지 않는다.
+- `migrate_image`: 공식 Flyway CLI 이미지, **digest 고정 필수**(태그 거부). Flyway 컨테이너만 쓴다. **UNKNOWN**: 진입점과 명령(`migrate`) 동작을 실제 이미지로 확인하지 않았다.
+- `rds_ca_sha256`: RDS 지역 CA 묶음(bundle)의 sha256, 64자 소문자 16진수, **필수 입력**. 실행 중 받은 묶음의 해시를 이 값과 비교하고, 다르면 DB 호출 전에 멈춘다. 값은 Owner가 확인해 넣는다. 이 저장소에 값을 만들어 적지 않는다(**UNKNOWN**: 현재 묶음의 해시는 확인하지 않았다).
+- 사용자 이름과 비밀번호는 ECS `secrets`의 `:username::`·`:password::` 키 참조로만 주입된다. 저장소·state·명령 인자 어디에도 값이 남지 않는다. 비밀 이름도 이 저장소에 적지 않는다.
+- 계정 비교: 런타임 계정과 소유자 계정 이름의 비교는 실행 중에 한다. 같으면 진행하고, 다르면 `migrate`의 pre 단계가 적용 전에 멈춘다. 계정 이름은 출력하지 않는다.
+- `expected_version`: 실행 전 기대 버전 3~6. 0이면 실행하지 않는다. `migrate`는 3~5만 받는다. 6이면 적용할 것이 없다.
+- `migration_commit_sha`, `migration_sha256`: V1~V6 파일을 가져올 platform-services 커밋(40자리 전체 SHA)과 파일별 sha256 여섯 개. 값은 Owner 승인 때 확정하며 이 저장소에 적지 않는다.
+- `execution_role_arn`, `log_group_name`, `security_group_id`: 기존 리소스 입력. 새로 만들지 않는다. 실행 역할에 위 비밀의 `secretsmanager:GetSecretValue`가 필요하다(**UNKNOWN**: DEV 실행 역할에 이 권한이 있는지 확인하지 않았다. 없으면 실행하지 않는다).
+
+### 실행 구조 (컨테이너 3개, 순서 강제)
+- `check`: 컨테이너 1개(`identity-db-check`). 점검만 하고 끝난다.
+- `migrate`: 컨테이너 3개, 같은 작업 안에서 순서를 `dependsOn SUCCESS`로 묶는다. 작업 볼륨(`identity-work`)을 공유한다.
+  1. `identity-db-pre`(psql 이미지): 점검, 런타임·소유자 계정 비교, V1~V6 내려받기, 파일마다 sha256 확인. 쓰기는 작업 볼륨(쓰기 가능)에만 한다. `VERDICT=PASS`는 출력하지 않는다.
+  2. `identity-db-flyway`(Flyway 이미지, pre 성공 뒤에만 시작): `migrate`를 목표 버전 6으로 실행한다. 작업 볼륨은 읽기 전용이다. 비밀은 migrate 계정의 사용자·비밀번호뿐이다.
+  3. `identity-db-post`(psql 이미지, Flyway 성공 뒤에만 시작, essential): 파일 sha256을 다시 확인하고 버전 6 점검을 한다. **`VERDICT=PASS`는 이 단계에서만, 이 단계가 통과했을 때만 나온다.**
+- 왜 이 구조인가: 공개 Flyway 이미지에 psql이 있다고 가정하지 않는다. 점검과 Flyway 실행을 분리하면 각 이미지가 맡은 일만 한다. Flyway 실패 뒤에는 post가 시작하지 않는다. 한 단계라도 실패하면 작업 결과는 PASS가 될 수 없다.
+- Flyway 연결 설정: JDBC URL에 `socketTimeout=120`, `tcpKeepAlive=true`. `FLYWAY_INIT_SQL`에 `lock_timeout 3s`, `statement_timeout 60s`, `idle_in_transaction_session_timeout 60s`. 이것은 **문장 하나**와 **유휴 트랜잭션**의 상한이다. 작업 전체의 시간 상한이 아니다. 작업 전체는 psql 재시도 상한(컨테이너마다 900초)과 ECS 작업 시간으로 묶인다.
+- `REDGATE_DISABLE_TELEMETRY=true`: Flyway의 원격 텔레메트리를 끈다.
+- **UNKNOWN(ECS 의존 실패 의미)**: `dependsOn SUCCESS`가 실패 뒤 다음 컨테이너를 막는지, 그리고 essential 컨테이너 종료가 작업 결과를 어떻게 정하는지 이 PR에서 실제 ECS로 확인하지 않았다. 실행 전에 확인이 필요하다. 확인되지 않으면 실행하지 않는다.
+
+### 점검 조건 (check와 migrate의 pre·post가 같은 SQL을 쓴다)
+- 세션: `PGOPTIONS`에 `search_path=pg_catalog`, `lock_timeout=3s`, `default_transaction_read_only=on`. 점검 SQL은 `READ ONLY` 트랜잭션, `statement_timeout 30s`.
+- 이력: 버전 1..E가 모두 성공, 실패 행 0, E보다 큰 행 없음, V1~V6 checksum이 platform-services `HistoryProfile.canonicalIdentityMigrations`의 값과 같음(적용 전 V1~V3도 대조). 값은 같은 커밋 파일을 줄 단위 CRC32로 계산해 여섯 개 모두 일치를 확인했다.
+- `public.flyway_schema_history`를 읽을 수 없으면 없는 것으로 보지 않고 중단한다(권한 거부는 실패로 닫는다).
+- 객체: 버전에 맞는 열·제약·표·함수 존재 여부, 상태 CHECK의 허용 값, `convalidated`.
+- 허용 밖 상태값 0.
+- 소유: migrate 계정이 `platform_accounts`의 소유자이거나 소유자 역할의 구성원(`pg_has_role(..., 'USAGE')`).
+- 잠금: 현재 DB(`pg_locks.database = 현재 DB oid`)에서 다른 세션이 대상 표(`platform_accounts`, `shared_signup`)에 잠금을 잡고 있거나 기다리면 중단. 권한이 없는 계정에서 `pg_stat_activity`가 숨기는 세션은 잡지 못할 수 있다.
+- 긴 트랜잭션: 60초 초과(보이는 세션만).
+- 런타임 계정(E ≥ 6): schema `identity` USAGE, `flyway_schema_history` SELECT, `shared_signup`의 SELECT·INSERT·UPDATE·DELETE를 **각각** 확인한다. 하나라도 없으면 `권한 부여 필요: <항목>`으로 0이 아닌 종료다. 권한 부여(GRANT)는 이 작업이 하지 않는다(Owner 결정).
+- 공개 스키마 가드(platform-services `IdentityLegacySchemaGuard`와 같은 조건): `public`에 identity 표 이름이 없고, `public.flyway_schema_history`에 레거시 identity 서명(1 `identity schema`, 2 `refresh session single account`)이 없다.
+- 같은 계정 구성: DEV에서 런타임 계정과 소유자 계정이 같은 구성은 허용한다(Owner 확인). 다른 계정이면 migrate는 적용 전에 멈춘다. `platform-core/app/docs/identity-runtime-db.md`의 권한 분리와 다르므로, 같은 계정 구성은 Owner 결정에 명시적으로 포함되어야 한다.
+
+### CLI 경로와 계약 차이
+- 이 작업의 CLI 경로는 `IdentityLegacySchemaGuard`와 reconcile을 건너뛴다. `platform-core/app/docs/identity-runtime-db.md` 계약과 다르다. 그래서 가드 조건을 점검 SQL에 넣었다.
+- reconcile이 없으므로 같은 계정 구성에서도 권한이 자동으로 취소되지 않는다.
+- **적용 방법은 Owner 결정 전까지 `migrate` 실행 금지.** 이 PR은 방법을 확정하지 않았다.
+
+### 파일 전달 방식
+- platform-services에는 Flyway 이미지를 굽는 파이프라인이 없다. 고정 커밋의 V1~V6을 실행 중에 원시 파일 주소에서 받고, 파일마다 sha256을 입력값과 대조한다. 한 개라도 다르면 Flyway 전에 멈춘다.
+- platform-services 저장소는 공개(GitHub API로 확인)이므로 토큰이 필요 없다.
+- 이 저장소에 마이그레이션 SQL을 복제하지 않는다.
+
+### 실행 전 확인 (RunTask 네트워크 포함, 하나라도 미확인이면 실행하지 않는다)
+- RunTask 네트워크: 공인 IP 할당, 서브넷, 보안그룹을 실행 시 지정한다. 값은 `identity_db_task_run` 출력의 보안그룹과 기존 DEV 서브넷을 따른다. 인바운드 0이고 DB 포트만 열린 보안그룹인지 확인한다.
+- 이미지: `psql_image`에 psql·wget·sha256sum이 있는지, `migrate_image`의 진입점이 Flyway인지 확인한다(위 UNKNOWN).
+- `rds_ca_sha256`: Owner가 확인한 해시와 같은지 확인한다.
+- 실행 역할: 세 비밀의 읽기 권한과 ECS dependsOn 실패 의미를 확인한다(위 UNKNOWN).
+
+### 실행 흐름 (`check`와 `migrate`는 각각 승인)
+1. 계획: 기대 버전·커밋·이미지 digest·CA 해시·sha256을 확정하고 Owner 승인을 받는다.
+2. 태스크 정의 등록: `action = "check"`로 plan·apply 후 등록 확인(운영 세션만).
+3. 점검 실행 승인 → `RunTask`(check). `VERDICT=PASS`일 때만 통과. 실패는 DB를 바꾸지 않은 상태다.
+4. 결과 확인: 이력 버전, `failed` 행 0, 상태 `기타` 0, 기대 소유자 일치, 열린 긴 트랜잭션 0.
+5. 스냅샷: 적용 직전 Aurora 수동 스냅샷을 만들고 ID와 시각을 기록한다(런북 §0). 스냅샷이 `available`인지 확인한다.
+6. `action = "migrate"`로 바꾸고 별도 승인 → `RunTask`(migrate). pre가 같은 점검을 다시 하고, 통과할 때만 Flyway가 돌고, post가 V6 기대 점검을 한다.
+7. 확인: `VERDICT=PASS`와 함께 버전 1~6 성공, 객체(열·제약·표)를 확인한다. `flyway_schema_history`를 직접 고치지 않는다.
+8. 자원 제거: `action = ""`로 되돌려 태스크 정의를 등록 해제한다. 적용 뒤에는 DB 사용자 권한 정리도 확인한다.
+
+### 멈춤 조건 (하나라도 해당하면 실행하지 않고 보고)
+- `check`가 `VERDICT=FAIL`이다 (기대 버전과 실제 상태가 다르다).
+- 이력에 `success = false` 행이 있다, 또는 스냅샷을 확인하지 못했다.
+- 긴 트랜잭션(60초 초과)이 있다. 먼저 정리 여부를 Owner가 정한다.
+- 연결이 3번 실패한다(Aurora 깨우기 실패 포함). 다시 시도하지 않고 보고한다.
+- sha256 불일치, RDS CA 해시 불일치, 커밋 확인 실패, 이미지 digest 불일치.
+- 런타임 계정과 소유자 계정이 다르다(migrate는 적용 전 멈춘다).
+
+### 실패 버전별 상태 (앞 버전은 남는다. Flyway는 버전마다 따로 커밋한다)
+| 실패 지점 | 상태 | 다음 행동 |
+|---|---|---|
+| `check`(pre 점검) 실패 | 아무것도 바뀌지 않음 | 원인 확인 후 기대 버전을 다시 정한다 |
+| sha256·CA 해시 불일치 | Flyway 실행 전 중단, 변경 없음 | 커밋·해시 입력을 확인한다 |
+| V4 중 실패 | 이력 행이 없으면 V4 변경만 롤백됨 | 원인이 해소되면 같은 커밋으로 재실행 가능. 실패 행이 있으면 재실행하지 않고 런북 §6 |
+| V5 또는 V6 중 실패 | V4(또는 V5)까지는 남는다 | 버전별 상태를 기록하고 같은 원칙으로 판단 |
+| post 실패 | 이력과 객체가 맞지 않을 수 있음 | 재실행하지 않는다. 런북 §3.1 조회 후 Owner 보고 |
+
+### 되돌리기
+- 앱만 되돌린다. DB는 그대로 둔다. 이전 이미지가 상태 값 `SUSPENDED`·`WITHDRAWN`을 처리하지 못하므로, 먼저 `status`가 이 값인 행이 0인지 확인한다(런북 §4.1). 0이 아니면 되돌리지 않는다.
+- 스키마를 되돌리는 방법(열·표 삭제, 이력 수정, `flyway clean`)은 이 절차에 없다.
+- 스냅샷 복원은 최후 수단이다. 같은 클러스터의 세 제품 데이터(Identity, Carelog, Finance)가 함께 과거 시점으로 돌아간다. Owner 승인 없이 하지 않는다.
+
+### 출력 규칙 (정확히)
+- 출력하지 않는 것: 비밀번호, SQL 행 값(사용자 데이터). 스크립트는 고정 라벨·개수·버전·checksum만 찍는다.
+- 출력될 수 있는 것: 호스트 이름과 사용자 이름. psql 오류 줄과 Flyway 로그에 연결 대상과 계정 이름이 그대로 나온다. 이 로그를 PR·채팅에 붙이기 전에 마스킹한다.
+
+### 점검·시험 범위
+- `tests/identity-db-task.tftest.hcl` (CI 실행: `terraform test`): 기본 꺼짐(자원 0), check 계획(컨테이너 1개, 읽기 전용 PGOPTIONS, 비밀 키 참조), migrate 계획(컨테이너 3개, 순서·dependsOn·essential, 읽기 전용 작업 볼륨, Flyway 시간 제한, RDS CA 해시 전달, 평문 환경변수에 사용자·비밀번호 없음, 비밀 참조 개수), 잘못된 action·SSM 이름·비밀 접미사 없음·다른 계정 비밀·태그 이미지(psql·Flyway)·CA 해시 누락·잘못된 CA 해시·기대 버전 0·migrate 6·sha256 여섯 개 미만·입력 누락 거부.
+- `tests/identity-db-task-script.sh` (**로컬 전용, CI 미연결**): 가짜 psql·wget·flyway로 stage 순서(pre → Flyway → post)를 재현한다. 17개 시나리오 전부 통과(실행 결과 pass=17 fail=0). 확인 항목: 연결 재시도, pre 실패 시 Flyway·post 안 돎, sha256 불일치 시 적용 안 함, Flyway 실패 시 post 안 돎, post 실패 시 PASS 없음, pre는 `VERDICT=PASS`를 출력하지 않음, 비밀이 실행 폴더 전체(모든 케이스)에 없음, 다른 런타임 계정 거부, 기대 버전 6 거부, CA 다운로드 실패·CA 해시 불일치 시 DB 호출 전 중단. 변형(post 점검 제거, sha256 비교 제거)에서 해당 시나리오가 실패함을 확인했다.
+- `tests/identity-check-pg.sh` (**로컬 전용, CI 미연결**): 로컬 임시 PostgreSQL 16(127.0.0.1, 시험용, 종료 후 삭제)에서 점검 SQL을 스크립트에서 추출해 실행한다. 운영과 같은 `PGOPTIONS`를 쓴다. 17개 시나리오 전부 통과.
+- NOT_RUN: AWS plan·apply, 실제 DB 접속, RunTask, RDS CA 묶음 실제 다운로드·해시 확인, 이미지의 psql·wget·sha256sum 포함 여부, Flyway 이미지 진입점, ECS dependsOn 실패 의미, 실행 역할의 비밀 읽기 권한, RunTask 네트워크 실제 값, 실제 DEV 계정 권한 확인. CI 실행 번호는 이 PR에서 확인하지 않았다(NOT_RUN).

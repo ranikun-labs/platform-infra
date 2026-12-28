@@ -69,14 +69,14 @@
 
 | DynamoDB 작업 | 대상 | 도구 위치 (파일:행) | 복원 역할 정책 Sid |
 |---|---|---|---|
-| DescribeTable | 운영 표 | `erasure:125`(연결 시 확인, `erasure:181`에서 호출), `restore:74`(trust 확인) | LiveDocumentHubDescribe |
-| DescribeTable | 복원 표 | `restore:74`(trust, 80-106행) | RestoredDocumentHubDescribe |
-| DescribeTimeToLive | 운영 표 | `restore:87` | LiveDocumentHubDescribe |
-| DescribeTimeToLive | 복원 표 | `restore:105` | RestoredDocumentHubDescribe |
-| DescribeContinuousBackups | 복원 표 | `restore:103` | RestoredDocumentHubDescribe |
-| Scan (강한 일관 읽기, 속성 5개: pk, sk, type, schemaVersion, status) | 운영 표 | `read_marks` 함수(속성 4개), `closed_outside_ledger` 함수(속성 pk·sk·status, 운영 표) | LiveDocumentHubScanMarks |
-| Scan (속성 6개: pk, sk, type, version, contentVersion, status) | 복원 표 | `digest` 함수(실행 전후, 속성 5개), `closed_outside_ledger` 함수(속성 pk·sk·status, 복원 표) | RestoredDocumentHubScanDigest |
-| Query (속성 11개: 기존 10개와 version, Select는 SPECIFIC_ATTRIBUTES 조건) | 복원 표 | `read_document_hub` 함수(ACCT#·RL#, 속성 pk·sk·type·schemaVersion·status), `delete_hub_row` 함수(재확인), `recount` 함수(속성 10개) | RestoredDocumentHubQueryAccountRows |
+| DescribeTable | 운영 표 | `require_hub_table` 함수(연결 시 확인, `connect`에서 호출) | LiveDocumentHubDescribe |
+| DescribeTable | 복원 표 | `describe` 함수 | RestoredDocumentHubDescribe |
+| DescribeTimeToLive | 운영 표 | `trust` 함수 | LiveDocumentHubDescribe |
+| DescribeTimeToLive | 복원 표 | `trust` 함수 | RestoredDocumentHubDescribe |
+| DescribeContinuousBackups | 복원 표 | `trust` 함수 | RestoredDocumentHubDescribe |
+| Scan (강한 일관 읽기, 속성 5개: pk, sk, type, schemaVersion, status, Select는 SPECIFIC_ATTRIBUTES 조건(있을 때)) | 운영 표 | `read_marks` 함수(속성 4개), `closed_outside_ledger` 함수(속성 pk·sk·status, 운영 표) | LiveDocumentHubScanMarks |
+| Scan (속성 6개: pk, sk, type, version, contentVersion, status, Select는 SPECIFIC_ATTRIBUTES 조건(있을 때)) | 복원 표 | `digest` 함수(실행 전후, 속성 5개), `closed_outside_ledger` 함수(속성 pk·sk·status, 복원 표) | RestoredDocumentHubScanDigest |
+| Query (속성 11개: 기존 10개와 version, Select는 SPECIFIC_ATTRIBUTES 조건(있을 때)) | 복원 표 | `read_document_hub` 함수(ACCT#·RL#, 속성 pk·sk·type·schemaVersion·status), `delete_hub_row` 함수(재확인), `recount` 함수(속성 10개) | RestoredDocumentHubQueryAccountRows |
 | GetItem (속성 6개: pk, sk, status, sizeBytes, categoryId, version) | 복원 표 | `get()` 함수(USAGE, DOC#, BODY#, DEL# 읽기. CAT#는 읽지 않는다). 함수 이름으로 적어 줄 번호 변화에 흔들리지 않게 했다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 6개, 기본 키 pk·sk 포함) |
 | GetItem | 상태 표 | `read_status` 함수 | AccountStatusReadAndCheck |
 | ConditionCheckItem | 상태 표 | `status_guard` 함수(조건 확인만) | AccountStatusReadAndCheck |
@@ -84,12 +84,12 @@
 | PutItem (지움 표시 DEL#) | 복원 표 | `mark_put` 함수, 거래 `commit` 함수 | RestoredDocumentHubWriteAccountRows |
 | UpdateItem (사용량·분류 개수, 닫힘 표시) | 복원 표 | `redelete_items`·`settle` 함수, `close_document_hub` 함수 | RestoredDocumentHubWriteAccountRows |
 | DeleteItem (DOC#·BODY#, 행 삭제. account_gone 경로에서는 USAGE와 RL# 행도 포함) | 복원 표 | `redelete_items` 함수, `delete_hub_row` 함수 | RestoredDocumentHubDeleteAccountRows |
-| GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | 설정 | `erasure:165` | ToolConnectSsmParamRead (정확한 ARN 5개, 조회만) |
+| GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | 설정 | `connect` 함수 | ToolConnectSsmParamRead (정확한 ARN 5개, 조회만) |
 
-- 거래(`transact_write_items`, `restore:242`(commit)·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`restore:288-290`, `erasure:575`)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
+- 거래(`transact_write_items`, `commit` 함수·`transact` 함수)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`mark_only_items` 함수, `status_guard` 함수)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
 - 대조 방법: 도구가 부르는 DynamoDB·SSM 작업을 코드에서 다시 뽑아 이 표와 맞췄다. 역할 정책과 권한 상한(boundary)은 같은 Sid 목록을 쓰며, 두 시험의 기대 정책이 같은 목록이다.
-- 이 역할에 **없는** 호출: STS GetCallerIdentity(`erasure:159`, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
-- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 6개(pk, sk, status, sizeBytes, categoryId, version)를 요청하므로 그 6개로 좁혔다. 상태 표 GetItem(`erasure:428`, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
+- 이 역할에 **없는** 호출: STS GetCallerIdentity(`connect` 함수, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
+- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 6개(pk, sk, status, sizeBytes, categoryId, version)를 요청하므로 그 6개로 좁혔다. 상태 표 GetItem(`read_status` 함수, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
 
 ## 5. 복원 절차 (서비스를 닫은 상태에서 시작)
 
@@ -123,7 +123,7 @@
 - 삭제 보호 때문에 필요한 절차: 운영 표는 `deletion_protection_enabled=true`(`document-hub/main.tf:94`)와 `prevent_destroy=true`(`document-hub/main.tf:121`)가 걸려 있다. 그래서 (a) Owner 승인을 받고, (b) 삭제 보호를 끈다(AWS 설정 또는 Terraform 변경), (c) `prevent_destroy`를 푸는 코드 변경을 `document-hub` 루트 담당에게 요청해 검토를 거친 뒤 적용한다. 이 변경은 이 저장소에서 하지 않았다.
 - 백업도 남지 않게 확인(계약 §10.1 조건 1을 따른다): 옛 표 백업의 보존 기간을 대조해 **T + 백업 보존 기간 < R + 40**을 만족해야 한다. T = R + 4이면 백업 보존 기간은 35일 이하여야 한다(R + 4 + 35 = R + 39 < R + 40). T = R + 5이면 35일도 허용되지 않는다(R + 40 < R + 40이 거짓). 시스템 백업(PITR·수동·AWS Backup)의 보존 기간은 AWS 문서 확인 필요다. 옛 표 사본 목록을 만든다. 확인 전에는 R11을 끝난 것으로 쓰지 않는다.
 - R11 전에 DH-13 조건(계약 §12의 켜기 조건)을 다시 확인한다.
-- 보관 기간의 근거: 지움 표시 40일은 도구 상수(`MARK_DAYS`, `restore:33`)라서 늘리려면 도구나 데이터(표시 TTL)를 고쳐야 한다. 탈퇴 계정 삭제 대장도 40일이므로 같은 기한을 지킨다.
+- 보관 기간의 근거: 지움 표시 40일은 도구 상수(`MARK_DAYS`, `MARK_DAYS` 상수)라서 늘리려면 도구나 데이터(표시 TTL)를 고쳐야 한다. 탈퇴 계정 삭제 대장도 40일이므로 같은 기한을 지킨다.
 - 늦어질 때: 기한 안에 확인이 끝나지 않으면 옛 표를 서둘러 지우지 않고 복원을 멈춘다. 표시 기간을 늘리는 안은 도구·데이터 변경이 필요하므로 Owner에게 올린다(계약 제안).
 
 **날짜 예시 (가상, 설명용. 실제 날짜는 실행 때 계산한다)**
@@ -171,7 +171,7 @@
 | 방식 B(되옮기기) — Owner 결정 전 | 추천하지 않는다. 운영 표를 비운 뒤 복사하는 파괴적 작업이고, 복사 도구에 쓰기 권한을 새로 줘야 한다. 복사 중 쓰기 손실 위험이 있다 | — |
 | 옛 표 TTL 끄는 방법 (R1) — Owner 결정 전 | Terraform의 `ttl` 블록(`document-hub/main.tf:111-114`)을 복원 기간 동안만 끄는 변경을 Owner가 승인하고, 끝난 뒤 되돌린다. 바깥에서 끄면 다음 plan이 되돌린다 | Terraform 변경이 한 번 더 필요하다 |
 | 옛 표 삭제 방법과 승인 (R11) — Owner 결정 전 | 방식 A일 때만 연다. 기한(T < R + 5, 권고) 안에 Owner가 승인하면 삭제 보호를 끄고 `prevent_destroy`를 푸는 변경을 거쳐 지운다. 백업 확인과 소비자 0개 확인을 먼저 한다 | 삭제 보호를 한 번 끄는 작업이 필요하다 |
-| 백업 기간과 표시 기간 — 계약 기준 확인 완료, 활성화 전 조건 대기 | 복원 가능 시점은 PITR 백업 한도 35일이다(복원 실행일 기준). 지움 표시는 지운 시각 뒤 40일이며 도구 상수라 연장하려면 도구·데이터 변경이 필요하다. 시스템 백업 35일은 AWS 문서 확인 필요다. 40일은 Owner 조건부 승인(DH-13)이라 활성화 전에 계약 §10.1의 조건 3개(조건 1은 백업 보존 대조 포함)와 §12의 켜기 조건을 확인한다. 도구 상수 `MARK_DAYS=40`(`restore:33`)과 복원 시점 검사(`restore:101`)는 이 기준과 같다 | — (변경 없음) |
+| 백업 기간과 표시 기간 — 계약 기준 확인 완료, 활성화 전 조건 대기 | 복원 가능 시점은 PITR 백업 한도 35일이다(복원 실행일 기준). 지움 표시는 지운 시각 뒤 40일이며 도구 상수라 연장하려면 도구·데이터 변경이 필요하다. 시스템 백업 35일은 AWS 문서 확인 필요다. 40일은 Owner 조건부 승인(DH-13)이라 활성화 전에 계약 §10.1의 조건 3개(조건 1은 백업 보존 대조 포함)와 §12의 켜기 조건을 확인한다. 도구 상수 `MARK_DAYS=40`과 복원 시점 검사(`trust` 함수의 PITR 확인)는 이 기준과 같다 | — (변경 없음) |
 | 재삭제 도구의 SSM 읽기 — 구현에 포함, Owner 승인 전 적용 금지 | 복원 역할에 `ssm:GetParameter`를 정확한 파라미터 5개 ARN으로만 넣었다(와일드카드·경로 조회·복호화·쓰기 없음). 삭제 역할은 건드리지 않았다. Owner 승인 전에는 적용하지 않는다 | 복원 역할의 권한이 SSM 조회 5개만큼 늘어난다 |
 | 허브 동시 실행 상한과 Identity 상한 — Owner 결정 전 | 허브가 Identity를 부르는 만큼 Identity 상한을 올린다. 올리지 않으면 로그인이 밀린다 | Identity 상한 증가 비용 |
 | 별칭 소유권(§6) — Owner 결정 전 | 추천 A(릴리스 도구가 코드 버전과 별칭을 소유, Terraform은 `ignore_changes`). PR 170 방향과 같다 | Terraform 되돌리기가 느려진다 |

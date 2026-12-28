@@ -52,6 +52,16 @@ variable "monthly_budget_usd" {
   }
 }
 
+variable "aurora_cluster_identifier" {
+  description = "Aurora cluster identifier of the shared DEV database (environments/dev/shared names it dev-shared). Required when devai_alarms_enabled is true. No default: a wrong name gives an alarm that never has data."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.aurora_cluster_identifier == null ? !var.devai_alarms_enabled : can(regex("^[a-z][a-z0-9-]{0,62}$", var.aurora_cluster_identifier))
+    error_message = "aurora_cluster_identifier must be a lowercase RDS cluster identifier and is required when devai_alarms_enabled is true."
+  }
+}
+
 # Thresholds. The Lambda and HTTP API ones are compared with a 5-minute sum. They are starting values for an open beta
 # with little traffic, not measured baselines. Adjust them after two weeks of real data.
 

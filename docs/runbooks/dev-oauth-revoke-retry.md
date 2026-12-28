@@ -33,6 +33,7 @@
    - `retryPending`이 없는 기존 표식이 0건이다. 0건이 아니면 멈추고 Owner에게 변환 승인을 받는다. 이런 표식은 예약이 찾지 못한다.
 4. 같은 커밋을 `OAUTH_REVOKE_RETRY_ENABLED=true`로 배포한다. 다음 배포부터는 스크립트가 값을 유지한다. 함수 환경변수에서 이 항목만 조회해 정확히 `true`인지 본다.
 5. 30분 뒤 `revoke_retry_run`이 두 번 이상 남았고 `revoke_retry_failed`가 없는지 본다. 기다리지 않으려면 고정 이벤트로 한 번 직접 부른다(운영자, Owner 승인). 이벤트에 다른 키를 더하지 않는다.
+   RPL-647 단계 2(공개 경로 `live` 전환) 뒤에는 아래 함수 이름을 `dev-platform-oauth:live`로 바꿔 부른다. 바꾸지 않으면 `$LATEST`가 실행된다(`docs/runbooks/dev-oauth-mcp-live-alias.md` 6절).
 
    ```bash
    aws lambda invoke --function-name dev-platform-oauth --cli-binary-format raw-in-base64-out \
