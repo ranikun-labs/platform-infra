@@ -104,12 +104,15 @@ resource "aws_apigatewayv2_stage" "devai_mcp_default" {
 }
 
 resource "aws_apigatewayv2_integration" "devai_mcp" {
-  count                  = local.devai_mcp_route_on
-  api_id                 = aws_apigatewayv2_api.devai_mcp[0].id
-  integration_type       = "AWS_PROXY"
-  integration_uri        = format(local.devai_mcp_lambda_uri, local.devai_mcp_fn_arn)
+  count            = local.devai_mcp_route_on
+  api_id           = aws_apigatewayv2_api.devai_mcp[0].id
+  integration_type = "AWS_PROXY"
+  # RPL-647: $LATEST by default; alias live when devai_mcp_live_route_enabled (devai-live-alias.tf).
+  integration_uri        = format(local.devai_mcp_lambda_uri, local.devai_mcp_target_arn)
   payload_format_version = "2.0"
   timeout_milliseconds   = 29000
+  # The :live permission exists before the URI moves; the old permission is removed only after the URI moved (destroy order).
+  depends_on = [aws_lambda_permission.devai_mcp, aws_lambda_permission.devai_mcp_live]
 
   lifecycle {
     precondition {
@@ -128,7 +131,8 @@ resource "aws_apigatewayv2_route" "devai_mcp" {
 
 # Scoped to this API, any stage, any method, the /mcp path only.
 resource "aws_lambda_permission" "devai_mcp" {
-  count         = local.devai_mcp_route_on
+  # RPL-647 step 3: false by default (count unchanged). true removes this unqualified ($LATEST) permission (devai-live-alias.tf).
+  count         = var.devai_mcp_legacy_permission_removed ? 0 : local.devai_mcp_route_on
   statement_id  = "AllowDevaiMcpApi"
   action        = "lambda:InvokeFunction"
   function_name = local.devai_mcp_fn_arn
