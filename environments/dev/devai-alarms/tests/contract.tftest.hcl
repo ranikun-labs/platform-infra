@@ -22,6 +22,7 @@ run "default_creates_nothing" {
     condition = sum([
       length(aws_sns_topic.alerts), length(aws_sns_topic_policy.alerts), length(aws_sns_topic_subscription.email),
       length(aws_cloudwatch_metric_alarm.lambda), length(aws_cloudwatch_metric_alarm.api), length(aws_cloudwatch_metric_alarm.ses),
+      length(aws_cloudwatch_metric_alarm.db_idle_connections),
       length(aws_budgets_budget.monthly), length(data.aws_apigatewayv2_apis.devai),
     ]) == 0
     error_message = "With the switch off this root must create and look up nothing."
@@ -43,20 +44,22 @@ run "email_alone_creates_nothing" {
 run "enabled_creates_the_exact_set" {
   command = apply
   variables {
-    devai_alarms_enabled = true
-    monthly_budget_usd   = 30
+    devai_alarms_enabled      = true
+    monthly_budget_usd        = 30
+    aurora_cluster_identifier = "dev-shared"
   }
   assert {
     condition = join(",", output.alarm_names) == join(",", [
       "dev-devai-api-api-5xx", "dev-devai-api-api-requests",
       "dev-devai-api-mcp-5xx", "dev-devai-api-mcp-requests",
       "dev-devai-api-oauth-5xx", "dev-devai-api-oauth-requests",
+      "dev-devai-db-connections-open",
       "dev-devai-lambda-dev-platform-mcp-resource-errors", "dev-devai-lambda-dev-platform-mcp-resource-throttles",
       "dev-devai-lambda-dev-platform-oauth-errors", "dev-devai-lambda-dev-platform-oauth-throttles",
       "dev-devai-lambda-ranikun-platform-dev-identity-errors", "dev-devai-lambda-ranikun-platform-dev-identity-throttles",
       "dev-devai-ses-bounce-rate", "dev-devai-ses-complaint-rate",
     ])
-    error_message = "The alarm set must be exactly these 14 (6 Lambda, 6 HTTP API, 2 SES)."
+    error_message = "The alarm set must be exactly these 15 (6 Lambda, 6 HTTP API, 1 Aurora connections, 2 SES)."
   }
   assert {
     condition = alltrue([for a in aws_cloudwatch_metric_alarm.lambda : (
@@ -94,9 +97,17 @@ run "enabled_creates_the_exact_set" {
     error_message = "Complaint rate must alarm at 0.1%."
   }
   assert {
-    condition = alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses)) : (
-      a.actions_enabled && a.comparison_operator == "GreaterThanOrEqualToThreshold"
-      && join(",", a.alarm_actions) == aws_sns_topic.alerts[0].arn && join(",", a.ok_actions) == aws_sns_topic.alerts[0].arn
+    condition = alltrue([for a in aws_cloudwatch_metric_alarm.db_idle_connections : (
+      a.alarm_name == "dev-devai-db-connections-open" && a.namespace == "AWS/RDS" && a.metric_name == "DatabaseConnections"
+      && a.statistic == "Minimum" && a.period == 300 && a.evaluation_periods == 72 && a.datapoints_to_alarm == 72
+      && a.threshold == 0 && a.comparison_operator == "GreaterThanThreshold" && a.treat_missing_data == "notBreaching"
+      && join(",", keys(a.dimensions)) == "DBClusterIdentifier" && a.dimensions["DBClusterIdentifier"] == "dev-shared"
+    )])
+    error_message = "The DB alarm must be open connections > 0 in all 72 five-minute windows (6 h), Minimum, with missing data not breaching, on the given cluster."
+  }
+  assert {
+    condition = alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : (
+      a.actions_enabled && join(",", a.alarm_actions) == aws_sns_topic.alerts[0].arn && join(",", a.ok_actions) == aws_sns_topic.alerts[0].arn
     )])
     error_message = "Every alarm must notify the one topic on alarm and on recovery."
   }
@@ -119,6 +130,14 @@ run "enabled_creates_the_exact_set" {
     error_message = "The budget must notify only the topic, never an address."
   }
   assert {
+    condition = (
+      aws_budgets_budget.monthly[0].cost_types[0].include_tax && aws_budgets_budget.monthly[0].cost_types[0].include_credit
+      && aws_budgets_budget.monthly[0].cost_types[0].include_refund && !aws_budgets_budget.monthly[0].cost_types[0].use_blended
+      && !aws_budgets_budget.monthly[0].cost_types[0].use_amortized
+    )
+    error_message = "The budget must compare the invoice total: tax, credits and refunds included, unblended, not amortized."
+  }
+  assert {
     condition = length(data.aws_iam_policy_document.alerts[0].statement) == 2 && alltrue([for s in data.aws_iam_policy_document.alerts[0].statement : (
       join(",", s.actions) == "sns:Publish" && alltrue([for p in s.principals : p.type == "Service"])
       && length([for c in s.condition : c if c.variable == "aws:SourceAccount" && join(",", c.values) == "111122223333"]) == 1
@@ -134,21 +153,23 @@ run "silenced_alarms_stay_but_do_not_notify" {
     devai_alarms_enabled        = true
     alarm_notifications_enabled = false
     monthly_budget_usd          = 30
+    aurora_cluster_identifier   = "dev-shared"
   }
   assert {
-    condition = length(output.alarm_names) == 14 && alltrue([
-      for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses)) : !a.actions_enabled
+    condition = length(output.alarm_names) == 15 && alltrue([
+      for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : !a.actions_enabled
     ])
-    error_message = "Silencing must keep all alarms and turn off their actions."
+    error_message = "Silencing must keep all 15 alarms and turn off their actions."
   }
 }
 
 run "optional_email_subscription" {
   command = plan
   variables {
-    devai_alarms_enabled = true
-    monthly_budget_usd   = 30
-    alert_email          = "ops@example.com"
+    devai_alarms_enabled      = true
+    monthly_budget_usd        = 30
+    aurora_cluster_identifier = "dev-shared"
+    alert_email               = "ops@example.com"
   }
   assert {
     condition     = length(aws_sns_topic_subscription.email) == 1 && aws_sns_topic_subscription.email[0].protocol == "email"
@@ -159,16 +180,57 @@ run "optional_email_subscription" {
 run "missing_budget_is_rejected" {
   command = plan
   variables {
-    devai_alarms_enabled = true
+    devai_alarms_enabled      = true
+    aurora_cluster_identifier = "dev-shared"
   }
   expect_failures = [var.monthly_budget_usd]
+}
+
+run "zero_budget_is_rejected" {
+  command = plan
+  variables {
+    devai_alarms_enabled      = true
+    aurora_cluster_identifier = "dev-shared"
+    monthly_budget_usd        = 0
+  }
+  expect_failures = [var.monthly_budget_usd]
+}
+
+run "negative_budget_is_rejected" {
+  command = plan
+  variables {
+    devai_alarms_enabled      = true
+    aurora_cluster_identifier = "dev-shared"
+    monthly_budget_usd        = -30
+  }
+  expect_failures = [var.monthly_budget_usd]
+}
+
+run "missing_cluster_is_rejected" {
+  command = plan
+  variables {
+    devai_alarms_enabled = true
+    monthly_budget_usd   = 30
+  }
+  expect_failures = [var.aurora_cluster_identifier]
+}
+
+run "bad_cluster_identifier_is_rejected" {
+  command = plan
+  variables {
+    devai_alarms_enabled      = true
+    monthly_budget_usd        = 30
+    aurora_cluster_identifier = "Dev_Shared"
+  }
+  expect_failures = [var.aurora_cluster_identifier]
 }
 
 run "missing_api_is_rejected" {
   command = plan
   variables {
-    devai_alarms_enabled = true
-    monthly_budget_usd   = 30
+    devai_alarms_enabled      = true
+    monthly_budget_usd        = 30
+    aurora_cluster_identifier = "dev-shared"
   }
   override_data {
     target = data.aws_apigatewayv2_apis.devai

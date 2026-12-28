@@ -178,6 +178,31 @@ resource "aws_cloudwatch_metric_alarm" "ses" {
   ok_actions          = local.topic_arns
 }
 
+# Aurora cluster (shared DEV database) with at least one open connection in every 5-minute window for 6 hours.
+# Minimum, not Average: one client connected for the whole window keeps the database awake. A short session does not.
+# 72 x 300 s = 6 h, far below the 1440-datapoint limit of one alarm. Missing data is "not breaching": a paused or
+# stopped cluster has no points, and no points must not count as 72 breaching points. All 72 must breach (datapoints_to_alarm).
+# Alarm only. It does not pause, delete or resize anything.
+resource "aws_cloudwatch_metric_alarm" "db_idle_connections" {
+  count = var.devai_alarms_enabled ? 1 : 0
+
+  alarm_name          = "dev-devai-db-connections-open"
+  alarm_description   = "Aurora cluster has had a DB connection open for 6 hours. Long-lived connections keep the database from scaling to zero. See docs/runbooks/dev-devai-alarms.md."
+  namespace           = "AWS/RDS"
+  metric_name         = "DatabaseConnections"
+  dimensions          = { DBClusterIdentifier = var.aurora_cluster_identifier }
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 72
+  datapoints_to_alarm = 72
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = var.alarm_notifications_enabled
+  alarm_actions       = local.topic_arns
+  ok_actions          = local.topic_arns
+}
+
 # Whole DEV account, not only DevAI. It reports spend; it does not stop anything.
 resource "aws_budgets_budget" "monthly" {
   count = var.devai_alarms_enabled ? 1 : 0
@@ -187,6 +212,22 @@ resource "aws_budgets_budget" "monthly" {
   limit_amount = tostring(var.monthly_budget_usd)
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
+
+  # Explicit, not provider defaults: the invoice total. Credits and refunds reduce it, tax and support are in it,
+  # and it is unblended and not amortized. Matching the AWS console value is not checked here (UNKNOWN until read in the console).
+  cost_types {
+    include_credit             = true
+    include_discount           = true
+    include_other_subscription = true
+    include_recurring          = true
+    include_refund             = true
+    include_subscription       = true
+    include_support            = true
+    include_tax                = true
+    include_upfront            = true
+    use_amortized              = false
+    use_blended                = false
+  }
 
   dynamic "notification" {
     # 80% spent: time to look. 100% forecast: the month is heading over. 100% spent: over.
