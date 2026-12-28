@@ -74,16 +74,16 @@
 | DescribeTimeToLive | 운영 표 | `restore:87` | LiveDocumentHubDescribe |
 | DescribeTimeToLive | 복원 표 | `restore:105` | RestoredDocumentHubDescribe |
 | DescribeContinuousBackups | 복원 표 | `restore:103` | RestoredDocumentHubDescribe |
-| Scan (강한 일관 읽기, 속성 5개: pk, sk, type, schemaVersion, status) | 운영 표 | `restore:154`(read_marks, 속성 4개), closed_outside_ledger 호출(속성 pk·sk·status, 운영 표) | LiveDocumentHubScanMarks |
-| Scan (속성 6개: pk, sk, type, version, contentVersion, status) | 복원 표 | `restore:291`(digest, 실행 전후, 속성 5개), closed_outside_ledger 호출(속성 pk·sk·status, 복원 표) | RestoredDocumentHubScanDigest |
-| Query (속성 11개: 기존 10개와 version) | 복원 표 | `erasure:388`(read_document_hub, ACCT#·RL#, 속성 pk·sk·type·version·status), `erasure:675`(delete_hub_row 재확인), `restore:233`(recount, 속성 10개) | RestoredDocumentHubQueryAccountRows |
+| Scan (강한 일관 읽기, 속성 5개: pk, sk, type, schemaVersion, status) | 운영 표 | `read_marks` 함수(속성 4개), `closed_outside_ledger` 함수(속성 pk·sk·status, 운영 표) | LiveDocumentHubScanMarks |
+| Scan (속성 6개: pk, sk, type, version, contentVersion, status) | 복원 표 | `digest` 함수(실행 전후, 속성 5개), `closed_outside_ledger` 함수(속성 pk·sk·status, 복원 표) | RestoredDocumentHubScanDigest |
+| Query (속성 11개: 기존 10개와 version, Select는 SPECIFIC_ATTRIBUTES 조건) | 복원 표 | `read_document_hub` 함수(ACCT#·RL#, 속성 pk·sk·type·schemaVersion·status), `delete_hub_row` 함수(재확인), `recount` 함수(속성 10개) | RestoredDocumentHubQueryAccountRows |
 | GetItem (속성 6개: pk, sk, status, sizeBytes, categoryId, version) | 복원 표 | `get()` 함수(USAGE, DOC#, BODY#, DEL# 읽기. CAT#는 읽지 않는다). 함수 이름으로 적어 줄 번호 변화에 흔들리지 않게 했다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 6개, 기본 키 pk·sk 포함) |
-| GetItem | 상태 표 | `erasure:428`(read_status), 호출 `restore:333·364` | AccountStatusReadAndCheck |
-| ConditionCheckItem | 상태 표 | `erasure:575`(status_guard, 조건 확인만) | AccountStatusReadAndCheck |
-| ConditionCheckItem (사용량·문서 없음 확인, 표시만 남기는 거래) | 복원 표 | `restore:288-290`(mark_only_items) | RestoredDocumentHubConditionCheckAccountRows (ACCT#*) |
-| PutItem (지움 표시 DEL#) | 복원 표 | `restore:177-181`, 거래 `restore:196-216` | RestoredDocumentHubWriteAccountRows |
-| UpdateItem (사용량·분류 개수, 닫힘 표시) | 복원 표 | `restore:206`, `restore:212`, `restore:270`, `restore:277`, `erasure:646`(close_document_hub) | RestoredDocumentHubWriteAccountRows |
-| DeleteItem (DOC#·BODY#, 행 삭제. account_gone 경로에서는 USAGE와 RL# 행도 포함) | 복원 표 | `restore:201`, `restore:204`, `erasure:670`(delete_hub_row) | RestoredDocumentHubDeleteAccountRows |
+| GetItem | 상태 표 | `read_status` 함수 | AccountStatusReadAndCheck |
+| ConditionCheckItem | 상태 표 | `status_guard` 함수(조건 확인만) | AccountStatusReadAndCheck |
+| ConditionCheckItem (사용량·문서 없음 확인, 표시만 남기는 거래) | 복원 표 | `mark_only_items` 함수 | RestoredDocumentHubConditionCheckAccountRows (ACCT#*) |
+| PutItem (지움 표시 DEL#) | 복원 표 | `mark_put` 함수, 거래 `commit` 함수 | RestoredDocumentHubWriteAccountRows |
+| UpdateItem (사용량·분류 개수, 닫힘 표시) | 복원 표 | `redelete_items`·`settle` 함수, `close_document_hub` 함수 | RestoredDocumentHubWriteAccountRows |
+| DeleteItem (DOC#·BODY#, 행 삭제. account_gone 경로에서는 USAGE와 RL# 행도 포함) | 복원 표 | `redelete_items` 함수, `delete_hub_row` 함수 | RestoredDocumentHubDeleteAccountRows |
 | GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | 설정 | `erasure:165` | ToolConnectSsmParamRead (정확한 ARN 5개, 조회만) |
 
 - 거래(`transact_write_items`, `restore:242`(commit)·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`restore:288-290`, `erasure:575`)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
