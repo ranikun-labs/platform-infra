@@ -848,6 +848,8 @@ class ReleaseScriptTest(unittest.TestCase):
         (self.tmp / "curl-state").unlink(missing_ok=True)
         body = '{"error":"UNAUTHENTICATED"}' if product == "identity" else self.MCP_401
         defaults = {"FAKE_CURL_CODE": "401", "FAKE_CURL_BODY": body, "GITHUB_OUTPUT": str(out)}
+        if product == "devai-oauth" and not any(k.startswith("FAKE_CURL") for k in extra):
+            defaults["FAKE_CURL_SEQ"] = json.dumps(self.OAUTH_GOOD)
         defaults.update(extra)
         proc = self.run_script("release.sh", full, **self.product_env(product, caller, **defaults))
         return proc, (out.read_text().strip() if out.exists() else "")
@@ -895,11 +897,9 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertNotIn("route_integration_id", text)
 
     def test_route_domain_is_fixed_per_product(self):
-        for product, domain, body in (("identity", "api", '{"error":"UNAUTHENTICATED"}'), ("devai-mcp", "mcp", self.MCP_401),
-                                      ("devai-oauth", "oauth", '{"issuer":"x"}')):
+        for product, domain in (("identity", "api"), ("devai-mcp", "mcp"), ("devai-oauth", "oauth")):
             with self.subTest(product=product):
-                proc, state = self.run_product(product, FAKE_CURL_BODY=body,
-                                               FAKE_CURL_CODE="200" if product == "devai-oauth" else "401")
+                proc, state = self.run_product(product)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(state, "deploy_state=deployed")
                 for call in self.calls_of("apigatewayv2 get-api-mappings"):
@@ -996,7 +996,8 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertIn("does not call alias live", proc.stderr)
         self.assertEqual(len(self.calls_of("s3api put-object")), 1)
         self.assertEqual(self.calls_of("lambda update-function-code"), [])
-        self.assertEqual(state, "deploy_state=failed_manual_required")
+        self.assertEqual(state, "")  # only the zip was uploaded; the function and the alias are untouched
+        self.assertIn("Only the package was uploaded", proc.stdout)
 
     def test_identity_moves_only_alias_live(self):
         proc, _ = self.run_product("identity")
@@ -1164,6 +1165,59 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(state, "deploy_state=reverted")
         self.assertEqual(len(self.curl_calls()), 3)
 
+    def test_rate_limited_to_the_end_is_unverified_and_not_reverted(self):
+        for name, seq in {"429": [{"code": "429"}],
+                          "no answer then 429": [{"code": "000", "rc": 28}, {"code": "429"}]}.items():
+            with self.subTest(case=name):
+                proc, state = self.run_product("identity", FAKE_CURL_SEQ=json.dumps(seq))
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertEqual(state, "deploy_state=deployed_unverified")
+                self.assertEqual(len(self.curl_calls()), 3)
+                self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+                self.assertIn("rate limited", proc.stdout)
+        with self.subTest(case="first check passed, second 429"):
+            ok = {"code": "401", "body": self.MCP_401}
+            _, state = self.run_product("devai-mcp", FAKE_CURL_SEQ=json.dumps([ok, {"code": "429"}]))
+            self.assertEqual(state, "deploy_state=deployed_unverified")
+
+    def test_an_error_mixed_with_429_still_reverts(self):
+        cases = {  # product, answers in order
+            "503 then 429 in one check": ("identity", [{"code": "503"}, {"code": "429"}]),
+            "429 then 503 in one check": ("identity", [{"code": "429"}, {"code": "503"}]),
+            "429 then 500 in one check": ("identity", [{"code": "429"}, {"code": "500"}]),
+            "first check 500, second 429": ("devai-mcp", [{"code": "500"}, {"code": "429"}]),
+            "first check 429, second 200": ("devai-mcp", [{"code": "429"}] * 3 + [{"code": "200"}]),
+        }
+        for name, (product, seq) in cases.items():
+            with self.subTest(case=name):
+                proc, state = self.run_product(product, {"lambda get-alias": self.ALIAS_BACK_TO_5},
+                                               FAKE_CURL_SEQ=json.dumps(seq))
+                self.assertEqual(state, "deploy_state=reverted", proc.stdout + proc.stderr)
+
+    # oh-my-ai server/oauth: AS metadata, then the refusal of a disconnect start without parameters.
+    OAUTH_GOOD = [{"code": "200", "body": '{"issuer":"x"}'}, {"code": "400", "body": '{"error":"invalid_request"}'}]
+
+    def test_oauth_check_expects_the_refusal_of_a_disconnect_start_without_parameters(self):
+        proc, state = self.run_product("devai-oauth")
+        self.assertEqual(state, "deploy_state=deployed", proc.stdout + proc.stderr)
+        start = self.curl_calls()[-1]
+        self.assertTrue(start.endswith(" https://oauth.devai.ranikunlabs.com/disconnect/start"), start)
+        self.assertIn("-X GET", start)
+        for absent in ("Origin", "Authorization", "--data", "?", " -L"):
+            self.assertNotIn(absent, start)
+
+    def test_oauth_wrong_answer_to_the_disconnect_start_reverts_without_logging_the_body(self):
+        cases = {"feature off": {"code": "503", "body": '{"error":"DisconnectUnavailable","d":"BODYMARK"}'},
+                 "started": {"code": "303", "body": "BODYMARK"},
+                 "other 400": {"code": "400", "body": '{"error":"other","d":"BODYMARK"}'},
+                 "origin": {"code": "403", "body": '{"error":"origin_not_allowed","d":"BODYMARK"}'}}
+        for name, answer in cases.items():
+            with self.subTest(case=name):
+                proc, state = self.run_product("devai-oauth", {"lambda get-alias": self.ALIAS_BACK_TO_5},
+                                               FAKE_CURL_SEQ=json.dumps([self.OAUTH_GOOD[0], answer]))
+                self.assertEqual(state, "deploy_state=reverted", proc.stdout + proc.stderr)
+                self.assertNotIn("BODYMARK", proc.stdout + proc.stderr)
+
     def test_public_check_failure_reverts_to_previous_version(self):
         proc, _ = self.run_product("devai-mcp", {"lambda get-alias": self.ALIAS_BACK_TO_5}, FAKE_CURL_CODE="200")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -1308,8 +1362,6 @@ class ReleaseScriptTest(unittest.TestCase):
     def test_every_stop_after_a_write_records_a_state(self):
         fail = [_resp(rc=255, err="error")]
         cases = {
-            "s3 upload": {"s3api put-object": fail},
-            "s3 version read": {"s3api head-object query=VersionId": fail},
             "code update": {"lambda update-function-code": fail},
             "wait": {"lambda wait": fail},
             "cancelled job": {"lambda wait": [{"out": "", "rc": 0, "err": "", "term": True}]},
@@ -1343,6 +1395,18 @@ class ReleaseScriptTest(unittest.TestCase):
                 _resp(out=json.dumps({"IntegrationUri": self.lambda_uri(fn, "")}))]})
         self.assert_refused_before_any_write(proc, "does not call alias live")
         self.assertEqual(state, "")
+
+    def test_stop_after_the_upload_only_is_not_a_manual_state(self):
+        # Only the package reached S3. The function and the alias are untouched, so no manual-check state is recorded.
+        fail = [_resp(rc=255, err="error")]
+        for name, change in {"s3 upload": {"s3api put-object": fail},
+                             "s3 version read": {"s3api head-object query=VersionId": fail}}.items():
+            with self.subTest(stop=name):
+                proc, state = self.run_product("devai-mcp", change)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(state, "")
+                self.assertRegex(proc.stdout, r"Only the package was uploaded.*may remain in S3 at dev-lambda/devai-mcp/")
+                self.assertEqual(self.calls_of("lambda update-function-code"), [])
 
     def test_failed_rollback_records_a_state(self):
         out = self.tmp / "gh_output"
