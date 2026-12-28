@@ -160,9 +160,9 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
 2. 변경 목록을 본다. 기대 결과는 "import만 있거나 변경 0"이다(기존 리소스를 가져오는 것만 있음).
    - 승인 금지: 아래 중 하나라도 나오면 승인하지 않는다.
      - `~ branch` 또는 `~ branch_pattern`(기본 브랜치나 배포 브랜치 정책이 목표값과 다름)
-     - `+ create`(import가 빠졌거나 리소스가 새로 생김)
-     - update 또는 delete
-   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다.
+     - `+ create`(import가 빠졌거나 리소스가 새로 생김). 단 RPL-541 기대 계획의 create 1건(`oh-my-ai/ai-review`의 dev 배포 정책)은 예외다. 18번 절의 기대 목록과 정확히 같을 때만 허용한다.
+     - update 또는 delete. 단 RPL-541 기대 계획의 update 1건(`github_repository_environment.managed["oh-my-ai/ai-review"]`)은 예외다. 18번 절과 같을 때만 허용한다.
+   - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다. 단 18번 절의 `oh-my-ai/ai-review` dev 배포 정책 create 1건은 예외다.
    - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(`dev_ruleset_ids`가 비어 있으면 나오지 않아야 한다). 승인하지 않는다.
    - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
 3. 2번 조건을 만족하고(import만 또는 변경 0), 0~0-2번 확인이 끝났고, 내려받은 `.txt`·`.json`의 SHA-256이 plan job Job Summary의 `SHA-256(상세 .txt)`·`SHA-256(plan .json)` 값과 같을 때만 apply를 승인한다(S3에 저장된 digest와 비교하지 않는다). 확인 전에는 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
@@ -385,3 +385,77 @@ A안(Owner 결정, RPL-499): dev 브랜치는 Owner가 GitHub UI에서 직접 �
 - GitHub 서버 측 보호 규칙 없음: 직접 push·main 병합을 기술적으로 막지 못한다. dev·main에 PR 필수, rebase·merge 방식 강제, 필수 체크가 서버에서 강제되지 않는다.
 - 완화(절차로 유지, 결정 기록 0002 RPL-519): Cloudflare Production branch는 main을 유지한다. 배포는 versions upload 방식이다. main 병합 시 빌드와 Worker 버전 등록만 하고, 운영 반영은 Owner 승인 후 지정 Version ID 승격으로만 한다. Preview Builds와 Version URL은 OFF, Web Analytics는 개인정보 고지 정비 전까지 OFF다.
 - 이 한계는 PR 본문과 병합 판단에 그대로 기록한다. 무료 플랜에서 ruleset을 쓰려면 저장소를 공개하거나 플랜을 올려야 하며, 둘 다 Owner 결정 사항이다.
+
+## 18. RPL-541: 기존 ai-review environment 가져오기
+
+결론: GitHub에 이미 있는 environment `oh-my-ai/ai-review`를 삭제·재생성하지 않고 Terraform state에 편입한다. 값은 코드 값(승인자 Owner 1명, 관리자 우회 끔, dev 브랜치만 배포 허용)으로 맞춘다.
+
+전제 정정: 이전 코드의 "적용 전에 environment가 없음을 확인한다"는 틀렸다. 화면상 `oh-my-ai/ai-review`는 이미 있다(승인자 없음, 관리자 우회 허용, 브랜치 제한 없음, 변수·비밀 없음). 그래서 create로 계획하면 기존 설정을 덮어쓰는 것이다. 실행 52242005714의 계획은 쓰지 않는다.
+
+- 가져오기 대상: `imports.tf`의 `local.existing_managed_environment_imports` 명시 목록(키 `oh-my-ai/ai-review`, ID `oh-my-ai:ai-review`). 모든 managed를 무조건 가져오지 않는다. 없는 environment를 가져오면 실패한다.
+- 대상을 늘리려면 GitHub에 그 environment가 있는지 먼저 확인하고, 목록에 한 줄씩 PR로 추가한다.
+
+### 18-1. 기대 계획 (apply 전 이 표와 대조한다)
+
+| 주소 | 행위 | 변경 속성 | 요약 표 행 |
+|---|---|---|---|
+| `module.repo_settings.github_repository_environment.managed["oh-my-ai/ai-review"]` | 가져오기 + 제자리 변경 1 | reviewers(없음→Owner 1명), can_admins_bypass(true→false), deployment_branch_policy(제한 없음→custom 켬) | import+update 1 |
+| `module.repo_settings.github_repository_environment_deployment_policy.this["oh-my-ai/ai-review/dev"]` | 생성 1 | 배포 허용 브랜치 `dev` | create 1 |
+| 그 밖 전부 | 0 | — | 0 |
+
+- 삭제·교체 0, 다른 저장소 0, secret·variable 0(이 모듈은 둘 다 관리하지 않는다).
+- 허용되는 속성 차이: prevent_self_review가 비어 있음→false로 표시되는 것은 허용한다(값 의미는 같다).
+- 중단 조건: wait_timer 변경이 보이면 apply를 승인하지 않고 중단해 Owner가 확인한다. 이 PR은 wait_timer를 코드로 관리하지 않으므로 변경이 보이면 이상 신호다.
+- 근거(Owner 화면 확인, 2026-12-28): finance-harness-be의 `dev-finance-deploy` 허용 브랜치는 `dev`만이다. 이전 코드는 `main`도 허용하고, 정책 ID 67525321을 가져오기 목록에 두었다. 이 PR은 `main` 허용 항목과 그 ID 입력을 뺐다. dev 정책(70129395)과 publish 값은 그대로다.
+- 확인할 점: 화면에서 `main`이 이미 없다면 이 변경은 맞다. 화면에 `main`이 아직 있다면 Owner가 먼저 그 정책을 GitHub에서 지운 뒤 승인한다. 코드만 바꿔서는 live 정책이 지워지지 않는다.
+- 중단 조건(finance 정책): 옛 `main` 정책이 state에 들어 있으면(이전 apply로 가져온 경우) 코드에서 주소가 사라져 plan이 `prevent_destroy`로 실패한다. dev 정책 ID가 바뀌었거나 publish 값이 다르면 create나 import가 실패로 나온다. 어느 경우든 승인하지 않고 멈춘다.
+- 기대 계획은 그대로다: import+update 1(`ai-review`), create 1(`ai-review` dev 정책), 삭제·교체 0, 다른 저장소 0.
+- 근거(코드): `variables.tf`의 `oh-my-ai.managed_environment_protection["ai-review"]`(reviewer 133094660, prevent_self_review false, can_admins_bypass false), `environment_branches["ai-review"] = ["dev"]`. 모듈 `managed_deployment_policies`는 관리 대상 environment의 정책을 ID 없이 만든다.
+- 요약 표 변경(RPL-541): 가져오기 행은 이전에 import만 셌고 제자리 변경이 가려졌다. 이제 `import+update`로 따로 센다(`.github/scripts/settings_plan_summary.sh`, 시험 `test_settings_plan_summary_import.py`).
+- 자동 검사의 한계: `plan_destroy_gate.sh`는 삭제·교체만 막는다. 위 기대 개수(create 1, import+update 1)를 자동으로 맞추는 검사는 없다. 승인자가 이 표와 요약 행을 직접 대조한다(NOT_RUN: 실제 plan 없음).
+
+### 18-2. 실행 조건과 순서
+
+- plan(`dev-github-settings-plan.yml`의 workflow_dispatch)과 apply(`dev-github-settings-apply.yml`)는 둘 다 `refs/heads/main`에서만 실행된다. PR은 fmt·validate만 한다. 그래서 PR을 main에 병합한 뒤 Owner가 수동 plan을 실행하고, 18-1 표와 맞을 때만 apply를 승인한다.
+- 승인 전 확인: `dev-github-settings` environment 보호(0번 절)와 App 권한(5번 절)이 끝났는지.
+- 실행 52242005714(이전 계획, create로 계산됨)는 재실행하지 않고 승인하지 않는다. 항상 새 main HEAD에서 새 실행을 한다.
+- main에 올리는 경로: 이 변경을 dev에 병합한 뒤, 같은 변경만 main 기준 브랜치로 옮긴 별도 PR을 merge commit으로 병합한다. 이 PR은 main-source 체크가 빨간색이 되는 정책 예외다. 그래서 Owner의 명시 승인과 새 HEAD 재검수가 필요하다. 체크는 끄지 않는다.
+
+### 18-3. 확인되지 않은 것 (UNKNOWN)
+
+- `oh-my-ai/ai-review`에 dev 배포 정책이 이미 있는지: UNKNOWN. environment API가 403이라 읽지 못했다. 화면의 "브랜치 제한 없음"은 custom_branch_policies가 꺼져 있다는 뜻이라 정책은 보통 없다. 추정이며 확인하지 않았다.
+  - 같은 이름 정책이 이미 있으면 GitHub 문서상 생성 요청이 303 응답이다. provider가 이를 실패로 처리할지, 기존 정책을 가져올지는 UNKNOWN이다(provider 처리 방식을 이 PR에서 확인하지 못했다).
+  - 더 큰 위험: 기존 정책이 있다면 꺼져 있던 다른 정책(예: `*`)이 다시 효력을 가질 수 있다. 이 정책은 Terraform state 밖이라 plan에 보이지 않는다.
+  - 필수 단계(적용 직후): Owner가 GitHub 화면에서 `ai-review`의 배포 브랜치 정책 목록이 정확히 `dev` 1개인지 확인한다. 다르면 배포를 막고 중단한다. 이 확인 없이는 적용을 완료로 보지 않는다.
+  - 기존 정책이 확인되면 apply를 멈추고 정책 ID를 `deployment_policy_ids`에 넣는 별도 PR을 연다(ID 추정 금지, ID 없이 import하지 않는다).
+- 기존 environment의 변수·비밀 개수: UNKNOWN(읽기 403). apply 전에 Owner가 `ai-review`의 secrets·variables 개수를 기록하고, apply 후 같은 값인지 본다.
+  - 이 모듈은 secret·variable 리소스가 없다. plan에도 나오지 않아야 한다. provider가 update 때 이를 지우는지는 실제 apply로 확인하지 못했다(UNKNOWN).
+
+### 18-4. 중간 실패 시 남는 것
+
+- 순서: 제자리 변경(environment 갱신) → 배포 정책 생성. 정책 생성이 실패하면 environment 설정 변경분(승인자·우회 끔·custom 정책 켬)은 남고, 정책은 0개다.
+  - 결과: `ai-review`로의 배포가 전부 거부된다(fail-closed). 보안 경계가 약해지지는 않는다. 차단만 된다.
+  - 조치: 원인(18-3)을 고친 뒤 main에서 plan·apply를 새로 실행한다. 이전 plan 파일은 적용하지 않는다.
+- 가져오기는 apply 성공 때 state에 반영된다. 중간에 실패하면 state에는 성공한 주소만 남는다. 다음 plan에서 남은 항목을 다시 보여 준다.
+- environment 삭제는 `prevent_destroy`로 막혀 있다. environment와 그 secret·variable은 지워지지 않는다.
+
+### 18-5. 되돌리기 (삭제가 아니라 state 처리)
+
+- 사실: 적용 뒤 import 목록(`existing_managed_environment_imports`)만 빼면 plan 변경은 0이다. "will be created"가 아니다. 코드가 managed_environment_protection을 그대로 두는 한 managed 주소는 state에 남아 있다.
+- 사실: `state rm`만 하고 코드를 두면 다음 plan에서 다시 import·create가 나온다. 되돌리기가 아니다.
+- 사실: `managed_environment_protection`을 먼저 빼면 managed 주소가 설정에서 사라져 `prevent_destroy`로 plan이 실패하고, 다른 저장소 설정 plan까지 막힌다.
+- removed 블록은 쓰지 않는다. 요약 스크립트가 `forget` 행동을 거부하므로 대안이 아니다.
+- 되돌리기 순서(고정):
+  1. 실행 중지: 진행 중인 plan·apply가 있으면 취소하고 새 실행을 시작하지 않는다.
+  2. 코드 되돌리기 PR 병합: 가져오기 목록(`existing_managed_environment_imports`)과 `ai-review`의 `managed_environment_protection` 항목을 함께 뺀다. 이 PR을 병합하면 managed 주소가 설정에서 사라지므로, 병합 뒤 4단계 전까지 plan은 `prevent_destroy`로 실패한다. 그래서 2단계와 4단계는 같은 Owner 작업 창에서 연속으로 한다. 실패한 plan이 다른 저장소 설정까지 막는 것도 이 기간이다.
+  3. State 백업: 현재 state 파일을 비공개 위치에 복사해 둔다. 백업 없이 4단계를 하지 않는다.
+  4. Owner 승인 후 두 주소를 함께 `state rm`한다: `module.repo_settings.github_repository_environment.managed["oh-my-ai/ai-review"]`와 `module.repo_settings.github_repository_environment_deployment_policy.this["oh-my-ai/ai-review/dev"]`. 둘 중 하나만 빼면 다음 plan에서 나머지가 create나 실패로 나온다.
+  5. 새 plan에서 삭제·생성 0을 확인한다. 2~4단계 사이 plan은 실패할 수 있으며, 이는 예상 동작이다(실패는 `prevent_destroy`가 막은 것이다). 4단계 뒤에도 실패하면 apply하지 말고 state 백업으로 되돌린다.
+- 실행 주체: Owner가 state 백업과 `state rm`을 직접 한다. AI나 Writer는 state에 접근하지 않는다. 코드 되돌리기 PR은 일반 PR 절차(검수, 병합)로 진행한다.
+- GitHub 설정 값 되돌리기(승인자 없음, 우회 허용, 제한 없음): Terraform으로는 할 수 없다. reviewer 최소 1명 검증과 `prevent_destroy`가 막는다. Owner가 UI 또는 API로 수동 되돌리고, 그 사실을 Jira에 남긴다.
+
+### 18-6. 알려진 한계
+
+- dev 배포 정책 ID는 없다. 이 PR은 ID를 넣지 않는다(추정 금지). 18-3 참고.
+- `terraform plan`은 이 PR에서 실행하지 않았다(GitHub 읽기 권한과 state 접근이 필요하다). 검증은 fmt, validate, 모듈 mock 시험, 정적 계약 시험, 요약 스크립트 시험까지다.
+- 새 정적 시험 `test_github_settings_managed_import.py`와 `test_settings_plan_summary_import.py`는 `.github/workflows/terraform-validate.yml`의 destroy gate 시험 단계 바로 뒤에 연결했다(matrix root `shared`). 이 워크플로 줄 추가는 신뢰 루트 변경이므로 Owner 검수 대상이다. CI 실행 결과는 PR 체크로 확인한다.

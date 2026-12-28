@@ -45,8 +45,11 @@ fi
 jq -r '
   def protected:
     ((.type // "") | test("^github_(repository_ruleset|branch_protection(_v3)?|branch_default|repository_environment(_deployment_policy)?)$"));
+  # import 표시 리소스는 가져온 뒤 바뀌는 값까지 같이 센다(RPL-541). 가져오기만(no-op)이면 "import", 바뀌면 "import+update"처럼 구분한다.
+  # 예전에는 import가 우선이라 제자리 변경(update)이 import 행에 가려졌다.
   def kind:
-    if .change.importing != null then "import"
+    if .change.importing != null and .change.actions == ["no-op"] then "import"
+    elif .change.importing != null then "import+" + (.change.actions | join("+"))
     elif .change.actions == ["create"] then "create"
     elif .change.actions == ["update"] then "update"
     elif .change.actions == ["delete"] then "delete"
@@ -68,7 +71,7 @@ jq -r '
         | select(($b[$k]) != ($a[$k]))
         | "\($k) (\(hint($k; $b[$k]; $a[$k])))" ];
   [(.resource_changes // [])[] | select(.change.actions != ["read"])] as $rc
-  | ["import", "create", "update", "delete", "replace", "no-op", "other"] as $kinds
+  | ["import", "import+create", "import+update", "import+create+delete", "import+delete+create", "create", "update", "delete", "replace", "no-op", "other"] as $kinds
   | "### 구분별 리소스 수",
     "| 구분 | 리소스 수 |", "|---|---|",
     ($kinds[] as $k | "| \($k) | \([$rc[] | select(kind == $k)] | length) |"),
