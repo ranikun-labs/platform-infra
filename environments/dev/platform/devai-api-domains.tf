@@ -305,12 +305,16 @@ resource "aws_apigatewayv2_stage" "devai_oauth_default" {
 }
 
 resource "aws_apigatewayv2_integration" "devai_oauth" {
-  count                  = local.devai_oauth_route_on
-  api_id                 = aws_apigatewayv2_api.devai_oauth[0].id
-  integration_type       = "AWS_PROXY"
-  integration_uri        = format(local.devai_lambda_invoke_uri, local.devai_oauth_fn_arn)
+  count            = local.devai_oauth_route_on
+  api_id           = aws_apigatewayv2_api.devai_oauth[0].id
+  integration_type = "AWS_PROXY"
+  # RPL-647: $LATEST by default; alias live when devai_oauth_live_route_enabled (devai-live-alias.tf).
+  integration_uri        = format(local.devai_lambda_invoke_uri, local.devai_oauth_target_arn)
   payload_format_version = "2.0"
   timeout_milliseconds   = 29000
+  # Both permissions exist before the URI changes: the :live one must be there for the new URI, and the old one stays
+  # until its removal switch (devai_oauth_legacy_permission_removed). Destroy order follows: the URI moves before the old permission goes.
+  depends_on = [aws_lambda_permission.devai_oauth, aws_lambda_permission.devai_oauth_live]
 
   lifecycle {
     precondition {
@@ -332,7 +336,8 @@ resource "aws_apigatewayv2_route" "devai_oauth" {
 }
 
 resource "aws_lambda_permission" "devai_oauth" {
-  count         = local.devai_oauth_route_on
+  # RPL-647 step 3: false by default (count unchanged). true removes this unqualified ($LATEST) permission (devai-live-alias.tf).
+  count         = var.devai_oauth_legacy_permission_removed ? 0 : local.devai_oauth_route_on
   statement_id  = "AllowDevaiOauthApi"
   action        = "lambda:InvokeFunction"
   function_name = local.devai_oauth_fn_arn
