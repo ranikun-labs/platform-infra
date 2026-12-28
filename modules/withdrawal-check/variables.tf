@@ -21,9 +21,6 @@ variable "tags" {
 }
 
 # Table names. Must equal the values the tool checks against SSM and its own constants (see dev_ai_account_erasure.py).
-variable "account_status_table_name" {
-  type = string
-}
 
 variable "document_hub_table_name" {
   type = string
@@ -32,6 +29,16 @@ variable "document_hub_table_name" {
 variable "permissions_boundary_arn" {
   description = "Ceiling of the function role. Must be a boundary that allows exactly the actions listed in main.tf. Not the document hub's boundary."
   type        = string
+}
+
+variable "scheduler_permissions_boundary_arn" {
+  description = "Ceiling of the scheduler role (invoke of this one function). Exact boundary ARN from environments/dev/release-boundaries."
+  type        = string
+  default     = null
+}
+
+variable "account_status_table_name" {
+  type = string
 }
 
 variable "package_s3_bucket" {

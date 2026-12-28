@@ -43,6 +43,16 @@ variable "withdrawal_check_permissions_boundary_arn" {
   }
 }
 
+variable "withdrawal_check_scheduler_permissions_boundary_arn" {
+  description = "Exact policy/dev-boundary/<name> ARN that caps the scheduler role (invoke of the one function). Required when the schedule is on. Output withdrawal_check_scheduler_boundary_arn of environments/dev/release-boundaries."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.withdrawal_check_scheduler_permissions_boundary_arn == null ? !var.withdrawal_check_schedule_enabled : can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/[A-Za-z0-9+=,.@_-]+$", var.withdrawal_check_scheduler_permissions_boundary_arn))
+    error_message = "withdrawal_check_scheduler_permissions_boundary_arn is required when the schedule is on, and must be an exact policy/dev-boundary/<name> ARN (no wildcard)."
+  }
+}
+
 # The ZIP: the two tool scripts at its root, built and reviewed outside this repository. All four are required when enabled.
 variable "withdrawal_check_package_s3_bucket" {
   type    = string
@@ -85,19 +95,20 @@ module "withdrawal_check" {
   count  = var.withdrawal_check_enabled ? 1 : 0
   source = "../../../modules/withdrawal-check"
 
-  aws_region                = var.aws_region
-  aws_account_id            = var.aws_account_id
-  tags                      = local.tags
-  account_status_table_name = var.withdrawal_check_account_status_table
-  document_hub_table_name   = local.name
-  permissions_boundary_arn  = var.withdrawal_check_permissions_boundary_arn
-  package_s3_bucket         = var.withdrawal_check_package_s3_bucket
-  package_s3_key            = var.withdrawal_check_package_s3_key
-  package_s3_object_version = var.withdrawal_check_package_s3_object_version
-  package_source_code_hash  = var.withdrawal_check_package_source_code_hash
-  log_retention_days        = var.log_retention_days
-  alarm_topic_arns          = var.alarm_topic_arns
-  schedule_enabled          = var.withdrawal_check_schedule_enabled
+  aws_region                         = var.aws_region
+  aws_account_id                     = var.aws_account_id
+  tags                               = local.tags
+  account_status_table_name          = var.withdrawal_check_account_status_table
+  document_hub_table_name            = local.name
+  permissions_boundary_arn           = var.withdrawal_check_permissions_boundary_arn
+  scheduler_permissions_boundary_arn = var.withdrawal_check_scheduler_permissions_boundary_arn
+  package_s3_bucket                  = var.withdrawal_check_package_s3_bucket
+  package_s3_key                     = var.withdrawal_check_package_s3_key
+  package_s3_object_version          = var.withdrawal_check_package_s3_object_version
+  package_source_code_hash           = var.withdrawal_check_package_source_code_hash
+  log_retention_days                 = var.log_retention_days
+  alarm_topic_arns                   = var.alarm_topic_arns
+  schedule_enabled                   = var.withdrawal_check_schedule_enabled
 }
 
 output "withdrawal_check_summary" {
