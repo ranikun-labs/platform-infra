@@ -507,14 +507,14 @@ run "reject_wrong_app_ecr_repository" {
   expect_failures = [var.ecs_execution_boundary_inputs]
 }
 
-run "reject_gateway_without_cloudflared" {
+run "reject_gateway_empty_additional_repositories" {
   command = plan
   variables {
     ecs_execution_boundary_enabled = true
     ecs_execution_boundary_inputs = {
       gateway = {
         ecr_repository_name             = "ranikun/platform/gateway"
-        additional_ecr_repository_names = ["ranikun/platform/tools"]
+        additional_ecr_repository_names = []
         log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
         old_secret_arns                 = []
         ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
@@ -524,11 +524,19 @@ run "reject_gateway_without_cloudflared" {
   expect_failures = [var.ecs_execution_boundary_inputs]
 }
 
-run "reject_empty_additional_repositories" {
+# core and carelog may run without a sidecar or init image: an empty list is accepted for them.
+run "accept_empty_additional_for_core_and_carelog" {
   command = plan
   variables {
     ecs_execution_boundary_enabled = true
     ecs_execution_boundary_inputs = {
+      carelog = {
+        ecr_repository_name             = "ranikun/carelog/api"
+        additional_ecr_repository_names = []
+        log_group_name                  = "/ecs/ranikun-carelog-dev-api"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/shared/enrollment-service"]
+      }
       core = {
         ecr_repository_name             = "ranikun/platform/core"
         additional_ecr_repository_names = []
@@ -536,9 +544,56 @@ run "reject_empty_additional_repositories" {
         old_secret_arns                 = []
         ssm_parameter_names             = ["/ranikun/dev/core/claims"]
       }
+      gateway = {
+        ecr_repository_name             = "ranikun/platform/gateway"
+        additional_ecr_repository_names = ["cloudflared"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
+      }
     }
   }
-  expect_failures = [var.ecs_execution_boundary_inputs]
+
+  assert {
+    condition     = length(aws_iam_policy.ecs_execution) == 3 && length(jsondecode(aws_iam_policy.ecs_execution["core"].policy).Statement[1].Resource) == 1 && length(jsondecode(aws_iam_policy.ecs_execution["carelog"].policy).Statement[1].Resource) == 1
+    error_message = "core and carelog must accept an empty additional list and keep only their app repository."
+  }
+}
+
+# The gateway sidecar image may have another name than cloudflared: any plain repository name in the list is accepted.
+run "accept_gateway_sidecar_with_other_name" {
+  command = plan
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      carelog = {
+        ecr_repository_name             = "ranikun/carelog/api"
+        additional_ecr_repository_names = []
+        log_group_name                  = "/ecs/ranikun-carelog-dev-api"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/shared/enrollment-service"]
+      }
+      core = {
+        ecr_repository_name             = "ranikun/platform/core"
+        additional_ecr_repository_names = []
+        log_group_name                  = "/ecs/ranikun-platform-dev-core"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/core/claims"]
+      }
+      gateway = {
+        ecr_repository_name             = "ranikun/platform/gateway"
+        additional_ecr_repository_names = ["gateway-tunnel"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
+      }
+    }
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_iam_policy.ecs_execution["gateway"].policy).Statement[1].Resource, "arn:aws:ecr:ap-northeast-2:123456789012:repository/gateway-tunnel")
+    error_message = "A gateway sidecar repository with a name other than cloudflared must be allowed when listed."
+  }
 }
 
 run "reject_wildcard_additional_repository" {
