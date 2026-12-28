@@ -1,7 +1,7 @@
 # DEV 탈퇴 계정 문서 기한 확인 실행서 (RPL-633)
 
 탈퇴한 계정의 문서가 7일 안에 지워졌는지 매일 한 번 확인하고, 기한을 넘기거나 확인하지 못한 계정이 있으면 경보를 보낸다.
-확인 도구는 읽기만 한다. 지우거나 고치지 않는다. 지워야 할 계정은 [계정 삭제 실행서](dev-ai-account-erasure.md)의 절차로 사람이 처리한다.
+확인 도구는 읽기만 한다. 지우거나 고치지 않는다. 지워야 할 계정은 계정 삭제 실행서(platform-services 저장소의 `docs/runbooks/dev-ai-account-erasure.md`, 이 저장소에는 없다)의 절차로 사람이 처리한다.
 
 - 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보)
 - 확인 도구: platform-services `scripts/dev_ai_withdrawal_deadline_check.py`(상태 표와 허브를 읽는 부분은 `dev_ai_account_erasure.py`를 가져다 쓴다)
@@ -68,9 +68,9 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 
 ### 완료 없음 경보의 첫날 (completed-missing)
 
-- 거짓 경보가 날 수 있는 경우: 일정을 12:00 UTC 뒤에 켜면, 켠 날의 UTC 하루 기간 안에 예약 실행이 없다. 그 기간이 끝나는 00:00 UTC에 "데이터 없음 = 경보"로 판정되어 한 번 울릴 수 있다. 설계 규칙으로 막는다: 일정은 12:00 UTC 전에 켜거나, 켠 날 손 실행(3절)으로 같은 기간에 Completed를 하나 남긴다. 손 실행은 필수다.
+- 거짓 경보가 날 수 있는 경우: `completed-missing`은 데이터 없음을 "경보"로 센다(missing = breaching, 26칸 중 26칸). 켜는 시점 이전의 빈 칸도 평가에 들어갈 수 있다고 설계상 본다. 그래서 일정을 켜기 전에 3절 손 실행으로 Completed를 하나 남기는 것이 필수다. 손 실행 시각 T 뒤에는 다음 12:00 UTC 예약 실행이 24시간 안에 오므로(26시간 창 안), 정상 일정이면 T 이후 26칸 중에 Completed가 항상 들어간다. 12:00 UTC 시각과는 무관하다.
 - 빈 지표가 하루를 넘겼을 때: 26개 기간이 모두 "데이터 없음 = 경보"로 판정되는 동안 ALARM이 유지된다. 실행이 다시 Completed를 남기면 그 시간 칸부터 판정이 풀린다. 알림이 반복되는지는 확인하지 못했다(UNKNOWN, 위 4절).
-- 켜는 날 거짓 경보: 26개 칸이 모두 비어야 울리므로 켠 직후 하루 안에는 울리지 않는다고 설계상 본다. 다만 켠 직후의 평가 방식(기간이 시작되기 전 칸을 어떻게 셀지)은 확인하지 못했다(UNKNOWN). 그래서 켜는 날 손 실행(3절) 한 번이 먼저이고 필수다. 손 실행 결과(`COMPLETE`, exit 0 또는 10)를 확인한 뒤에만 일정(`withdrawal_check_schedule_enabled`)을 켠다.
+- 켜는 날 거짓 경보: 이전 26칸에 Completed가 없으면 켜자마자 경보가 울릴 수 있다고 본다(위 설명). 그래서 켜기 직전 손 실행(3절) 한 번이 먼저이고 필수다. 이 설계 판단은 코드(`missing = breaching`, `evaluations = 26`)에서 나온 것이고, 켠 직후 CloudWatch가 기간 이전 칸을 어떻게 평가하는지는 AWS에서 확인하지 않았다(UNKNOWN). 손 실행 결과(`COMPLETE`, exit 0 또는 10)를 확인한 뒤에만 일정(`withdrawal_check_schedule_enabled`)을 켠다.
 - 확인하지 못한 것(UNKNOWN): CloudWatch가 켠 직후 칸을 어떻게 평가하는지는 AWS에서 확인하지 않았다(AWS 호출 금지). 켜기 전 시험 계정 또는 손 실행 한 번으로 확인한다.
 - 일정을 끄면 이 경보도 같은 스위치로 함께 사라진다.
 
