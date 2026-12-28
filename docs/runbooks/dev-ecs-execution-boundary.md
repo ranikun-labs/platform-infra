@@ -34,13 +34,13 @@
 
 | 서비스 | 앱 저장소 | 추가 저장소(모듈이 같은 역할에 pull 허용) | 로그 그룹 (고정) |
 | --- | --- | --- | --- |
-| gateway | `ranikun/platform/gateway` | `cloudflared`(필수 사이드카, 없으면 입력 검사에서 거부) | `/ecs/ranikun-platform-dev-gateway` |
+| gateway | `ranikun/platform/gateway` | 사이드카 이미지 저장소(필수, 없으면 입력 검사에서 거부). 사이드카가 본체와 같은 저장소(`ranikun/platform/gateway`)를 쓰면 그 이름을 넣는다(중복은 한 번만 허용) | `/ecs/ranikun-platform-dev-gateway` |
 | core | `ranikun/platform/core` | trust-init 이미지 저장소(truststore를 켤 때 필요) | `/ecs/ranikun-platform-dev-core` |
 | carelog-api | `ranikun/carelog/api` | tls-proxy 이미지 저장소(https_enrollment를 켤 때 필요) | `/ecs/<carelog 로그 그룹>`(고정 접두사 없음, 입력 확인) |
 
 - 추가 저장소 목록은 gateway에서만 비면 안 된다(사이드카 필수). core와 carelog는 빈 목록을 허용한다(보조 이미지를 쓰지 않는 구성).
 - 추가 저장소 이름은 저장소 안에 고정돼 있지 않다(예시 파일은 gateway의 `cloudflared`만 보여 준다). 그래서 형식만 검사하고,
-  와일드카드·ARN 형식·`ranikun/finance`(하위 경로 포함) 저장소·다른 서비스의 앱 저장소는 거부한다.
+  와일드카드·ARN 형식·`ranikun/finance`(하위 경로 포함) 저장소·다른 서비스의 앱 저장소는 거부한다. 자기 서비스의 앱 저장소는 사이드카가 같은 저장소를 쓸 때 허용한다.
 - core와 gateway 로그 그룹은 `release/platform/variables.tf`의 `name_prefix == "ranikun-platform-dev"` 강제에 따라
   `/ecs/ranikun-platform-dev-core`, `/ecs/ranikun-platform-dev-gateway`로 입력 검사에서 고정한다.
 - carelog 로그 그룹은 carelog 루트의 `service_name_override` 또는 기본값 `dev-carelog`에 따른다. 실제 값을 확인해 넣는다. UNKNOWN.
@@ -105,6 +105,11 @@
 
 바. 서비스 하나에 새 상한 연결 (별도 Owner 승인, 비밀은 아직 Secrets Manager)
 - 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
+- 적용 경로(코드 기준, `.github/workflows/dev-terraform-apply.yml`·`terraform-validate.yml`):
+  - gateway, core: platform 루트 변경이므로 CI 경로다. 연결 PR을 dev에 병합하면 `dev-platform-plan`이 계획을 만들고, dev 푸시에서 `dev-infra-apply` 환경 승인을 거쳐 적용한다. 승인 게이트가 Owner 확인 지점이다. 관리자 로컬 apply가 아니다.
+  - carelog-api: carelog 루트는 CI 적용 대상이 아니므로 관리자 로컬 plan·apply다(Owner 승인 후).
+  - 상한 root(`environments/dev/release-boundaries`)의 생성(가 단계)만 관리자 로컬 apply다.
+  - 이 바 단계의 상한 ARN은 상한 root 출력(`ecs_execution_boundary_arns`)에서 받아 각 루트 입력에 넣는다.
 - 새 작업 정의로 기동하고 기동 로그에 권한 거부가 없는지, 헬스 체크와 로그인·인증이 정상인지 본다.
 - 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패.
 
