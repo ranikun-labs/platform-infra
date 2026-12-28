@@ -76,31 +76,3 @@ resource "aws_lambda_permission" "document_hub" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.devai[0].execution_arn}${local.document_hub_source_suffixes[each.key]}"
 }
-
-# RPL-633 web origin. The one allowed browser origin of the web routes. It must match PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS in
-# environments/dev/document-hub (the function answers CORS; the API has no cors_configuration). Empty is allowed only while the
-# web routes are off.
-variable "document_hub_web_cors_origin" {
-  description = "The exact https origin the web routes accept (RPL-633). Required while document_hub_web_routes_enabled is true. Must equal the document hub's PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS."
-  type        = string
-  default     = ""
-  nullable    = false
-}
-
-locals {
-  document_hub_web_approved_origin = "https://devai.ranikunlabs.com"
-}
-
-# Plan-time guard. It exists only while the web routes are on, so the off plan is unchanged. Empty, a wildcard, http, a
-# trailing slash, several addresses or any other value refuse the plan. The value is a public web address.
-resource "terraform_data" "document_hub_web_origin" {
-  count = local.document_hub_routes_on ? 1 : 0
-  input = var.document_hub_web_cors_origin
-
-  lifecycle {
-    precondition {
-      condition     = var.document_hub_web_cors_origin == local.document_hub_web_approved_origin
-      error_message = "The document hub web routes need document_hub_web_cors_origin to be exactly the approved https origin (no wildcard, no http, no trailing slash, one address only). Set it, then plan again."
-    }
-  }
-}

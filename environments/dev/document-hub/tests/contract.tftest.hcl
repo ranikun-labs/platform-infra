@@ -14,6 +14,7 @@ variables {
   alarm_topic_arns         = ["arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"]
   # Approved hub settings (RPL-633). Required by the plan once document_hub_enabled is true. Full set: limits_env.tftest.hcl.
   environment = {
+    PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS  = "https://devai.ranikunlabs.com"
     PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES     = "10485760"
     PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES        = "30"
     PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS         = "200"

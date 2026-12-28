@@ -87,7 +87,6 @@ run "exact_routes_on_the_web_alias" {
   variables {
     devai_api_domains_enabled       = true
     document_hub_web_routes_enabled = true
-    document_hub_web_cors_origin    = "https://devai.ranikunlabs.com"
   }
 
   assert {
