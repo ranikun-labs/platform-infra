@@ -64,7 +64,7 @@ check "alarms_reach_someone" {
 # ---- Extra alarms (RPL-633), OFF by default. Same topics, name prefix and tags as above. Turn on with document_hub_extra_alarms_enabled.
 # SystemErrors is reported per (TableName, Operation) only, so the table alarm is one metric-math sum over the operations the hub's
 # DynamoDB adapter calls (platform-services origin/dev, document-hub adapter/dynamodb: GetItem, BatchGetItem, Query, PutItem,
-# UpdateItem, TransactWriteItems). The sum is '+' over FILL(mN,0) terms, so an empty operation counts as 0 (RPL-633 hardening; this replaces the earlier plain sum). Operations the hub never calls are not in the list. DeleteItem is not called by the hub code (the operator erasure
+# UpdateItem, TransactWriteItems). The sum is plain '+' with no FILL (per the review decision); see the PR body for the open check. Operations the hub never calls are not in the list. DeleteItem is not called by the hub code (the operator erasure
 # tool calls it, outside this alarm). Reference: DynamoDB metrics and dimensions, Amazon DynamoDB Developer Guide.
 locals {
   hub_system_error_operations = ["BatchGetItem", "GetItem", "PutItem", "Query", "TransactWriteItems", "UpdateItem"]
@@ -107,13 +107,11 @@ resource "aws_cloudwatch_metric_alarm" "extra_table_system_errors" {
     }
   }
 
-  # FILL(mN,0): an operation with no datapoints in a period counts as 0. Without it one empty operation empties the whole sum,
-  # and the alarm then sees no data at all. Behavior when every operation is empty: the total has no datapoint, so
-  # treat_missing_data = notBreaching applies and the alarm stays OK. Whether AWS documents this exact case: UNKNOWN (not checked).
+  # 빈 값은 0으로 센다(CloudWatch metric math 문서). 기간 내내 지표가 없는 동작이 섞인 경우는 켜기 전에 DEV에서 확인.
   metric_query {
     id          = "total"
     label       = "SystemErrors (hub operations)"
-    expression  = join("+", [for i, _ in local.hub_system_error_operations : "FILL(m${i},0)"])
+    expression  = join("+", [for i, _ in local.hub_system_error_operations : "m${i}"])
     return_data = true
   }
 }
