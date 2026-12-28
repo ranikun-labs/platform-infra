@@ -427,7 +427,7 @@ IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 �
 3. 환경·메모리·역할을 바꾼 apply는 새 버전만 게시한다. `live`는 옛 설정을 계속 쓴다. 그래서 가입 닫기 같은 설정 변경은 `live` 이동 전에는 이용자에게 닿지 않는다. 배포 도구를 켜기 전의 반영 순서(Owner 승인):
    - a. `live` 버전과 RevisionId를 기록한다(`aws lambda get-alias --function-name <이름> --name live`).
    - b. apply한다. 새 버전만 게시되고 `live`는 옮겨지지 않는다.
-   - c. 새 버전과 옛 `live`의 CodeSha256이 같은지 확인한다. 새 버전 번호는 `aws lambda list-versions-by-function --function-name <이름> --query 'Versions[].Version' --output text`에서 가장 큰 숫자다. CodeSha256은 `aws lambda get-function-configuration --function-name <이름> --qualifier <새 버전> --query CodeSha256 --output text`로 읽는다. `--query` 없이 실행하지 않는다(환경 변수 값이 출력된다). 다르면 이동하지 않고 중지한다(코드가 바뀌었다). 가입은 아직 열려 있으므로 마지막 수단의 승인을 이때 함께 요청한다(e2e 10절).
+   - c. 새 버전과 옛 `live`의 CodeSha256이 같은지 확인한다. 새 버전 번호는 `aws lambda list-versions-by-function --function-name <이름> --query 'Versions[].Version' --output text`에서 가장 큰 숫자다. CodeSha256은 `aws lambda get-function-configuration --function-name <이름> --qualifier <새 버전> --query CodeSha256 --output text`로 읽는다. 옛 `live`의 CodeSha256은 `--qualifier live`로 같은 방식으로 읽는다. `--query` 없이 실행하지 않는다(환경 변수 값이 출력된다). 다르면 이동하지 않고 중지한다(코드가 바뀌었다). 가입을 닫는 중이었다면 가입은 아직 열려 있으므로 마지막 수단의 승인을 이때 함께 요청한다(e2e 10절).
    - d. `aws lambda update-alias --function-name <이름> --name live --function-version <새 버전> --revision-id <a에서 기록한 값>`을 1회 실행한다.
    - e. `live` 설정과 로그인을 확인한다. 실패하면 `get-alias`로 현재 RevisionId를 다시 읽고, `live`가 방금 옮긴 새 버전을 가리키는지 확인한 뒤, 기록한 이전 버전으로 1회 되돌린다. 이동 전에 기록한 RevisionId는 이동 뒤에 쓸 수 없다. 되돌리면 가입이 다시 열릴 수 있으므로 e2e 10절의 마지막 수단을 함께 본다.
    - IAM이 함께 바뀌면 옛 권한을 둔 채 새 권한을 먼저 더하고, `live`를 옮긴 뒤 옛 권한을 뺀다.
