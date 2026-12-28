@@ -145,8 +145,9 @@ run "exact_policy" {
           Action   = ["dynamodb:GetItem"]
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
-            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
-            Null                      = { "dynamodb:LeadingKeys" = "false" }
+            "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "status", "sizeBytes", "categoryId", "version"] }
+            Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
           }
         },
         {
@@ -168,6 +169,16 @@ run "exact_policy" {
           Condition = {
             "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
             StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
+            Null                      = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubConditionCheckAccountRows"
+          Effect   = "Allow"
+          Action   = ["dynamodb:ConditionCheckItem"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
+          Condition = {
+            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
             Null                      = { "dynamodb:LeadingKeys" = "false" }
           }
         },

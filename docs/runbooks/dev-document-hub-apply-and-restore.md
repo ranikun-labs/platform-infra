@@ -77,17 +77,19 @@
 | Scan (강한 일관 읽기, 속성 4개) | 운영 표 | `restore:154`(read_marks) | LiveDocumentHubScanMarks |
 | Scan (속성 5개) | 복원 표 | `restore:291`(digest, 실행 전후) | RestoredDocumentHubScanDigest |
 | Query | 복원 표 | `erasure:388`(read_document_hub, ACCT#·RL#), `erasure:675`(delete_hub_row 재확인), `restore:233`(recount) | RestoredDocumentHubQueryAccountRows |
-| GetItem (투영 없음, 행 전체를 읽음) | 복원 표 | `restore:174`(get: USAGE·CAT#·DOC#·DEL#). BODY#는 GetItem으로 읽지 않는다 | RestoredDocumentHubGetAccountRow |
+| GetItem (속성 5개: pk, status, sizeBytes, categoryId, version) | 복원 표 | `restore:174`(get: USAGE·CAT#·DOC#·DEL#). BODY#는 GetItem으로 읽지 않는다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 5개) |
 | GetItem | 상태 표 | `erasure:428`(read_status), 호출 `restore:333·364` | AccountStatusReadAndCheck |
 | ConditionCheckItem | 상태 표 | `erasure:575`(status_guard, 조건 확인만) | AccountStatusReadAndCheck |
+| ConditionCheckItem (사용량·문서 없음 확인, 표시만 남기는 거래) | 복원 표 | `restore:288-290`(mark_only_items) | RestoredDocumentHubConditionCheckAccountRows (ACCT#*) |
 | PutItem (지움 표시 DEL#) | 복원 표 | `restore:177-181`, 거래 `restore:196-216` | RestoredDocumentHubWriteAccountRows |
 | UpdateItem (사용량·분류 개수, 닫힘 표시) | 복원 표 | `restore:206`, `restore:212`, `restore:270`, `restore:277`, `erasure:646`(close_document_hub) | RestoredDocumentHubWriteAccountRows |
 | DeleteItem (DOC#·BODY#, 행 삭제. account_gone 경로에서는 USAGE와 RL# 행도 포함) | 복원 표 | `restore:201`, `restore:204`, `erasure:670`(delete_hub_row) | RestoredDocumentHubDeleteAccountRows |
 | GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | 설정 | `erasure:165` | ToolConnectSsmParamRead (정확한 ARN 5개, 조회만) |
 
-- 거래(`transact_write_items`, `restore:220`·`restore:280`·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다.
+- 거래(`transact_write_items`, `restore:242`(commit)·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`restore:288-290`, `erasure:575`)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
+- 대조 방법: 도구가 부르는 DynamoDB·SSM 작업을 코드에서 다시 뽑아 이 표와 맞췄다. 역할 정책과 권한 상한(boundary)은 같은 Sid 목록을 쓰며, 두 시험의 기대 정책이 같은 목록이다.
 - 이 역할에 **없는** 호출: STS GetCallerIdentity(`erasure:159`, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
-- 한계: GetItem에는 속성 제한을 걸 수 없다. 도구가 투영 없이 행 전체를 읽으므로, 이 역할은 계정 파티션의 DOC# 행 본문 속성까지 읽을 수 있다. 도구에 투영을 넣어 `dynamodb:Attributes` 조건을 거는 것은 platform-services 도구 변경이라 이 저장소 범위 밖이다. 도구 변경 요청으로 남긴다. 결과물은 출력하지 않는다.
+- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 5개를 요청하므로 그 5개로 좁혔다. 상태 표 GetItem(`erasure:428`, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
 
 ## 5. 복원 절차 (서비스를 닫은 상태에서 시작)
 
@@ -108,15 +110,19 @@
 | R12 | **열기 전 확인**: §3의 계정 확인 항목 전부, 웹 경로 응답, MCP 연결 | 운영자 | 항목 전부 | 하나라도 실패하면 닫힌 상태 유지 |
 | R13 | **열기**: `reserved_concurrency`를 1 이상으로, 웹 경로·MCP 호출 켜기 | 관리자 + Owner | §2의 6·7단계와 같은 확인 | 응답 이상 시 R0으로 되돌림 |
 
+- 도구 기준(platform-services #230): 도구는 dev에 병합됐다(3bb2edbddb0e068d8c0f3e72f7d61485f0b3239a). 최종 고정 SHA는 후속 작은 PR 병합 뒤 확정한다. 종료 코드: 0 끝까지 수행(열어도 됨은 아님), 1 AWS·예상 밖 오류, 2 인자 오류, 3 조건 거부, 7 실행 중 자료 변경, 8 남은 것 있음. 복원 1건에 실행 대장 1개를 쓴다.
+- 방식 A(이름 전환 뒤 옛 표 삭제)로 가면 기존 탈퇴 삭제 도구(`erasure`)가 표 이름을 상수(`DOCUMENT_HUB_TABLE`)로 고정해 쓰므로, 그 도구도 함께 바꿔야 한다.
+
 재삭제가 실패하거나 일부만 끝나면 R10으로 가지 않는다. 서비스는 닫힌 상태로 두고, 실행 대장과 도구 출력을 보존한 뒤 원인을 Owner에게 보고한다.
 
 **R11 상세 (제안, Owner 결정 전)**
 
-- 기한(제안, Owner 결정 전): 옛 표 삭제일 T는 R + 5일보다 하루 이상 앞선다(T < R + 5, 권고). R은 중단된 실행을 포함해 새 표에서 처음 `--execute`를 실행한 날이다. 계약 §10.3의 제안(T ≤ R + 5)을 바탕으로 한다. 이유: 옛 표의 백업이 T 이전 상태(문서가 살아 있는 상태)를 T + 백업 보존 기간까지 담고, 지움 표시는 R + 40까지 남는다.
+- 기한(제안, Owner 결정 전): 옛 표 삭제일 T는 R + 5일보다 하루 이상 앞선다(T < R + 5, 권고). T = R + 4가 기본 예다. R은 중단된 실행을 포함해 새 표에서 처음 `--execute`를 실행한 날이다. 계약 §10.3의 제안(T ≤ R + 5)을 바탕으로 한다. 이유: 옛 표의 백업이 T 이전 상태(문서가 살아 있는 상태)를 T + 백업 보존 기간까지 담고, 지움 표시는 R + 40까지 남는다.
 - 전제(방식 A일 때만): 옛 표를 보는 소비자가 0개인지 확인한다(삭제 역할·재삭제 도구의 설정, 경보, 다른 루트의 표 ARN). `document-hub` 루트가 옛 표 이름으로 빈 표를 다시 만들지 않는지 Plan에서 확인한다. 방식 B나 이름 전환이 아니면 R11을 열지 않는다.
 - Owner 승인: 옛 표 삭제는 데이터 삭제이므로 Owner의 별도 승인이 필요하다. 이 절차서는 승인을 대신하지 않는다.
 - 삭제 보호 때문에 필요한 절차: 운영 표는 `deletion_protection_enabled=true`(`document-hub/main.tf:94`)와 `prevent_destroy=true`(`document-hub/main.tf:121`)가 걸려 있다. 그래서 (a) Owner 승인을 받고, (b) 삭제 보호를 끈다(AWS 설정 또는 Terraform 변경), (c) `prevent_destroy`를 푸는 코드 변경을 `document-hub` 루트 담당에게 요청해 검토를 거친 뒤 적용한다. 이 변경은 이 저장소에서 하지 않았다.
-- 백업도 남지 않게 확인(계약 §10.1 조건 1을 따른다): 옛 표 백업의 보존 기간을 대조해 **T + 백업 보존 기간 < R + 40**을 만족해야 한다. T = R + 5이면 백업 보존 기간은 35일 이하여야 한다. 시스템 백업(PITR·수동·AWS Backup)의 보존 기간은 AWS 문서 확인 필요다. 옛 표 사본 목록을 만든다. 확인 전에는 R11을 끝난 것으로 쓰지 않는다.
+- 백업도 남지 않게 확인(계약 §10.1 조건 1을 따른다): 옛 표 백업의 보존 기간을 대조해 **T + 백업 보존 기간 < R + 40**을 만족해야 한다. T = R + 4이면 백업 보존 기간은 35일 이하여야 한다(R + 4 + 35 = R + 39 < R + 40). T = R + 5이면 35일도 허용되지 않는다(R + 40 < R + 40이 거짓). 시스템 백업(PITR·수동·AWS Backup)의 보존 기간은 AWS 문서 확인 필요다. 옛 표 사본 목록을 만든다. 확인 전에는 R11을 끝난 것으로 쓰지 않는다.
+- R11 전에 DH-13 조건(계약 §12의 켜기 조건)을 다시 확인한다.
 - 보관 기간의 근거: 지움 표시 40일은 도구 상수(`MARK_DAYS`, `restore:33`)라서 늘리려면 도구나 데이터(표시 TTL)를 고쳐야 한다. 탈퇴 계정 삭제 대장도 40일이므로 같은 기한을 지킨다.
 - 늦어질 때: 기한 안에 확인이 끝나지 않으면 옛 표를 서둘러 지우지 않고 복원을 멈춘다. 표시 기간을 늘리는 안은 도구·데이터 변경이 필요하므로 Owner에게 올린다(계약 제안).
 
@@ -124,12 +130,13 @@
 
 | 항목 | 날짜 | 계산·조건 |
 |---|---|---|
-| 복원 시점 | 2027-01-05 | 복원 실행일 기준 35일 이내. 넘으면 R2에서 멈춘다 |
-| R (새 표에서 처음 `--execute`) | 2027-01-10 | 중단된 실행 포함 |
+| 복원 시점(PITR 기준 시각) | 2027-01-03 | 복원 실행일 기준 35일 이내. 넘으면 R2에서 멈춘다 |
+| 복원 실행일(표 생성일) | 2027-01-05 | 복원 시점과 실행일 차이가 35일 이하인지 확인 |
+| R (새 표에서 처음 `--execute`) | 2027-01-10 | 중단된 실행 포함. 실행 대장에서 step이 `start`인 첫 줄의 `at` 값 |
 | T (옛 표 삭제일) | 2027-01-14 | T = R + 4. T < R + 5 권고를 만족 |
 | 옛 표 백업 만료 | 2027-02-18 | T + 35일 |
 | 지움 표시 만료 | 2027-02-19 | R + 40일 (도구 상수) |
-| 탈퇴 계정 삭제 대장 만료 | 2027-02-19 | 마지막 삭제(R) + 40일 |
+| 탈퇴 계정 삭제 대장 만료 | 2027-02-19 | 마지막 삭제(첫 실행이면 R) + 40일 |
 | 판정 | 통과 | 옛 표 백업 만료 2027-02-18 < 지움 표시 만료 2027-02-19 |
 
 ## 6. 환경 변수 변경과 별칭

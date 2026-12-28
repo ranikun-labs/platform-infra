@@ -120,14 +120,15 @@ locals {
         }
       },
       {
-        # get(): account rows by exact key (DOC#, BODY#, CAT#, USAGE, DEL#). No projection, so no attribute condition.
+        # get(): account rows by exact key (DOC#, BODY#, CAT#, USAGE, DEL#). Reads only pk, status, sizeBytes, categoryId, version.
         Sid      = "RestoredDocumentHubGetAccountRow"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem"]
         Resource = [local.document_hub_restored_table_arn]
         Condition = {
-          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
-          Null                      = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "status", "sizeBytes", "categoryId", "version"] }
+          Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
         }
       },
       {
@@ -151,6 +152,17 @@ locals {
         Condition = {
           "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
           StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
+      },
+      {
+        # mark_only_items (document already gone): ConditionCheckItem on the USAGE and DOC# keys, in one transaction with the mark.
+        Sid      = "RestoredDocumentHubConditionCheckAccountRows"
+        Effect   = "Allow"
+        Action   = ["dynamodb:ConditionCheckItem"]
+        Resource = [local.document_hub_restored_table_arn]
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
           Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       },
