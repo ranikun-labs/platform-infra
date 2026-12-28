@@ -41,7 +41,7 @@
 1. 게이트(environment 없는 `gate` 작업): 스위치, 모드, 제품 허용 목록, 호출 저장소, 배포 ref(`refs/heads/dev`), 이벤트(릴리스는 `push`만, 되돌리기는 `push` 또는 `workflow_dispatch`), `test_sha == 호출자 커밋`, 스크립트 체크아웃이 이 워크플로의 커밋(`job.workflow_sha`)과 같은지 확인한다. 실패하면 승인도 OIDC도 없이 멈춘다. 스위치가 꺼져 있으면 여기서 `OFF`로 끝난다.
 2. 환경 승인: 릴리스·되돌리기 작업이 `dev-lambda-<제품>` environment에 묶인다. 필수 검토자는 environment 설정에서 정한다.
 3. 같은 게이트를 한 번 더 확인한 뒤 OIDC로 릴리스 역할을 맡는다(허용 계정 한정).
-4. 아티팩트 수신: 같은 실행의 아티팩트 한 개(파일 한 개, `.zip`)만 받는다.
+4. 아티팩트 수신: 같은 실행의 아티팩트 한 개(파일 한 개, `.zip`)만 받는다. devai-oauth와 devai-mcp는 `manifest.txt`도 함께 받는다(12.1절).
 4a. 호출자 저장소를 `test_sha`로 전체 이력(`fetch-depth: 0`)까지 체크아웃한다. DB 게이트에 필요하다.
 5. ZIP 검사: 파일명이 `^[A-Za-z0-9._-]+\.zip$`인지, SHA-256이 입력과 같은지, ZIP 구조가 맞는지, 압축 해제 크기 합계가 250 MiB 이하인지 본다. 하나라도 틀리면 S3에 올리지 않는다.
 5a. 최신 커밋 확인(업로드 전): `dev` 브랜치 tip(`gh api repos/<호출 저장소>/git/ref/heads/dev`)이 `test_sha`와 같아야 한다. 다르면 **superseded**로 건너뛴다. 업로드도 alias 전환도 하지 않고 exit 0이며, 배포 성공으로 보고하지 않는다(`deploy_state=superseded`). 읽기가 실패하면 멈춘다(fail closed).
@@ -269,7 +269,7 @@ resource "aws_lambda_alias" "live" {
 | `product` | `identity`, `devai-oauth`, `devai-mcp`, `finance`, `carelog`, `document-hub` | 예 | 허용 목록의 함수·별칭·공개 도메인·공개 확인을 고른다. 목록에 없으면 거절한다 |
 | `mode` | `release` 또는 `rollback` | 아니오(기본 `release`) | 릴리스는 `push`(dev)만, 되돌리기는 `push` 또는 수동 `workflow_dispatch`(dev) |
 | `test_sha` | 커밋 전체 SHA 40자리 | 릴리스 때 | 호출 저장소가 테스트한 커밋. 호출 실행의 `github.sha`와 같아야 한다 |
-| `artifact_name` | 같은 실행의 아티팩트 이름 | 릴리스 때 | 패키지 ZIP 한 개가 든 아티팩트 |
+| `artifact_name` | 같은 실행의 아티팩트 이름 | 릴리스 때 | 패키지 ZIP 한 개가 든 아티팩트. devai-oauth·devai-mcp는 `manifest.txt`도 있어야 한다(아래) |
 | `artifact_sha256` | 소문자 16진수 64자 | 릴리스 때 | 패키지 ZIP의 SHA-256 |
 | `migration_path_regex` | 확장 정규식 | 새 제품은 필수(비우면 거절) | DB 변경 경로. finance·carelog에서 비우면 DB 게이트가 꺼지고 자동 되돌리기도 꺼진다. document-hub는 비워야 한다 |
 | `db_applied_sha_ssm_parameter` | SSM 이름(`/...`) | 정규식을 넣으면 이 값이나 `db_applied_sha` 중 하나 | 확인된 DB 적용 SHA(우선) |
@@ -281,6 +281,12 @@ resource "aws_lambda_alias" "live" {
 
 공개 API의 ID는 입력이 아니다. 도구가 제품별 공개 도메인에서 직접 찾는다(12.3절).
 
+devai-oauth와 devai-mcp의 아티팩트에는 `manifest.txt`도 넣는다. oh-my-ai `scripts/deploy/build-lambda-zip.sh`의 표준 출력을 그대로 저장한 파일이다. 이 빌더는 비밀 파일 검사 외의 검사에 실패하면 ZIP을 남긴 채 실패한다. 그래서 ZIP이 있다는 것만으로는 진행하지 않는다.
+
+- `head_sha`, `package_zip`, `package_sha256`, `package_bytes`가 한 번씩 있어야 한다. 빌더는 모든 검사를 통과한 뒤 마지막에만 이 네 줄을 낸다. 도구는 종료 코드를 직접 볼 수 없고, 이 네 줄을 종료 코드 0의 근거로 쓴다.
+- `head_sha`는 `test_sha`, `package_sha256`은 ZIP의 실제 해시, `package_bytes`는 실제 크기와 같아야 한다. 하나라도 다르거나 파일이 없으면 AWS를 부르기 전에 멈춘다.
+- 호출자는 빌더가 실패하면 그 단계에서 멈춰야 한다(`set -euo pipefail`). `BUILD_PACKAGE_SKIP_NPM=1`은 쓰지 않는다. 이 값으로 만든 ZIP은 의존성이 없지만 출력 네 줄로는 구분되지 않는다.
+
 패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(`lib.sh`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다. 새 제품은 변수 `DEV_AWS_ACCOUNT_ID`도 경로 확인에 쓰며, 비어 있으면 거절한다.
 
 호출 예시(값은 모두 자리표시자다. 실제 계정·ID·SHA를 적지 않는다):
@@ -288,7 +294,7 @@ resource "aws_lambda_alias" "live" {
 ```yaml
 jobs:
   build:
-    # ...ZIP을 만들고 아티팩트 <ARTIFACT_NAME>으로 올린다...
+    # ...ZIP을 만들고(oauth·mcp는 manifest.txt도) 아티팩트 <ARTIFACT_NAME>으로 올린다...
   release:
     needs: build
     permissions:
@@ -332,7 +338,7 @@ jobs:
 |---|---|---|---|---|---|---|
 | identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | `api.devai.ranikunlabs.com` | 토큰 없는 `POST /api/v1/auth/dev-ai/consent/token`이 401과 `UNAUTHENTICATED` | 켜지 않음. 12.4절 순서 필요 |
 | devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | `oauth.devai.ranikunlabs.com` | `GET /.well-known/oauth-authorization-server`가 200과 `issuer` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
-| devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | `mcp.devai.ranikunlabs.com` | 토큰 없는 `POST /mcp`가 401 | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | `mcp.devai.ranikunlabs.com` | `POST /mcp`가 토큰 없이 401, 가짜 access token으로 401(둘 다 앱 오류 코드 `-32001`) | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
 | finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음 | 배포해도 `deployed_unverified`(실패)로 끝난다. 의도된 동작이다. 근거 있는 확인 주소를 `lib.sh`에 추가하면 성공할 수 있다 |
 
 경로 확인(새 제품만, 읽기 전용, 첫 쓰기 전과 코드 갱신 직전 두 번):
@@ -349,14 +355,21 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 
 - 정해진 답일 때만 통과한다. 다른 답이면 실패이고, 되돌려도 안전하다고 증명된 경우에만 자동으로 되돌린다(12.10절).
 - 무응답, 429, 502, 503, 504만 최대 2번 다시 시도한다. 끝까지 무응답이면 `deployed_unverified`, 끝까지 5xx·429면 실패다.
-- 근거: identity는 platform-services `DevAiConsentBearerFilter.java:107`(401 `UNAUTHENTICATED`), OAuth는 `server/oauth/lambda-entry.mjs`, MCP는 `server/src/request-guard.mjs`.
+- 근거: identity는 platform-services `DevAiConsentBearerFilter.java:107`(401 `UNAUTHENTICATED`), OAuth는 `server/oauth/lambda-entry.mjs`, MCP는 `server/src/lambda.mjs:100-124`와 `server/oauth/verify-access.mjs:45-49`(oh-my-ai dev `e37e7001`).
 - identity 확인이 쓰는 데이터는 IP 요청 제한 횟수뿐이다(`DevAiConsentHttpConfiguration.java:89-95`, `DynamoDevAiIpRateLimiter.java:66`). 토큰이 없으면 계정 조회 전에 거부하고(`DevAiAccessCheck.java:73-74`) 컨트롤러까지 가지 않는다(`DevAiConsentBearerFilter.java:105-111`).
-- 한계: 세 확인 모두 옛 코드도 같은 답을 낸다. "새 버전이 응답했다"나 "로그인이 된다"를 증명하지 않는다. 새 버전이라는 근거는 별칭 버전, 코드 해시, 경로 확인을 합친 것이다. MCP의 401은 본문을 보지 않으므로 Lambda 앞단이 만든 401도 통과한다.
+- **이 확인은 로그인 성공이나, 해제한 토큰이 거부되는 것을 증명하지 않는다.** 같은 뜻의 영어 문장이 배포 성공 로그와 요약에도 나온다.
+- 한계: 모든 확인은 옛 코드도 같은 답을 낸다. "새 버전이 응답했다"를 증명하지 않는다. 새 버전이라는 근거는 별칭 버전, 코드 해시, 경로 확인을 합친 것이다.
+- MCP의 가짜 토큰 확인은 토큰 테이블을 한 번 읽는다. 쓰는 데이터는 없다(실패 횟수는 함수 메모리에만 있다). 저장소를 읽지 못하면 503이라 실패로 끝난다.
+- 넣지 않은 확인과 이유(oh-my-ai dev `e37e7001`):
+  - 가짜 refresh token 거부: `POST /token`은 등록된 `client_id`가 있어야 refresh token까지 검사한다. 이 값은 배포 환경 변수(`OAUTH_CLIENT_ID`)이고 코드에 없다. 처음부터 없던 토큰의 응답과 쓰기 여부도 코드에서 끝까지 확인하지 못했다.
+  - 로그인 없는 연결 해제 시작 거부: `GET /disconnect/start`는 로그인을 요구하지 않는다. 형식이 맞으면 기록을 하나 쓰고 303으로 답한다(`server/oauth/disconnect-flow.mjs:50-88`). 거부되지 않고 데이터를 쓰므로 넣지 않는다.
 - 한계: identity 확인은 앱 설정 `platform.identity.dev-ai.consent-confirm.enabled=true`일 때만 정해진 답을 낸다. 꺼져 있으면 배포가 실패로 끝난다.
 
 ### 12.4 로그인 서버(identity) 첫 배포: 수동 관찰 후 자동
 
 공개 로그인 서버의 현재 공개 버전은 `03ed85d8`이고 dev는 그보다 40커밋 넘게 앞서 있다(다른 세션 보고, 직접 확인 안 됨). 한 번에 자동으로 켜지 않는다.
+
+**첫 사용 조건(identity, devai-oauth, devai-mcp 공통): 실계정 시험 종료 확인.** Owner의 실제 계정 시험이 끝났다고 Owner가 확인하기 전에는 스위치를 켜지 않는다. 시험 중에 코드가 바뀌면 시험 결과가 어느 버전의 것인지 알 수 없다. 도구는 이 조건을 검사하지 못하므로 사람이 지킨다.
 
 1. 배포할 커밋과 패키지 해시를 적고, 게시 버전 설명(commit, package_sha256)을 미리 확인한다.
 2. Owner가 지켜보는 상태에서 `DEV_LAMBDA_RELEASE_ENABLED=true`로 한 번만 실행한다. 실행 전 `aws lambda get-alias`로 `live`의 현재 버전을 기록한다.
@@ -371,10 +384,10 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 | 단계 | 현재 | 변경 | 확인 | 되돌리기 |
 |---|---|---|---|---|
 | 1 | 별칭 없음 | 게시 버전 하나를 만들고 별칭 `live`를 만든다(버전·설정은 현재 `$LATEST`와 같아야 한다) | `get-alias --name live` 성공, 설정 지문 일치 | 별칭 삭제(공개 영향 없음, API는 아직 `$LATEST`) |
-| 2 | API 통합이 `…function:<이름>/invocations`(`$LATEST`) | 통합 URI를 `…function:<이름>:live/invocations`로 바꾼다. 권한의 한정자도 `live`로 맞춘다 | `get-integration`의 `IntegrationUri`가 `:live/invocations`로 끝남 | 통합 URI를 이전 값으로 되돌린다 |
+| 2 | API 통합이 `…function:<이름>/invocations`(`$LATEST`) | 통합 URI를 `…function:<이름>:live/invocations`로 바꾼다. 권한의 한정자도 `live`로 맞춘다 | 계정·리전·함수·`:live`까지 정확히 일치(12.3절 경로 확인과 같은 기준) | 통합 URI를 이전 값으로 되돌린다 |
 | 3 | 확인 없음 | 공개 확인 주소로 읽기 요청(12.3절)을 보낸다 | 확인 주소 응답 | 2단계 되돌림 |
 
-이 전환이 끝나야 도구가 OAuth·MCP를 받는다. 2단계의 통합 변경은 Terraform이 관리하는 경로(`devai-api-domains.tf`, `devai-mcp-domain.tf`)라서, 같은 값을 Terraform 변수나 계획에도 맞춰야 한다. 순서는 12.8절.
+12.4절의 첫 사용 조건(실계정 시험 종료 확인)은 이 전환에도 적용한다. 이 전환이 끝나야 도구가 OAuth·MCP를 받는다. 2단계의 통합 변경은 Terraform이 관리하는 경로(`devai-api-domains.tf`, `devai-mcp-domain.tf`)라서, 같은 값을 Terraform 변수나 계획에도 맞춰야 한다. 순서는 12.8절.
 
 ### 12.6 IAM·environment 권한 (현재 없는 것 표시)
 
