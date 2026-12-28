@@ -34,7 +34,7 @@
 
 ## 적용 순서
 
-1. 적용할 역할에 이 루트의 state 키(`dev/operator-audit/terraform.tfstate`)와 잠금 파일, CloudTrail, 새 S3 버킷 관리, IAM 역할 조회 권한이 있는지 확인한다. 없으면 멈추고 운영 세션에 요청한다.
+1. 적용할 역할에 이 루트의 state 키(`dev/operator-audit/terraform.tfstate`)와 잠금 파일, CloudTrail, 새 S3 버킷 관리 권한이 있는지 확인한다. `operator_audit_enabled=true`인 모든 plan에는 `iam:GetRole`과 `iam:ListRoles` 권한이 필요하다(서비스 역할과 허브·삭제 확인 역할 조회). 없으면 멈추고 운영 세션에 요청한다.
 2. 저장소 밖에서 값을 정한다. `DEV_*` 값은 [DEV Terraform 운영 문서](../dev-terraform-operator.md)를 따른다.
 
    ```bash
@@ -65,9 +65,11 @@
 
 문서 허브 함수(`dev-platform-document-hub`)와 실행 역할(`dev-platform-document-hub-exec`)은 기본으로 포함하지 않는다. 포함하려면 아래 순서를 지킨다.
 
-1. `environments/dev/document-hub`를 적용해 허브 실행 역할이 DEV에 있는지 확인한다. 이 루트의 plan은 역할 목록을 읽으므로 `iam:ListRoles` 권한이 필요하다.
+1. `environments/dev/document-hub`를 적용해 허브 실행 역할이 DEV에 있는지 확인한다.
 2. `TF_VAR_include_document_hub=true`를 넣어 이 루트를 plan·apply 한다. 이 plan은 생성 0개, 삭제 0개다. 접근 추적의 필터 규칙과 직접 호출 기록의 필터가 바뀐다. 직접 호출 기록에서는 서비스 실행 역할의 정상 호출이 빠지고, 사람의 호출은 계속 남는다.
 3. 이용자의 허브 요청 경로를 연다. 2번이 끝나기 전에는 열지 않는다.
+
+적용 전 확인 항목(UNKNOWN): 한 필드에 `starts_with`와 `not_starts_with`를 함께 쓰는 선택기를 AWS가 받는지 실제 plan과 적용 전에 확인한다. 이 저장소의 시험은 Terraform 쪽 모양만 확인한다.
 
 켠 뒤에는 plan마다 `TF_VAR_include_document_hub=true`를 함께 넣는다.
 

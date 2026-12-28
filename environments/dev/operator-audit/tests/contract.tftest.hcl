@@ -360,6 +360,13 @@ run "hub_on_leaves_out_service_callers_only" {
     ])])
     error_message = "With the hub on, the normal calls of the service roles (including the MCP role calling the hub) must be left out of the direct-call trail."
   }
+  # The account prefixes must stay in starts_with with the switch on (a field may hold both operators).
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      f.field == "userIdentity.arn" && toset(f.starts_with) == toset(["arn:aws:sts::111122223333:", "arn:aws:iam::111122223333:"])
+    ])
+    error_message = "With an optional input on, starts_with must stay at the two account prefixes."
+  }
   assert {
     condition = !anytrue([for caller in [
       "arn:aws:sts::111122223333:assumed-role/ExampleAdmin/person@example.com",
@@ -384,5 +391,27 @@ run "hub_off_keeps_direct_call_filter_unchanged" {
       f.field == "userIdentity.arn" && toset(f.starts_with) == toset(["arn:aws:sts::111122223333:", "arn:aws:iam::111122223333:"]) && f.not_starts_with == null
     ])
     error_message = "With the optional inputs off the direct-call user filter must stay as it was."
+  }
+}
+
+# RPL-633: the withdrawal check's scheduled role is a normal caller with the switch on, so it is left out of the direct-call trail.
+run "withdrawal_on_leaves_out_scheduler_only" {
+  command = plan
+  variables {
+    operator_audit_enabled   = true
+    log_reader_role_name     = "ExampleLogReader"
+    include_withdrawal_check = true
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      f.field == "userIdentity.arn" && contains(coalesce(f.not_starts_with, []), "arn:aws:sts::111122223333:assumed-role/dev-platform-withdrawal-check-scheduler/")
+    ])
+    error_message = "With the withdrawal check on, its scheduled role must be left out of the direct-call trail."
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      f.field == "userIdentity.arn" && toset(f.starts_with) == toset(["arn:aws:sts::111122223333:", "arn:aws:iam::111122223333:"])
+    ])
+    error_message = "The account prefixes must stay in starts_with with the withdrawal input on."
   }
 }
