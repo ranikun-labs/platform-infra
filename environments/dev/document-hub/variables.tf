@@ -206,6 +206,16 @@ variable "write_usage_alarm_percent" {
   }
 }
 
+variable "read_usage_alarm_percent" {
+  description = "Alert when average reads stay at this share of max_read_request_units for 15 minutes. 80 sits near the ceiling, so quiet use never trips it; a starting value, not measured."
+  type        = number
+  default     = 80
+  validation {
+    condition     = var.read_usage_alarm_percent >= 1 && var.read_usage_alarm_percent <= 100
+    error_message = "read_usage_alarm_percent must be between 1 and 100."
+  }
+}
+
 variable "transaction_conflicts_threshold" {
   description = "Rejected conflicting transactions in 5 minutes. A starting value, not measured."
   type        = number

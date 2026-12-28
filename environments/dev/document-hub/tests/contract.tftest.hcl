@@ -65,7 +65,7 @@ run "table_only" {
   }
 
   assert {
-    condition     = length(aws_dynamodb_table.document_hub) == 1 && length(aws_cloudwatch_metric_alarm.table) == 4
+    condition     = length(aws_dynamodb_table.document_hub) == 1 && length(aws_cloudwatch_metric_alarm.table) == 5
     error_message = "The master switch creates one table and its four alarms."
   }
   assert {
