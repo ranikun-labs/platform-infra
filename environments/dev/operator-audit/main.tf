@@ -5,8 +5,12 @@ locals {
   account_id = one(data.aws_caller_identity.current[*].account_id)
 
   # Same functions as environments/dev/devai-alarms. Each one runs as the role "<function>-exec".
-  service_functions = ["ranikun-platform-dev-identity", "dev-platform-oauth", "dev-platform-mcp-resource"]
-  service_roles     = [for name in local.service_functions : "${name}-exec"]
+  # The hub name matches the local name in environments/dev/document-hub (its role is that name plus "-exec").
+  service_functions = concat(
+    ["ranikun-platform-dev-identity", "dev-platform-oauth", "dev-platform-mcp-resource"],
+    var.include_document_hub ? ["dev-platform-document-hub"] : [],
+  )
+  service_roles = [for name in local.service_functions : "${name}-exec"]
 
   # Constants, not variables: a longer lock cannot be taken back for files already stored, so changing it needs a
   # reviewed code change and its own approval.
