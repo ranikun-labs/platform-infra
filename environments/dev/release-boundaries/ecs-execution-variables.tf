@@ -47,9 +47,9 @@ variable "ecs_execution_boundary_inputs" {
     condition = alltrue([for k, v in var.ecs_execution_boundary_inputs : alltrue([for n in v.additional_ecr_repository_names :
       can(regex("^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", n)) &&
       !can(regex("^ranikun/finance(/|$)", n)) &&
-      !contains(["ranikun/carelog/api", "ranikun/platform/core", "ranikun/platform/gateway"], n)
+      !contains([for s, app in { carelog = "ranikun/carelog/api", core = "ranikun/platform/core", gateway = "ranikun/platform/gateway" } : app if s != k], n)
     ])])
-    error_message = "Additional ECR names must be plain repository names (no wildcard, no ARN), must not be a Finance repository, and must not be another service's app repository."
+    error_message = "Additional ECR names must be plain repository names (no wildcard, no ARN), must not be a Finance repository, and must not be another service's app repository. The key's own app repository is allowed (the gateway sidecar shares ranikun/platform/gateway)."
   }
 
   # Log groups. Core and gateway names are fixed by the platform root (release/platform/variables.tf requires

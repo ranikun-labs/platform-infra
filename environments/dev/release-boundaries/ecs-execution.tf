@@ -44,7 +44,8 @@ locals {
             Sid    = "EcrPullOwnRepositories"
             Effect = "Allow"
             Action = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-            Resource = [for n in sort(concat([v.ecr_repository_name], tolist(v.additional_ecr_repository_names))) :
+            # distinct: a sidecar on the app repository is listed once (same as modules/ecs-service).
+            Resource = [for n in distinct(sort(concat([v.ecr_repository_name], tolist(v.additional_ecr_repository_names)))) :
             "arn:aws:ecr:${var.aws_region}:${var.aws_account_id}:repository/${n}"]
           },
           {
