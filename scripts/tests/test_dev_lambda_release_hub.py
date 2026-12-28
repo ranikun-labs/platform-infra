@@ -244,7 +244,8 @@ class HubReleaseTest(unittest.TestCase):
 
     def test_empty_migration_inputs_are_declared_not_applicable_without_warning(self):
         proc = self.run_script("release.sh", self.happy_script(), MIGRATION_PATH_REGEX="")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.returncode, 1, proc.stderr)  # moved, but no public check exists (RPL-647 review M2)
+        self.assertIn("NOT VERIFIED: aliases web, mcp -> 6", proc.stderr)
         self.assertIn("not applicable, document-hub has no database", proc.stdout)
         self.assertNotIn("::warning", proc.stdout + proc.stderr)
 
@@ -253,8 +254,9 @@ class HubReleaseTest(unittest.TestCase):
     def test_happy_path_moves_web_then_mcp_and_verifies_both(self):
         out = self.tmp / "gh_output"
         proc = self.run_script("release.sh", self.happy_script(), GITHUB_OUTPUT=str(out))
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("RELEASED: aliases web, mcp -> 6 (previous 5)", proc.stdout)
+        # RPL-647 review M2: both aliases move, but without a public check the run is not a success.
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("NOT VERIFIED: aliases web, mcp -> 6 (previous 5)", proc.stderr)
         updates = self.calls_of("lambda update-alias")
         self.assertEqual(len(updates), 2)
         self.assertIn("--name web", updates[0])
@@ -263,7 +265,7 @@ class HubReleaseTest(unittest.TestCase):
         self.assertIn("--revision-id REVM", updates[1])
         self.assertTrue(all("--function-version 6" in u for u in updates))
         self.assertNotIn("$LATEST", " ".join(self.calls()))
-        self.assertEqual(out.read_text().strip(), "deploy_state=deployed")
+        self.assertEqual(out.read_text().strip(), "deploy_state=deployed_unverified")
         self.assertNotIn("SECRET-BODY-DO-NOT-PRINT", proc.stdout + proc.stderr)
 
     def test_second_alias_failure_reverts_the_first_and_is_a_failure(self):
@@ -535,7 +537,7 @@ class HubReleaseTest(unittest.TestCase):
 
     def test_workflow_description_lists_the_hub_and_keeps_the_gates(self):
         text = (REPO / ".github" / "workflows" / "dev-lambda-release.yml").read_text()
-        self.assertIn("finance, carelog or document-hub", text)
+        self.assertIn("finance, carelog, document-hub, identity, devai-oauth or devai-mcp", text)
         self.assertNotIn("platform_infra_read_token", text)
         self.assertNotIn("secrets.", text)
 

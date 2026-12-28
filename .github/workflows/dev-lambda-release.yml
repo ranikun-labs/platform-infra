@@ -9,11 +9,11 @@ on:
   workflow_call:
     outputs:
       deploy_state:
-        description: Outcome of this run. deployed or already_deployed = live (success). superseded and already_at_target = skipped (a newer commit descends from test_sha; nothing to do). blocked_db_migration, failed_manual_required (failure, no automatic revert), reverted and rolled_back = failure. Empty = nothing ran (gate off or refused before any write).
+        description: 'Outcome of this run. Release success: deployed, already_deployed (the public check passed). Rollback success: rolled_back, already_at_target. Skipped, exit 0: superseded (dev has a newer commit that descends from test_sha; not deployed). Failure: blocked_db_migration, reverted, deployed_unverified (the alias is on the new version, but no public check exists or it got no answer), failed_manual_required (stopped after a write was started; a person decides). Empty: switch off, or refused before any write.'
         value: ${{ jobs.release.outputs.deploy_state || jobs.rollback.outputs.deploy_state }}
     inputs:
       product:
-        description: finance, carelog or document-hub. Allowlisted with its function name, caller repository and aliases in scripts/dev-lambda-release/lib.sh.
+        description: finance, carelog, document-hub, identity, devai-oauth or devai-mcp. Allowlisted with its function name, caller repository, aliases, public domain and checks in scripts/dev-lambda-release/lib.sh.
         required: true
         type: string
       mode:
@@ -37,7 +37,7 @@ on:
         default: ''
         type: string
       migration_path_regex:
-        description: Extended regex of DB migration paths (same rule as dev-ecs-release). Empty disables the gate. A migration change between the applied SHA and test_sha blocks the release (not deployed).
+        description: 'Extended regex of DB migration paths (same rule as dev-ecs-release). A migration change between the applied SHA and test_sha blocks the release. REQUIRED for identity, devai-oauth and devai-mcp. For finance and carelog, empty turns the gate off with a warning and also turns the automatic revert off. Must be empty for document-hub (no database).'
         default: ''
         type: string
       db_applied_sha:
@@ -49,16 +49,12 @@ on:
         default: ''
         type: string
       db_or_format_change:
-        description: 'true or false. Set true when the release changes the DB or a stored format (for example DynamoDB item shape). A failed check then stops for a person (no automatic revert). Changes found by migration_path_regex also stop the automatic revert.'
+        description: 'true or false. REQUIRED for identity, devai-oauth and devai-mcp (empty is refused); for other products empty counts as false. true turns the automatic revert off: a failed check then stops for a person. State a changed stored format (for example DynamoDB item shape) here, because it cannot be seen from paths.'
+        default: ''
+        type: string
+      release_confirm_config_diff:
+        description: 'true or false. Release mode only. false stops the release when $LATEST and the live version have different settings (environment, memory, role, layers, network and others; the log names the fields, never the values). Set true only after a person has checked the difference. A failed check is then not reverted automatically.'
         default: 'false'
-        type: string
-      route_api_id:
-        description: API Gateway HTTP API id that serves the product publicly. Required for identity, devai-oauth and devai-mcp; the release stops when the API does not call the alias.
-        default: ''
-        type: string
-      route_integration_id:
-        description: Integration id on that API whose IntegrationUri must end with function:<name>:live/invocations. Read-only check (apigatewayv2 get-integration).
-        default: ''
         type: string
       rollback_confirm_config_diff:
         description: 'true or false. Rollback mode only. Needed when the target version configuration differs from the live version (explicit confirmation by a person).'
@@ -186,8 +182,8 @@ jobs:
           EXPECTED_SHA256: ${{ inputs.artifact_sha256 }}
           ARTIFACT_BUCKET: ${{ vars.DEV_LAMBDA_ARTIFACT_BUCKET }}
           DB_OR_FORMAT_CHANGE: ${{ inputs.db_or_format_change }}
-          ROUTE_API_ID: ${{ inputs.route_api_id }}
-          ROUTE_INTEGRATION_ID: ${{ inputs.route_integration_id }}
+          RELEASE_CONFIRM_CONFIG_DIFF: ${{ inputs.release_confirm_config_diff }}
+          DEV_AWS_ACCOUNT_ID: ${{ vars.DEV_AWS_ACCOUNT_ID }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: bash scripts/dev-lambda-release/release.sh
 

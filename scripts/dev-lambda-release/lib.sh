@@ -49,7 +49,7 @@ resolve_product() {
       ALLOWED_REPO="ranikun-labs/platform-services"
       RELEASE_ALIASES="live"
       PRODUCT_HAS_DB="yes"
-      # The API must be verified to point at alias live before any write (route inputs, see route_check).
+      # The API must be verified to point at alias live before any write (see route_check).
       ROUTE_REQUIRED="yes"
       ;;
     devai-oauth)
@@ -72,17 +72,36 @@ resolve_product() {
       die "product is not on the allowlist (finance, carelog, document-hub, identity, devai-oauth, devai-mcp)"
       ;;
   esac
-  # Read-only public checks after the switch: METHOD|URL|expected HTTP code|body regex (empty = not checked).
-  # Only addresses found in the code (evidence in docs/dev-lambda-release.md 12절). No write request is sent.
+  # Public domain whose API mapping must call the release alias (route check, read-only). Fixed per product.
+  # Not a caller input. Sources: environments/dev/platform/devai-api-domains.tf and devai-mcp-domain.tf (variable defaults).
+  # If identity's var.api_id is not the API behind its domain, the route check refuses (fail closed).
+  ROUTE_DOMAIN=""
+  case "${1:-}" in
+    identity) ROUTE_DOMAIN="api.devai.ranikunlabs.com" ;;
+    devai-oauth) ROUTE_DOMAIN="oauth.devai.ranikunlabs.com" ;;
+    devai-mcp) ROUTE_DOMAIN="mcp.devai.ranikunlabs.com" ;;
+  esac
+  # New products (2026-12-28 review M3): migration regex and db_or_format_change must be given explicitly.
+  NEW_PRODUCT="no"
+  if [[ "${ROUTE_REQUIRED:-no}" == "yes" ]]; then NEW_PRODUCT="yes"; fi
+  # Read-only public checks after the switch. Format per entry:
+  #   METHOD|URL|expected HTTP code|body regex (empty = not checked)|Origin header (empty = none)|JSON body (empty = none)
+  # Only addresses found in the code (docs/dev-lambda-release.md 12절). Only a transient result is retried, at most 2 times.
   PUBLIC_CHECKS=()
-  case "$1" in
+  case "${1:-}" in
     devai-oauth)
       # server/oauth/lambda-entry.mjs: oidc-provider serves AS metadata at this path.
-      PUBLIC_CHECKS=("GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|\"issuer\"")
+      PUBLIC_CHECKS=("GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|\"issuer\"||")
       ;;
     devai-mcp)
       # server/src/request-guard.mjs: POST /mcp without a token is denied with 401 before the app runs.
-      PUBLIC_CHECKS=("POST|https://mcp.devai.ranikunlabs.com/mcp|401|")
+      PUBLIC_CHECKS=('POST|https://mcp.devai.ranikunlabs.com/mcp|401|||{"jsonrpc":"2.0","id":1,"method":"ping"}')
+      ;;
+    identity)
+      # Without a token this route answers 401 {"error":"UNAUTHENTICATED"} before the controller runs (platform-services
+      # DevAiConsentBearerFilter.java:107). The only write is the IP rate-limit counter (DynamoDevAiIpRateLimiter.java:66).
+      # The old code answers the same: it does NOT prove that a login succeeds or that the answer comes from the new code.
+      PUBLIC_CHECKS=('POST|https://api.devai.ranikunlabs.com/api/v1/auth/dev-ai/consent/token|401|"error":"UNAUTHENTICATED"|https://devai.ranikunlabs.com|{}')
       ;;
   esac
 }
@@ -202,15 +221,38 @@ db_gate() {
   return 0
 }
 
-# Deployment state for the workflow output (never "deployed" unless the alias really moved or the version is already live).
+# Deployment state for the workflow output. deployed and already_deployed are the only successful release states.
 record_state() {
+  STATE_RECORDED=1
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "deploy_state=$1" >>"$GITHUB_OUTPUT"
   fi
   case "$1" in
     deployed|already_deployed|rolled_back|already_at_target) info "deploy_state=$1" ;;
+    deployed_unverified)
+      echo "::error title=Deploy not verified::deploy_state=$1; the version is live but no public check confirmed it" ;;
+    failed_manual_required)
+      echo "::error title=Manual check required::deploy_state=$1; a write was started, so check the function, the alias and the version" ;;
     *) echo "::notice title=Deploy not performed::deploy_state=$1; nothing was deployed by this run" ;;
   esac
+}
+
+# Exit handling (review m1). From the first write on, a run that ends without a recorded state (any die, a failed
+# command, a cancelled job) records failed_manual_required. The exit code of the run is kept.
+WRITE_STARTED=0
+STATE_RECORDED=0
+on_exit() {
+  if [[ "$WRITE_STARTED" == "1" && "$STATE_RECORDED" != "1" ]]; then
+    echo "FAIL: stopped after a write was started; a person must check the state (failed_manual_required)" >&2
+    record_state failed_manual_required
+  fi
+  if [[ -n "${WORK:-}" ]]; then rm -rf "$WORK"; fi
+}
+
+install_exit_handler() {
+  trap on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 is_published_version() {
@@ -224,8 +266,8 @@ hex_to_b64() {
 }
 
 make_work_dir() {
+  # Removed by on_exit.
   WORK="$(mktemp -d)"
-  trap 'rm -rf "$WORK"' EXIT
 }
 
 # Local checks before any AWS call: digest, zip structure, uncompressed size cap (default 250 MiB).
@@ -358,29 +400,54 @@ print_alias_states() {
 
 # ---- RPL-647 (2026-12-28): configuration fingerprint, route check, public checks, DB hold.
 
-# config_fp [qualifier]: prints hashes only: env-name hash, env-value hash, memory, timeout. Values never leave jq.
+# Compared configuration fields (review m2): name=jq path. Every value is reduced to a hash that stays in a variable.
+CONFIG_FIELDS=(
+  'names=(.Environment.Variables // {}) | keys'
+  'values=(.Environment.Variables // {})'
+  'memory=.MemorySize'
+  'timeout=.Timeout'
+  'runtime=.Runtime'
+  'handler=.Handler'
+  'role=.Role'
+  'arch=(.Architectures // []) | sort'
+  'layers=(.Layers // []) | map(.Arn)'
+  'vpc=[(.VpcConfig.SubnetIds // [] | sort), (.VpcConfig.SecurityGroupIds // [] | sort)]'
+  'ephemeral=.EphemeralStorage.Size'
+  'kms=.KMSKeyArn'
+  'tracing=.TracingConfig.Mode'
+  'deadletter=.DeadLetterConfig.TargetArn'
+  'filesystems=(.FileSystemConfigs // []) | map([.Arn, .LocalMountPath])'
+  'snapstart=.SnapStart.ApplyOn'
+  'logging=.LoggingConfig'
+)
+
+# config_fp [qualifier]: prints name=hash for every compared field. Callers keep it in a variable and never print it.
 config_fp() {
-  local qualifier="${1:-}" json names values mem timeout
+  local qualifier="${1:-}" json f hash out=""
   local -a q=()
   if [[ -n "$qualifier" ]]; then q=(--qualifier "$qualifier"); fi
   json="$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" ${q[@]+"${q[@]}"} --output json 2>/dev/null)" \
-    || die "cannot read the configuration of ${qualifier:-\$LATEST} (nothing changed)"
-  names="$(jq -r '(.Environment.Variables // {}) | keys | sort | join(",")' <<<"$json" | sha256sum | cut -c1-16)" \
-    || die "cannot parse the configuration (nothing changed)"
-  values="$(jq -r '(.Environment.Variables // {}) | to_entries | sort_by(.key) | map(.key + "=" + .value) | join("\n")' <<<"$json" | sha256sum | cut -c1-16)" \
-    || die "cannot parse the configuration (nothing changed)"
-  mem="$(jq -r '.MemorySize' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
-  timeout="$(jq -r '.Timeout' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
-  runtime="$(jq -r '.Runtime // ""' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
-  handler="$(jq -r '.Handler // ""' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
-  echo "names=$names values=$values memory=$mem timeout=$timeout runtime=$runtime handler=$handler"
+    || die "cannot read the configuration of ${qualifier:-\$LATEST}"
+  # An empty or partial answer would make both sides look equal.
+  jq -e '(.MemorySize | type) == "number"' <<<"$json" >/dev/null 2>&1 \
+    || die "cannot parse the configuration of ${qualifier:-\$LATEST}"
+  # An environment error (for example no KMS decrypt permission) hides the variables: both sides would look equal.
+  jq -e '.Environment.Error == null' <<<"$json" >/dev/null 2>&1 \
+    || die "the configuration of ${qualifier:-\$LATEST} reports an environment error; cannot compare"
+  for f in "${CONFIG_FIELDS[@]}"; do
+    hash="$(jq -cS "${f#*=}" <<<"$json" 2>/dev/null | sha256sum | cut -d' ' -f1)" \
+      || die "cannot parse the configuration of ${qualifier:-\$LATEST}"
+    out+="${f%%=*}=$hash "
+  done
+  echo "$out"
 }
 
 # config_same LABEL_A FP_A LABEL_B FP_B: 0 when equal. Prints only the field names that differ, never values.
 config_same() {
   [[ "$2" == "$4" ]] && return 0
   local f
-  for f in names values memory timeout runtime handler; do
+  for f in "${CONFIG_FIELDS[@]}"; do
+    f="${f%%=*}"
     if [[ "$(tr ' ' '\n' <<<"$2" | grep "^$f=")" != "$(tr ' ' '\n' <<<"$4" | grep "^$f=")" ]]; then
       echo "configuration differs between $1 and $3 in: $f" >&2
     fi
@@ -388,46 +455,130 @@ config_same() {
   return 1
 }
 
-# route_check: the public API must already call alias RELEASE_ALIASES of this function (read-only get-integration).
-# Required when ROUTE_REQUIRED=yes. A missing ROUTE_API_ID/ROUTE_INTEGRATION_ID, an unreadable integration or an
-# integration on the unqualified ARN ($LATEST) stops the release before any write.
-route_check() {
-  [[ "${ROUTE_REQUIRED:-no}" == "yes" ]] || return 0
-  [[ "${ROUTE_API_ID:-}" =~ ^[a-z0-9]{6,12}$ && "${ROUTE_INTEGRATION_ID:-}" =~ ^[a-z0-9]{6,12}$ ]] \
-    || die "route check not configured for $PRODUCT (route_api_id / route_integration_id): the public API may call \$LATEST, so a code update would go live at once (nothing changed)"
-  local uri
-  uri="$(aws apigatewayv2 get-integration --api-id "$ROUTE_API_ID" --integration-id "$ROUTE_INTEGRATION_ID" \
-      --query IntegrationUri --output text 2>/dev/null)" \
-    || die "cannot read the API integration (fail closed; nothing changed)"
-  [[ "$uri" == *"function:${FUNCTION_NAME}:${RELEASE_ALIASES}/invocations" ]] \
-    || die "the API integration does not call alias $RELEASE_ALIASES of $FUNCTION_NAME (it may call \$LATEST); nothing changed"
-  info "route check ok: the API integration calls alias $RELEASE_ALIASES"
+# config_gate LABEL_A FP_A LABEL_B FP_B: like config_same, but release_confirm_config_diff=true lets a difference through
+# (review m2). The differing field names were already printed by config_same. Values and hashes are never printed.
+config_gate() {
+  config_same "$@" && return 0
+  if [[ "${RELEASE_CONFIRM_CONFIG_DIFF:-false}" == "true" ]]; then
+    echo "configuration differs; continuing because release_confirm_config_diff=true was given" >&2
+    return 0
+  fi
+  return 1
 }
 
-# public_checks: read-only requests after the switch. PUBLIC_RESULT = passed | failed | none. Prints codes only, never bodies.
+# api_items OPERATION [ARGS...]: every element of an apigatewayv2 list call, one JSON object per line, all pages.
+# The AWS CLI does not page get-api-mappings by itself, so NextToken is followed here for every list call.
+api_items() {
+  local op="$1" page token="" seen=" " n=0
+  shift
+  local -a next=()
+  while :; do
+    page="$(aws apigatewayv2 "$op" "$@" ${next[@]+"${next[@]}"} --no-paginate --output json 2>/dev/null)" \
+      || die "cannot read $op for $ROUTE_DOMAIN (fail closed; the function code was not updated)"
+    jq -e '(.Items | type) == "array"' <<<"$page" >/dev/null 2>&1 \
+      || die "unexpected answer from $op for $ROUTE_DOMAIN (fail closed; the function code was not updated)"
+    jq -c '.Items[]' <<<"$page"
+    token="$(jq -r '.NextToken // ""' <<<"$page")"
+    if [[ -z "$token" ]]; then return 0; fi
+    n=$((n + 1))
+    if [[ "$seen" == *" $token "* ]] || (( n >= 100 )); then
+      die "$op for $ROUTE_DOMAIN does not end (fail closed; the function code was not updated)"
+    fi
+    seen+="$token "
+    next=(--next-token "$token")
+  done
+}
+
+# route_check (review M1): read-only proof that the public domain reaches this function only through the release alias.
+# Fixed domain -> its API mappings -> every route -> each integration. Every integration that names this function must be
+# exactly this account, region, function and alias, and at least one must exist. Anything unreadable refuses.
+# Another alias is refused too: Terraform has no such integration. Identity's alias document-hub is invoked by the
+# document hub role directly (environments/dev/identity-lambda/main.tf), not through an API.
+# Not covered: other domains, event sources, direct invokes, and a stage that serves an older deployment than its routes.
+route_check() {
+  [[ "${ROUTE_REQUIRED:-no}" == "yes" ]] || return 0
+  local acct="${DEV_AWS_ACCOUNT_ID:-}" stop="the function code was not updated"
+  local want apis api routes ids id integ uri exact=0
+  [[ "$acct" =~ ^[0-9]{12}$ ]] || die "DEV_AWS_ACCOUNT_ID is missing or invalid; the route check cannot run ($stop)"
+  want="arn:aws:lambda:${AWS_REGION}:${acct}:function:${FUNCTION_NAME}:${RELEASE_ALIASES}"
+  apis="$(api_items get-api-mappings --domain-name "$ROUTE_DOMAIN")" || exit 1
+  apis="$(jq -r '.ApiId // "INVALID"' <<<"$apis" | sort -u)" || die "cannot parse the API mappings of $ROUTE_DOMAIN ($stop)"
+  [[ -n "$apis" ]] || die "no API is mapped to $ROUTE_DOMAIN ($stop)"
+  for api in $apis; do
+    [[ "$api" =~ ^[a-z0-9]+$ ]] || die "invalid API id in the mappings of $ROUTE_DOMAIN ($stop)"
+    routes="$(api_items get-routes --api-id "$api")" || exit 1
+    # A route without a target calls nothing. Any other target must have the form integrations/<id>.
+    ids="$(jq -r '.Target // empty' <<<"$routes" | sort -u)" || die "cannot parse the routes of $ROUTE_DOMAIN ($stop)"
+    for id in $ids; do
+      [[ "$id" =~ ^integrations/[a-z0-9]+$ ]] || die "unknown route target under $ROUTE_DOMAIN ($stop)"
+      integ="$(aws apigatewayv2 get-integration --api-id "$api" --integration-id "${id#integrations/}" --output json 2>/dev/null)" \
+        || die "cannot read an API integration under $ROUTE_DOMAIN (fail closed; $stop)"
+      # An AWS service integration (IntegrationSubtype) has no URI and cannot call a function.
+      uri="$(jq -r 'if .IntegrationUri then .IntegrationUri elif .IntegrationSubtype then "service" else "" end' <<<"$integ" 2>/dev/null)" \
+        || die "cannot parse an API integration under $ROUTE_DOMAIN ($stop)"
+      [[ -n "$uri" && "$uri" != *stageVariables* ]] \
+        || die "the target of an API integration under $ROUTE_DOMAIN cannot be determined (fail closed; $stop)"
+      if [[ "$uri" == "$want" \
+          || "$uri" == "arn:aws:apigateway:${AWS_REGION}:lambda:path/2015-03-31/functions/${want}/invocations" ]]; then
+        exact=$((exact + 1))
+      elif [[ "$uri" =~ (^|[^A-Za-z0-9_-])${FUNCTION_NAME}($|[^A-Za-z0-9_-]) ]]; then
+        die "an API integration under $ROUTE_DOMAIN does not call alias $RELEASE_ALIASES of $FUNCTION_NAME exactly (unqualified \$LATEST, another alias, account or region); $stop"
+      fi
+    done
+  done
+  (( exact >= 1 )) || die "no API integration under $ROUTE_DOMAIN calls alias $RELEASE_ALIASES of $FUNCTION_NAME ($stop)"
+  # A function URL without a qualifier serves $LATEST and bypasses the alias.
+  if aws lambda get-function-url-config --function-name "$FUNCTION_NAME" --output json >/dev/null 2>"$WORK/furl"; then
+    die "$FUNCTION_NAME has a function URL without a qualifier, which serves \$LATEST ($stop)"
+  fi
+  grep -q 'ResourceNotFoundException' "$WORK/furl" \
+    || die "cannot confirm that $FUNCTION_NAME has no function URL (fail closed; $stop)"
+  info "route check ok: $exact integration(s) under $ROUTE_DOMAIN call alias $RELEASE_ALIASES; no unqualified function URL"
+}
+
+# public_checks: requests after the switch that change no product data. Prints codes only, never bodies.
+# PUBLIC_RESULT: passed = every check got the expected answer. failed = an answer came and it is not the expected one.
+# unverified = no answer at all (network error or timeout). none = no check is defined. Only passed is a success.
+# Transient results (no answer, 429, 502, 503, 504) are retried at most 2 times. --max-time is above the API's 30 s limit,
+# so a hanging function shows up as an HTTP 5xx answer (failed) and not as a missing answer.
 public_checks() {
   PUBLIC_RESULT="none"
   if (( ${#PUBLIC_CHECKS[@]} == 0 )); then
-    info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed read-only address in the code)"
+    info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed address in the code)"
     return 0
   fi
-  local item method url code body_re got total=0 pass=0 host
+  local item method url code body_re origin data got try answer total=0 pass=0 silent=0
+  local -a args
   for item in "${PUBLIC_CHECKS[@]}"; do
-    IFS='|' read -r method url code body_re <<<"$item"
+    IFS='|' read -r method url code body_re origin data <<<"$item"
     total=$((total + 1))
-    if [[ "$method" == "POST" ]]; then
-      got="$(curl -sS --max-time 15 -o "$WORK/pc-body" -w '%{http_code}' -X POST \
-          -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$url" 2>/dev/null)" || got="error"
-    else
-      got="$(curl -sS --max-time 15 -o "$WORK/pc-body" -w '%{http_code}' "$url" 2>/dev/null)" || got="error"
-    fi
-    if [[ "$got" == "$code" ]] && { [[ -z "$body_re" ]] || grep -qE -- "$body_re" "$WORK/pc-body"; }; then
+    args=(-sS --max-time 35 -o "$WORK/pc-body" -w '%{http_code}' -X "$method")
+    if [[ -n "$origin" ]]; then args+=(-H "Origin: $origin"); fi
+    if [[ -n "$data" ]]; then args+=(-H 'Content-Type: application/json' --data "$data"); fi
+    for try in 1 2 3; do
+      : >"$WORK/pc-body"
+      got="$(curl "${args[@]}" "$url" 2>/dev/null)" || got="000"
+      [[ "$got" =~ ^[1-9][0-9][0-9]$ ]] || got="000"
+      if (( try == 3 )) || [[ ! "$got" =~ ^(000|429|502|503|504)$ ]]; then break; fi
+      sleep "${PUBLIC_CHECK_RETRY_DELAY:-3}"
+    done
+    answer="unexpected answer"
+    if [[ "$got" == "000" ]]; then
+      answer="no answer"
+      silent=$((silent + 1))
+    elif [[ "$got" == "$code" ]] && { [[ -z "$body_re" ]] || grep -qE -- "$body_re" "$WORK/pc-body"; }; then
+      answer="as expected"
       pass=$((pass + 1))
     fi
-    host="${url#https://}"; host="${host%%/*}"
-    info "public check $total: $method $host (path checked) -> HTTP $got (expected $code)"
+    info "public check: $method $url -> HTTP $got (expected $code): $answer after $try attempt(s)"
   done
-  if (( pass == total )); then PUBLIC_RESULT="passed"; else PUBLIC_RESULT="failed"; fi
+  if (( pass == total )); then
+    PUBLIC_RESULT="passed"
+  elif (( pass + silent == total )); then
+    PUBLIC_RESULT="unverified"
+  else
+    PUBLIC_RESULT="failed"
+  fi
 }
 
 # db_hold_needed: 0 = hold (no automatic revert), 1 = automatic revert allowed.
@@ -435,11 +586,15 @@ public_checks() {
 # since the previous live commit. An unknown previous commit with the regex set holds too (fail closed).
 db_hold_needed() {
   [[ "${DB_OR_FORMAT_CHANGE:-false}" == "true" ]] && return 0
-  [[ -z "${MIGRATION_PATH_REGEX:-}" ]] && return 1
+  # A product with a database and no migration regex cannot prove the absence of a DB change: hold by default (review M3).
+  if [[ -z "${MIGRATION_PATH_REGEX:-}" ]]; then
+    [[ "${PRODUCT_HAS_DB:-yes}" == "yes" ]] && return 0
+    return 1
+  fi
   [[ "${PREV_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
   git -C "$REPO_DIR" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null || return 0
   local changed rc=0
   changed="$(git -C "$REPO_DIR" diff --name-only --no-renames "$PREV_COMMIT" "$TEST_SHA" 2>/dev/null)" || return 0
   grep -E -- "$MIGRATION_PATH_REGEX" >/dev/null <<<"$changed" || rc=$?
-  (( rc == 0 ))
+  (( rc != 1 ))
 }
