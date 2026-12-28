@@ -68,7 +68,7 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 
 ### 완료 없음 경보의 첫날 (completed-missing)
 
-- 거짓 경보가 날 수 있는 경우: `completed-missing`은 데이터 없음을 "경보"로 센다(missing = breaching, 26칸 중 26칸). 켜는 시점 이전의 빈 칸도 평가에 들어갈 수 있다고 설계상 본다. 그래서 일정을 켜기 전에 3절 손 실행으로 Completed를 하나 남기는 것이 필수다. 손 실행 시각 T 뒤에는 다음 12:00 UTC 예약 실행이 24시간 안에 오므로(26시간 창 안), 정상 일정이면 T 이후 26칸 중에 Completed가 항상 들어간다. 12:00 UTC 시각과는 무관하다.
+- 거짓 경보가 날 수 있는 경우: `completed-missing`은 데이터 없음을 "경보"로 센다(missing = breaching, 26칸 중 26칸). 켜는 시점 이전의 빈 칸도 평가에 들어갈 수 있다고 설계상 본다. 그래서 일정을 켜기 전에 3절 손 실행으로 Completed를 하나 남기는 것이 필수다. 순서: 손 실행 직후, 다음 12:00 UTC 전에 일정을 켠다. 손 실행 뒤 다음 예약 실행까지 24시간 안이므로 26시간 창을 채운다. 12:00 UTC를 넘겼으면 일정을 켜지 말고 손 실행을 다시 한 뒤 켠다.
 - 빈 지표가 하루를 넘겼을 때: 26개 기간이 모두 "데이터 없음 = 경보"로 판정되는 동안 ALARM이 유지된다. 실행이 다시 Completed를 남기면 그 시간 칸부터 판정이 풀린다. 알림이 반복되는지는 확인하지 못했다(UNKNOWN, 위 4절).
 - 켜는 날 거짓 경보: 이전 26칸에 Completed가 없으면 켜자마자 경보가 울릴 수 있다고 본다(위 설명). 그래서 켜기 직전 손 실행(3절) 한 번이 먼저이고 필수다. 이 설계 판단은 코드(`missing = breaching`, `evaluations = 26`)에서 나온 것이고, 켠 직후 CloudWatch가 기간 이전 칸을 어떻게 평가하는지는 AWS에서 확인하지 않았다(UNKNOWN). 손 실행 결과(`COMPLETE`, exit 0 또는 10)를 확인한 뒤에만 일정(`withdrawal_check_schedule_enabled`)을 켠다.
 - 확인하지 못한 것(UNKNOWN): CloudWatch가 켠 직후 칸을 어떻게 평가하는지는 AWS에서 확인하지 않았다(AWS 호출 금지). 켜기 전 시험 계정 또는 손 실행 한 번으로 확인한다.
