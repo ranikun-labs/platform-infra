@@ -88,6 +88,7 @@ locals {
     PLATFORM_IDENTITY_DEVAIAUTH_SAMESITE              = var.dev_ai_auth.same_site
     PLATFORM_IDENTITY_DEVAIAUTH_SENDER                = var.dev_ai_auth.sender
     PLATFORM_IDENTITY_DEVAIAUTH_SESFROMADDRESS        = var.ses_from_address
+    PLATFORM_IDENTITY_DEVAIAUTH_VERIFICATIONMAIL      = var.dev_ai_auth.verification_mail
     PLATFORM_IDENTITY_DEVAIAUTH_PENDINGWINDOWSECONDS  = tostring(var.dev_ai_auth.pending_window_seconds)
     PLATFORM_IDENTITY_DEVAIAUTH_CODETTLSECONDS        = tostring(var.dev_ai_auth.code_ttl_seconds)
     PLATFORM_IDENTITY_DEVAIAUTH_MAXATTEMPTS           = tostring(var.dev_ai_auth.max_attempts)
