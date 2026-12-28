@@ -101,6 +101,15 @@ resource "aws_apigatewayv2_stage" "devai_mcp_default" {
     throttling_burst_limit = var.devai_throttle_burst_limit
     throttling_rate_limit  = var.devai_throttle_rate_limit
   }
+
+  # RPL-450: off by default (no block). The field set is fixed in devai-mcp-access-log.tf.
+  dynamic "access_log_settings" {
+    for_each = local.devai_mcp_access_on == 1 ? [1] : []
+    content {
+      destination_arn = aws_cloudwatch_log_group.devai_mcp_access[0].arn
+      format          = local.devai_mcp_access_format
+    }
+  }
 }
 
 resource "aws_apigatewayv2_integration" "devai_mcp" {
