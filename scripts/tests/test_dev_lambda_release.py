@@ -74,6 +74,10 @@ sys.exit(resp.get("rc", 0))
 
 GH_STUB = """#!{python}
 import json, os, sys
+if any("/compare/" in a for a in sys.argv[1:]):
+    # Descendant check (RPL-647): answers with the scripted status, does not use the dev-tip sequence.
+    sys.stdout.write(os.environ.get("FAKE_GH_COMPARE", "ahead") + "\\n")
+    sys.exit(0)
 with open(os.environ["FAKE_GH_SEQ"]) as f:
     seq = json.load(f)
 state = os.environ["FAKE_GH_STATE"]
@@ -87,8 +91,28 @@ sys.exit(r.get("rc", 0))
 """
 
 
+CURL_STUB = """#!{python}
+import os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_CURL_LOG"], "a") as f:
+    f.write(" ".join(a) + "\\n")
+if "-o" in a:
+    open(a[a.index("-o") + 1], "w").write(os.environ.get("FAKE_CURL_BODY", ""))
+if "-w" in a:
+    sys.stdout.write(os.environ.get("FAKE_CURL_CODE", "000"))
+sys.exit(0)
+"""
+
+
 def _resp(out="", rc=0, err=""):
     return {"out": out, "rc": rc, "err": err}
+
+
+# Default configuration of every version in the fixtures (values are made up; the tests never print them).
+CFG_JSON = json.dumps({
+    "Environment": {"Variables": {"FEATURE_FLAG": "on"}},
+    "MemorySize": 256, "Timeout": 10, "Runtime": "java21", "Handler": "app.Handler",
+})
 
 
 class ReleaseScriptTest(unittest.TestCase):
@@ -108,6 +132,10 @@ class ReleaseScriptTest(unittest.TestCase):
         gh = self.bin / "gh"
         gh.write_text(GH_STUB.format(python=sys.executable))
         gh.chmod(gh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        # RPL-647: fake curl. Records the call, writes FAKE_CURL_BODY and prints FAKE_CURL_CODE. Never reaches the network.
+        curl = self.bin / "curl"
+        curl.write_text(CURL_STUB.format(python=sys.executable))
+        curl.chmod(curl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         self.gh_seq = self.tmp / "gh-seq.json"
         self.gh_state = self.tmp / "gh-state"
         self.set_tips([SHA_A])
@@ -156,6 +184,8 @@ class ReleaseScriptTest(unittest.TestCase):
         return env
 
     def run_script(self, name, script, **env_extra):
+        # RPL-647 fixture: the configuration read (fingerprint) answers with the same settings unless a test overrides it.
+        script.setdefault("lambda get-function-configuration", [_resp(out=CFG_JSON)])
         self.script_file.write_text(json.dumps(script))
         self.state.unlink(missing_ok=True)
         self.gh_state.unlink(missing_ok=True)
@@ -564,9 +594,10 @@ class ReleaseScriptTest(unittest.TestCase):
             "release.sh", self.happy_script(), TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
             MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA=applied, GITHUB_OUTPUT=str(out),
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("blocked", proc.stdout)
-        self.assertEqual(out.read_text().strip(), "deploy_state=skipped_db_migration")
+        # RPL-647 (Owner 2026-12-27): a DB block is a failure now (was exit 0 + skipped_db_migration). Intended change.
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("blocked", proc.stdout + proc.stderr)
+        self.assertEqual(out.read_text().strip(), "deploy_state=blocked_db_migration")
         self.assertEqual(self.calls(), [])
 
     def test_unknown_applied_sha_blocks_fail_closed(self):
@@ -577,8 +608,9 @@ class ReleaseScriptTest(unittest.TestCase):
             "release.sh", self.happy_script(), TEST_SHA=head, CALLER_SHA=head, REPO_DIR=repo,
             MIGRATION_PATH_REGEX="^db/migration/", DB_APPLIED_SHA="",
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("blocked", proc.stdout)
+        # RPL-647 (Owner 2026-12-27): a block is a failure, not a success. Intended change, see the report table.
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("blocked", proc.stdout + proc.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_no_migration_change_releases_normally(self):
@@ -705,6 +737,184 @@ class ReleaseScriptTest(unittest.TestCase):
         proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), self.b64)
+
+    # ---- RPL-647 (2026-12-28): products, configuration, route, public checks, DB hold. All AWS/curl calls are fakes.
+
+    OAUTH_CALLER = "ranikun-labs/oh-my-ai"
+    IDENTITY_CALLER = "ranikun-labs/platform-services"
+    CFG_DIFF = json.dumps({"Environment": {"Variables": {"FEATURE_FLAG": "off"}}, "MemorySize": 512,
+                           "Timeout": 10, "Runtime": "java21", "Handler": "app.Handler"})
+
+    def product_env(self, product, caller, **extra):
+        base = {
+            "PRODUCT": product, "CALLER_REPOSITORY": caller,
+            "ROUTE_API_ID": "abc123de", "ROUTE_INTEGRATION_ID": "def456gh",
+        }
+        base.update(extra)
+        return base
+
+    def route_script(self, function, alias="live"):
+        return {"apigatewayv2 get-integration query=IntegrationUri": [
+            _resp(out=f"arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/"
+                      f"arn:aws:lambda:ap-northeast-2:111122223333:function:{function}:{alias}/invocations")
+        ]}
+
+    def with_desc(self, script, new="6"):
+        script["lambda get-function-configuration q=5 query=Description"] = [
+            _resp(out=f"commit={SHA_A} package_sha256={self.sha}")]
+        script[f"lambda get-function-configuration q={new} query=Description"] = [
+            _resp(out=f"commit={SHA_A} package_sha256={self.sha}")]
+        script["lambda get-function-configuration q=live query=State"] = [_resp(out="Active")]
+        return script
+
+    def test_oauth_without_alias_refuses_before_any_write(self):
+        script = self.with_desc(self.happy_script())
+        script["lambda get-alias"] = [_resp(rc=255, err="ResourceNotFoundException: alias not found")]
+        proc = self.run_script("release.sh", script, **self.product_env("devai-oauth", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("alias live is missing", proc.stderr)
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+
+    def test_route_on_latest_refuses_before_code_update(self):
+        script = self.with_desc(self.happy_script())
+        script.update({"apigatewayv2 get-integration query=IntegrationUri": [_resp(
+            out="arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/"
+                "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource/invocations")]})
+        proc = self.run_script("release.sh", script, **self.product_env("devai-mcp", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("does not call alias live", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+
+    def test_route_inputs_missing_refuses_before_any_write(self):
+        script = self.with_desc(self.happy_script())
+        proc = self.run_script("release.sh", script, **self.product_env(
+            "devai-oauth", self.OAUTH_CALLER, ROUTE_API_ID="", ROUTE_INTEGRATION_ID=""))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("route check not configured", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+
+    def test_identity_moves_only_alias_live(self):
+        script = self.with_desc(self.happy_script())
+        script.update(self.route_script("ranikun-platform-dev-identity"))
+        proc = self.run_script("release.sh", script, **self.product_env("identity", self.IDENTITY_CALLER))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        updates = self.calls_of("lambda update-alias")
+        self.assertEqual(len(updates), 1)
+        self.assertIn("--name live", updates[0])
+        self.assertNotIn("document-hub", " ".join(self.calls()))
+
+    def test_latest_config_differs_from_live_refuses_before_write(self):
+        script = self.with_desc(self.happy_script())
+        script.update(self.route_script("dev-platform-mcp-resource"))
+        script["lambda get-function-configuration q=5"] = [_resp(out=self.CFG_DIFF)]
+        proc = self.run_script("release.sh", script, **self.product_env("devai-mcp", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("differs from live version 5", proc.stderr)
+        self.assertEqual(self.calls_of("s3api put-object"), [])
+        self.assertEqual(self.calls_of("lambda update-function-code"), [])
+
+    def test_new_version_config_differs_does_not_switch_alias(self):
+        script = self.with_desc(self.happy_script())
+        script["lambda get-function-configuration q=6"] = [_resp(out=self.CFG_DIFF)]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("alias not moved", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_publish_description_carries_commit_and_package_digest(self):
+        proc = self.run_script("release.sh", self.with_desc(self.happy_script()))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        publish = self.calls_of("lambda publish-version")[0]
+        self.assertIn(f"--description commit={SHA_A} package_sha256={self.sha}", publish)
+        self.assertIn("live summary: live -> version 6", proc.stdout)
+        self.assertIn(f"description: commit={SHA_A} package_sha256={self.sha}", proc.stdout)
+
+    def test_public_check_failure_reverts_to_previous_version(self):
+        script = self.with_desc(self.happy_script())
+        script.update(self.route_script("dev-platform-mcp-resource"))
+        script["lambda get-alias"] = [
+            _resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out="6\tREVB"), _resp(out="6\tREVB"),
+            _resp(out="6\tREVB"), _resp(out="5\tREVC"), _resp(out="5\tREVC"),
+        ]
+        proc = self.run_script("release.sh", script, FAKE_CURL_CODE="200", FAKE_CURL_LOG=str(self.tmp / "curl.log"),
+                               **self.product_env("devai-mcp", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("release reverted", proc.stderr)
+        updates = self.calls_of("lambda update-alias")
+        self.assertEqual(len(updates), 2)
+        self.assertIn("--function-version 5", updates[1])
+        curl_calls = (self.tmp / "curl.log").read_text()
+        self.assertIn("https://mcp.devai.ranikunlabs.com/mcp", curl_calls)
+
+    def test_public_check_passes_on_401(self):
+        script = self.with_desc(self.happy_script())
+        script.update(self.route_script("dev-platform-mcp-resource"))
+        proc = self.run_script("release.sh", script, FAKE_CURL_CODE="401", FAKE_CURL_LOG=str(self.tmp / "curl.log"),
+                               **self.product_env("devai-mcp", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("public check: passed", proc.stdout)
+
+    def test_db_change_failure_is_not_reverted_automatically(self):
+        script = self.with_desc(self.happy_script())
+        script.update(self.route_script("dev-platform-mcp-resource"))
+        script["lambda get-alias"] = [
+            _resp(out="5\tREVA"), _resp(out="5\tREVA"), _resp(out="6\tREVB"), _resp(out="6\tREVB"),
+        ]
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", script, FAKE_CURL_CODE="200", FAKE_CURL_LOG=str(self.tmp / "curl.log"),
+                               DB_OR_FORMAT_CHANGE="true", GITHUB_OUTPUT=str(out),
+                               **self.product_env("devai-mcp", self.OAUTH_CALLER))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("NO AUTOMATIC REVERT", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+        self.assertEqual(out.read_text().strip(), "deploy_state=failed_manual_required")
+
+    def test_config_difference_at_failure_blocks_automatic_revert(self):
+        script = self.with_desc(self.happy_script())
+        script["lambda get-function-configuration q=6"] = [_resp(out=CFG_JSON), _resp(out=self.CFG_DIFF)]
+        script["lambda get-function-configuration q=live query=[State,CodeSha256]"] = [_resp(out=f"Active\tWRONG")]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("NO AUTOMATIC REVERT", proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_manual_rollback_config_difference_needs_confirmation(self):
+        script = {
+            "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
+            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5": [_resp(out=self.CFG_DIFF)],
+            "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
+            "lambda update-alias": [_resp(out="{}")],
+        }
+        base = dict(MODE="rollback", ROLLBACK_VERSION="5", EVENT_NAME="workflow_dispatch")
+        proc = self.run_script("rollback.sh", script, **base)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("must confirm", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+        proc = self.run_script("rollback.sh", script, ROLLBACK_CONFIRM_CONFIG_DIFF="true", **base)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+
+    def test_secret_values_never_reach_output(self):
+        secret = "SECRET-VALUE-DO-NOT-PRINT-7731"
+        script = self.with_desc(self.happy_script())
+        script["lambda get-function-configuration"] = [_resp(out=json.dumps({
+            "Environment": {"Variables": {"API_KEY": secret}}, "MemorySize": 256, "Timeout": 10,
+            "Runtime": "java21", "Handler": "app.Handler"}))]
+        proc = self.run_script("release.sh", script)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn(secret, proc.stdout + proc.stderr)
+
+    def test_non_descendant_newer_tip_is_a_failure_not_a_skip(self):
+        self.set_tips([{"out": "b" * 40}])
+        out = self.tmp / "gh_output"
+        proc = self.run_script("release.sh", self.happy_script(), FAKE_GH_COMPARE="diverged",
+                               GITHUB_OUTPUT=str(out))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("does not descend", proc.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_all_scripts_pass_bash_syntax_check(self):
         for path in sorted(SCRIPTS.glob("*.sh")):
