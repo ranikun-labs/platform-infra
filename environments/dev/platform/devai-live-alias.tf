@@ -18,7 +18,7 @@
 # FunctionName, which covers every alias and version, so they need no change.
 
 variable "devai_oauth_live_alias_version" {
-  description = "RPL-647 step 1: published version number (positive integer) of the OAuth function for alias live. Null = no alias. $LATEST is refused by the number type. Terraform never moves the alias afterwards (function_version is ignored), the release tool does."
+  description = "RPL-647 step 1: published version number (positive integer) of the OAuth function for alias live. Null = no alias. $LATEST is refused by the number type. Terraform never moves the alias afterwards (function_version is ignored), the release tool does. This number is used only when the alias is created: if the alias is deleted outside Terraform, the next apply re-creates it at this number (check the release tool's current alias first)."
   type        = number
   default     = null
   validation {
@@ -28,7 +28,7 @@ variable "devai_oauth_live_alias_version" {
 }
 
 variable "devai_mcp_live_alias_version" {
-  description = "RPL-647 step 1: published version number (positive integer) of the MCP function for alias live. Null = no alias. $LATEST is refused by the number type. Terraform never moves the alias afterwards (function_version is ignored), the release tool does."
+  description = "RPL-647 step 1: published version number (positive integer) of the MCP function for alias live. Null = no alias. $LATEST is refused by the number type. Terraform never moves the alias afterwards (function_version is ignored), the release tool does. This number is used only when the alias is created: if the alias is deleted outside Terraform, the next apply re-creates it at this number (check the release tool's current alias first)."
   type        = number
   default     = null
   validation {

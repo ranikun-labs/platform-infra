@@ -119,6 +119,29 @@ run "alias_only_creates_live_alias_and_keeps_public_path" {
   }
 }
 
+# Step 1 with the scheduler on: the :live right is allowed already, but the target stays on the unqualified ARN.
+run "alias_only_scheduler_allows_live_but_targets_unqualified" {
+  command = plan
+  variables {
+    devai_api_domains_enabled         = true
+    devai_oauth_route_enabled         = true
+    devai_oauth_live_alias_version    = 3
+    m20_revoke_retry_enabled          = true
+    m20_revoke_retry_schedule_enabled = true
+    m20_revoke_retry_schedule_active  = true
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule.m20[0].target[0].arn == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth" && jsonencode(jsondecode(aws_iam_role_policy.m20_scheduler[0].policy).Statement[0].Resource) == jsonencode(["arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth", "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth:live"])
+    error_message = "Alias only: the scheduler role must allow both ARNs, and the target must stay on the unqualified function."
+  }
+
+  assert {
+    condition     = length(aws_lambda_function_event_invoke_config.m20_oauth_live) == 0 && aws_apigatewayv2_integration.devai_oauth[0].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-oauth/invocations"
+    error_message = "Alias only: no live async config and the OAuth integration stays unqualified."
+  }
+}
+
 # Step 2 for OAuth only: the URI moves to :live, the new :live permission exists, the old permission still exists.
 run "oauth_live_route_moves_uri_and_keeps_old_permission" {
   command = plan

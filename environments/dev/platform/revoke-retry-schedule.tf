@@ -70,11 +70,12 @@ locals {
   # §17.3: InvokeFunction on one function, nothing else. No permissions boundary: dev-platform-lambda allows no
   # lambda:InvokeFunction, so attaching it would block the call.
   # RPL-647: the scheduler follows the OAuth live switch. Default (both switches off): only the unqualified ARN, as before.
-  # Switch on: the live ARN is added first (the schedule depends on this policy), so the target never points at an
-  # uncovered ARN. Step 3 removes the unqualified ARN, so the scheduler no longer can invoke $LATEST.
+  # The :live ARN is allowed as soon as the alias exists (step 1), so the right is already there before the target moves
+  # (step 2) and is still there after the target moves back (rollback to the unqualified ARN). The target itself follows
+  # devai_oauth_live_route_enabled only. Step 3 removes the unqualified ARN, so the scheduler no longer can invoke $LATEST.
   m20_scheduler_resources = concat(
     var.devai_oauth_legacy_permission_removed ? [] : [local.m20_oauth_function_arn],
-    var.devai_oauth_live_route_enabled ? [local.devai_oauth_live_arn] : [],
+    local.devai_oauth_alias_on == 1 ? [local.devai_oauth_live_arn] : [],
   )
   m20_scheduler_target_arn = var.devai_oauth_live_route_enabled ? local.devai_oauth_live_arn : local.m20_oauth_function_arn
   m20_live_config_on       = local.m20_schedule_on * local.devai_oauth_live_on
