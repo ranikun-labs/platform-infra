@@ -198,7 +198,7 @@ resource "aws_lambda_alias" "live" {
 
 ### 8.1 문서 허브(RPL-633)의 소유권 충돌 (추천 A를 이 변경으로 적용해 해결)
 
-`environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경으로 `ignore_changes`를 두어 Terraform이 별칭 버전과 함수 코드를 되돌리지 않게 했다(Owner 결정 대상이었던 추천 A).
+`environments/dev/document-hub/main.tf`에서 확인했다. 이 변경 전에는 Terraform이 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리했고, 함수 코드도 `s3_key`·`source_code_hash`로 관리했다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 했다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경으로 `ignore_changes`를 두어 Terraform이 별칭 버전과 함수 코드를 되돌리지 않게 했다(Owner 결정 대상이었던 추천 A).
 
 - 주석: `main.tf`의 별칭 주석은 "두 별칭이 각자 되돌아간다"에서 "릴리스 도구가 두 별칭을 함께 옮기고 함께 되돌린다"로 고쳤다. 도구는 두 별칭을 함께 옮기고 함께 되돌린다.
 

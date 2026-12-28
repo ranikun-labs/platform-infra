@@ -67,7 +67,7 @@ run "table_only" {
     error_message = "Table must be on demand with both ceilings."
   }
   assert {
-    condition     = aws_dynamodb_table.document_hub[0].deletion_protection_enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].attribute_name == "ttl"
+    condition     = aws_dynamodb_table.document_hub[0].deletion_protection_enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].recovery_period_in_days == 35 && aws_dynamodb_table.document_hub[0].ttl[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].attribute_name == "ttl"
     error_message = "Table needs deletion protection, point-in-time recovery and TTL on ttl."
   }
   assert {
