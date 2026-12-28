@@ -71,7 +71,7 @@ run_case() {
     PGHOST="db.internal.example" PGPORT=5432 PGDATABASE=platform PGSSLMODE=verify-full PGCONNECT_TIMEOUT=60 \
     PGOPTIONS="-c search_path=pg_catalog -c lock_timeout=3s" RDS_CA_URL="https://ca.example/bundle.pem" \
     IDENTITY_DB_ACTION="$action" IDENTITY_EXPECTED_VERSION="$expv" IDENTITY_EXPECTED_OWNER="identity_owner" \
-    IDENTITY_DB_USER="identity_owner" IDENTITY_DB_PASSWORD="$SECRET_VALUE" \
+    IDENTITY_DB_USER="identity_owner" IDENTITY_DB_PASSWORD="$SECRET_VALUE" IDENTITY_RUNTIME_USER="${RUNTIME_USER_OVERRIDE:-identity_owner}" \
     IDENTITY_MIGRATION_SHA="$COMMIT" IDENTITY_MIGRATION_SHA256="$shalist" \
     IDENTITY_DB_WORKDIR="$dir/work" IDENTITY_DB_RETRY_SLEEP=0 \
     sh -c "$(cat "$script")" > "$out" 2>&1
@@ -137,6 +137,10 @@ run_suite() {
     [ "$RESULT_RC" = 0 ] && [ "$RESULT_FLYWAY" = 1 ] && [ "$RESULT_PSQL" = 2 ] && verdict_is PASS; echo $?)"
 
   expect "$tag password never in output, fake logs or argv" "$(no_secret; echo $?)"
+
+  RUNTIME_USER_OVERRIDE=identity_runtime run_case migrate_runtime_other migrate 3 "0" 0 "" "" "$script"
+  expect "$tag migrate with a different runtime account: refused before any DB call" "$(
+    [ "$RESULT_RC" != 0 ] && [ "$RESULT_PSQL" = 0 ] && [ "$RESULT_FLYWAY" = 0 ]; echo $?)"
 
   run_case bad_action apply 3 "0" 0 "" "" "$script"
   expect "$tag action other than check or migrate is refused before any DB call" "$(

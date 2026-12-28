@@ -212,15 +212,31 @@
 - `db_host`, `db_port`, `db_name`: 접속 대상. 비밀값이 아니다.
 - `check_db_user`, `check_password_parameter_name`: 읽기 전용 사용자와 SSM SecureString 이름(`/`로 시작, ARN 아님).
 - `migrate_db_user`, `migrate_password_parameter_name`: identity 스키마 소유자와 SSM 이름. `check`도 이 소유자 이름을 기대 소유자로 비교한다.
-- `migrate_image`: Flyway CLI 이미지, **digest 고정 필수** (태그 거부). 이미지는 `flyway`와 `psql`을 모두 가져야 한다. **UNKNOWN**: 공개 Flyway 이미지에 `psql`이 있는지 확인하지 않았다. 없으면 스크립트가 시작 시 멈추고(fail closed) 입력을 바꿔야 한다.
+- `migrate_image`: Flyway CLI 이미지, **digest 고정 필수** (태그 거부). 이미지는 `flyway`와 `psql`, `wget`, `sha256sum`을 모두 가져야 한다. **UNKNOWN**: 공개 Flyway 이미지에 `psql`·`wget`이 있는지 확인하지 않았다. 실행 전 확인할 조건이다. 없으면 스크립트가 시작 시 멈춘다(fail closed). 확인 전에는 `migrate`를 실행하지 않는다.
+- `runtime_db_user`: 앱 런타임 계정 이름(필수). DEV에서는 migrate 계정과 같은 계정이다. 다른 계정이면 `migrate`는 적용 전에 멈추고 권한 부여 결정을 기다린다. `check`는 읽기만 하므로 멈추지 않는다.
 - `expected_version`: 실행 전 기대 버전 3~6. 0이면 실행하지 않는다. `migrate`는 3~5만 받는다. 6이면 적용할 것이 없다.
 - `migration_commit_sha`, `migration_sha256`: V1~V6 파일을 가져올 platform-services 커밋(40자리 전체 SHA)과 파일별 sha256 여섯 개. 값은 Owner 승인 때 확정하며 이 저장소에 적지 않는다.
 - `execution_role_arn`, `log_group_name`, `security_group_id`: 기존 리소스 입력. 새로 만들지 않는다. 기존 실행 역할에 확인된 SSM 읽기 권한이 필요하다(**UNKNOWN**, 실제 권한은 AWS에서 확인하지 않았다).
 
+### 점검 조건 (check와 migrate 사전 점검이 같은 SQL을 쓴다)
+- 이력: 버전 1..E가 모두 성공, 실패 행 0, E보다 큰 행 없음, **V1~V6 checksum이 platform-services `HistoryProfile.canonicalIdentityMigrations`의 값과 같음**(적용 전 V1~V3도 대조). 값은 같은 커밋의 파일을 줄 단위 CRC32로 계산해 여섯 개 모두 일치를 확인했다.
+- 객체: 버전에 맞는 열·제약·표·함수 존재 여부, 상태 CHECK의 허용 값, `convalidated`.
+- 허용 밖 상태값 0.
+- 소유: migrate 계정이 `platform_accounts`의 소유자이거나 소유자 역할의 구성원(`pg_has_role ... 'USAGE'`).
+- 잠금: 현재 DB에서 다른 세션이 대상 표(`platform_accounts`, `shared_signup`)에 잠금을 잡고 있거나 기다리면 중단(`pg_locks`, `database` 조건). 권한이 없는 계정에서 `pg_stat_activity`가 숨기는 세션도 여기서 잡힌다.
+- 긴 트랜잭션: 60초 초과(보이는 세션만).
+- 런타임 계정(E ≥ 6): schema `identity` USAGE, `flyway_schema_history` SELECT, `shared_signup`의 SELECT·INSERT·UPDATE·DELETE를 **각각** 확인한다. 하나라도 없으면 `권한 부여 필요: <항목>`으로 0이 아닌 종료다. 권한 부여(GRANT)는 이 작업이 하지 않는다(Owner 결정).
+- 공개 스키마 가드 (platform-services `IdentityLegacySchemaGuard`와 같은 조건): `public`에 identity 표 이름이 없고, `public.flyway_schema_history`에 레거시 identity 서명(1 `identity schema`, 2 `refresh session single account`)이 없다. 읽을 수 없는 `public.flyway_schema_history`는 없는 것으로 보지 않고 중단한다.
+- 같은 계정 구성: DEV의 서버 계정과 DB 변경 계정이 같은 구성은 `platform-core/app/docs/identity-runtime-db.md`의 권한 분리와 다르다. Owner 결정에 이 예외 수용이 포함된다.
+
+### CLI 경로와 계약 차이
+- 이 작업의 CLI 경로는 `IdentityLegacySchemaGuard`와 reconcile을 건너뛴다. `platform-core/app/docs/identity-runtime-db.md` 계약과 다르다. 그래서 같은 조건을 점검 SQL에 넣었다.
+- **적용 방법은 Owner 결정 전까지 `migrate` 실행 금지.** 이 PR은 방법을 확정하지 않았다.
+
 ### 파일 전달 방식
 - Carelog처럼 커밋마다 만든 이미지를 쓰지 않는다. platform-services에는 Flyway 이미지를 굽는 파이프라인이 없다.
 - 대안으로, 고정된 커밋의 V1~V6 파일을 실행 중에 원시 파일 주소에서 받고, 파일마다 sha256을 입력값과 대조한다. 한 개라도 다르면 Flyway 전에 멈춘다.
-- **UNKNOWN**: platform-services 저장소가 비공개면 원시 파일 받기에 토큰이 필요하다. 이 PR은 토큰을 만들지 않는다. 비공개이면 이 방식은 실행 불가이고 Owner가 방식을 다시 정해야 한다.
+- platform-services 저장소는 공개(`public`, GitHub API로 확인)이므로 원시 파일 받기에 토큰이 필요 없다. 토큰은 만들지 않는다.
 - 이 저장소에 마이그레이션 SQL을 복제하지 않는다.
 
 ### 실행 흐름 (`check`와 `migrate`는 각각 승인)
@@ -257,4 +273,5 @@
 ### 점검·시험 범위
 - `tests/identity-db-task.tftest.hcl`: 기본 꺼짐(자원 0), check·migrate 계획, 잘못된 action 거부, 태그 이미지 거부, 빈 이미지 거부, 기대 버전 0과 6 거부, sha256 여섯 개 미만 거부, 커밋 길이 거부, 비밀 이름 대신 ARN 거부, 다른 계정 역할 거부, 입력 누락 거부, 평문 환경변수에 비밀 이름 없음, 비밀 참조 한 개.
 - `tests/identity-db-task-script.sh`: 가짜 psql·wget·flyway로 15개 시나리오. 연결 재시도, 점검 실패 시 적용 안 함, sha256 불일치 시 적용 안 함, 적용 뒤 점검 실패 시 PASS가 나오지 않음, 비밀이 출력·로그에 없음. 변형 두 개(적용 뒤 점검 제거, sha256 비교 제거)에서 해당 시나리오가 실패함을 확인했다.
-- NOT_RUN: 실제 PostgreSQL에서 점검 SQL 실행(이 PR 시점 미실행), AWS plan·apply, 실제 DB 접속, RunTask, RDS CA 다운로드 확인, Flyway 이미지의 `psql` 포함 여부.
+- `tests/identity-check-pg.sh`: 로컬 임시 PostgreSQL 16(127.0.0.1, 시험용, 종료 후 삭제)에서 점검 SQL을 스크립트에서 추출해 실행한다. V1~V6은 platform-services `origin/dev`의 실제 파일을 `git show`로 임시 폴더에만 쓴다. 17개 시나리오: 정상 통과(V3·V6), 기대 버전 불일치 거부, 실패 행, checksum 불일치, 소유자·구성원 판정, 허용 밖 상태값, 런타임 권한 항목별 거부(DELETE·USAGE·이력 SELECT), 같은 계정 통과, 다른 세션 잠금, 공개 스키마 레거시 표·서명, 읽을 수 없는 공개 이력 표.
+- NOT_RUN: AWS plan·apply, 실제 DB 접속, RunTask, RDS CA 다운로드 확인, Flyway 이미지의 `psql`·`wget` 포함 여부(실행 전 확인 조건), 실제 DEV 계정 권한 확인.

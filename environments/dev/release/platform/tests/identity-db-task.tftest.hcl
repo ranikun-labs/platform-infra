@@ -46,6 +46,7 @@ run "check_plans_one_definition" {
       check_db_user                 = "identity_readonly"
       check_password_parameter_name = "/dev/platform/identity-db/check-password"
       migrate_db_user               = "identity_owner"
+      runtime_db_user               = "identity_owner"
       execution_role_arn            = "arn:aws:iam::123456789012:role/existing-identity-db-task-execution"
       log_group_name                = "/ecs/existing-identity-db"
       security_group_id             = "sg-0123456789abcdef0"
@@ -89,6 +90,7 @@ run "migrate_plans_pinned_inputs" {
       check_db_user                   = "identity_readonly"
       check_password_parameter_name   = "/dev/platform/identity-db/check-password"
       migrate_db_user                 = "identity_owner"
+      runtime_db_user                 = "identity_owner"
       migrate_password_parameter_name = "/dev/platform/identity-db/migrate-password"
       migrate_image                   = "flyway/flyway@sha256:0000000000000000000000000000000000000000000000000000000000000001"
       migration_commit_sha            = "0123456789abcdef0123456789abcdef01234567"
@@ -139,6 +141,7 @@ run "reject_bad_action" {
       check_db_user                 = "identity_readonly"
       check_password_parameter_name = "/dev/platform/identity-db/check-password"
       migrate_db_user               = "identity_owner"
+      runtime_db_user               = "identity_owner"
       execution_role_arn            = "arn:aws:iam::123456789012:role/existing-identity-db-task-execution"
       log_group_name                = "/ecs/existing-identity-db"
       security_group_id             = "sg-0123456789abcdef0"
@@ -158,6 +161,7 @@ run "reject_migrate_tag_not_digest" {
       check_db_user                   = "identity_readonly"
       check_password_parameter_name   = "/dev/platform/identity-db/check-password"
       migrate_db_user                 = "identity_owner"
+      runtime_db_user                 = "identity_owner"
       migrate_password_parameter_name = "/dev/platform/identity-db/migrate-password"
       migrate_image                   = "flyway/flyway:10"
       migration_commit_sha            = "0123456789abcdef0123456789abcdef01234567"
@@ -188,6 +192,7 @@ run "reject_migrate_image_empty" {
       check_db_user                   = "identity_readonly"
       check_password_parameter_name   = "/dev/platform/identity-db/check-password"
       migrate_db_user                 = "identity_owner"
+      runtime_db_user                 = "identity_owner"
       migrate_password_parameter_name = "/dev/platform/identity-db/migrate-password"
       migration_commit_sha            = "0123456789abcdef0123456789abcdef01234567"
       migration_sha256 = {
@@ -217,6 +222,7 @@ run "reject_missing_expected_version" {
       check_db_user                 = "identity_readonly"
       check_password_parameter_name = "/dev/platform/identity-db/check-password"
       migrate_db_user               = "identity_owner"
+      runtime_db_user               = "identity_owner"
       execution_role_arn            = "arn:aws:iam::123456789012:role/existing-identity-db-task-execution"
       log_group_name                = "/ecs/existing-identity-db"
       security_group_id             = "sg-0123456789abcdef0"
@@ -236,6 +242,7 @@ run "reject_migrate_at_six" {
       check_db_user                   = "identity_readonly"
       check_password_parameter_name   = "/dev/platform/identity-db/check-password"
       migrate_db_user                 = "identity_owner"
+      runtime_db_user                 = "identity_owner"
       migrate_password_parameter_name = "/dev/platform/identity-db/migrate-password"
       migrate_image                   = "flyway/flyway@sha256:0000000000000000000000000000000000000000000000000000000000000001"
       migration_commit_sha            = "0123456789abcdef0123456789abcdef01234567"
@@ -266,6 +273,7 @@ run "reject_incomplete_sha_map" {
       check_db_user                   = "identity_readonly"
       check_password_parameter_name   = "/dev/platform/identity-db/check-password"
       migrate_db_user                 = "identity_owner"
+      runtime_db_user                 = "identity_owner"
       migrate_password_parameter_name = "/dev/platform/identity-db/migrate-password"
       migrate_image                   = "flyway/flyway@sha256:0000000000000000000000000000000000000000000000000000000000000001"
       migration_commit_sha            = "0123456789abcdef0123456789abcdef01234567"
@@ -291,6 +299,7 @@ run "reject_password_arn_not_name" {
       check_db_user                 = "identity_readonly"
       check_password_parameter_name = "arn:aws:ssm:us-east-1:123456789012:parameter/dev/x"
       migrate_db_user               = "identity_owner"
+      runtime_db_user               = "identity_owner"
       execution_role_arn            = "arn:aws:iam::123456789012:role/existing-identity-db-task-execution"
       log_group_name                = "/ecs/existing-identity-db"
       security_group_id             = "sg-0123456789abcdef0"
@@ -310,12 +319,32 @@ run "reject_role_from_other_account" {
       check_db_user                 = "identity_readonly"
       check_password_parameter_name = "/dev/platform/identity-db/check-password"
       migrate_db_user               = "identity_owner"
+      runtime_db_user               = "identity_owner"
       execution_role_arn            = "arn:aws:iam::999999999999:role/other"
       log_group_name                = "/ecs/existing-identity-db"
       security_group_id             = "sg-0123456789abcdef0"
     }
   }
   expect_failures = [var.identity_db_task]
+}
+
+run "reject_runtime_account_missing" {
+  command = plan
+  variables {
+    identity_db_task = {
+      action                        = "check"
+      expected_version              = 3
+      db_host                       = "identity-db.internal.example"
+      db_name                       = "platform"
+      check_db_user                 = "identity_readonly"
+      check_password_parameter_name = "/dev/platform/identity-db/check-password"
+      migrate_db_user               = "identity_owner"
+      execution_role_arn            = "arn:aws:iam::123456789012:role/existing-identity-db-task-execution"
+      log_group_name                = "/ecs/existing-identity-db"
+      security_group_id             = "sg-0123456789abcdef0"
+    }
+  }
+  expect_failures = [aws_ecs_task_definition.identity_db_task]
 }
 
 run "reject_inputs_missing_when_on" {
