@@ -11,6 +11,16 @@ variable "withdrawal_check_enabled" {
   description = "RPL-633: create the withdrawal check function, role, log group and alarms. False creates nothing."
   type        = bool
   default     = false
+  # The check reads the hub table, so the hub's own switch must be on (the table is created by it).
+  validation {
+    condition     = !var.withdrawal_check_enabled || var.document_hub_enabled
+    error_message = "withdrawal_check_enabled needs document_hub_enabled: the check reads the document hub table that switch creates."
+  }
+  # The check exists to alert. With no topic the failures reach nobody, so it is refused, not warned.
+  validation {
+    condition     = !var.withdrawal_check_enabled || length(var.alarm_topic_arns) > 0
+    error_message = "withdrawal_check_enabled needs at least one alarm_topic_arns: otherwise no alarm reaches anyone."
+  }
 }
 
 variable "withdrawal_check_schedule_enabled" {

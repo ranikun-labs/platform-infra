@@ -75,17 +75,17 @@ run "function_boundary_exact" {
   }
   assert {
     condition = jsondecode(aws_iam_policy.withdrawal_check[0].policy).Statement == [
-      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] } } },
+      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }, Null = { "dynamodb:Attributes" = "false" } } },
       { Sid = "DocumentHubDescribe", Effect = "Allow", Action = ["dynamodb:DescribeTable"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"] },
-      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
+      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, Null = { "dynamodb:Attributes" = "false" }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
       { Sid = "DevAiGrantStatusTableName", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table"] },
       { Sid = "OwnLogGroupOnly", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["arn:aws:logs:ap-northeast-2:111122223333:log-group:/aws/lambda/dev-platform-withdrawal-check:*"] },
     ]
     error_message = "Function ceiling must be exactly the read and log statements of the role, nothing more."
   }
   assert {
-    condition     = length([for s in jsondecode(aws_iam_policy.withdrawal_check[0].policy).Statement : s if strcontains(jsonencode(s.Action), "*") && !strcontains(jsonencode(s.Resource), "LeadingKeys")]) == 0 && !strcontains(aws_iam_policy.withdrawal_check[0].policy, "\"Action\":\"*\"")
-    error_message = "No wildcard action; the only wildcard is the LeadingKeys prefix."
+    condition     = length([for s in jsondecode(aws_iam_policy.withdrawal_check[0].policy).Statement : s if s.Sid != "OwnLogGroupOnly" && (strcontains(jsonencode(s.Action), "*") || strcontains(jsonencode(s.Resource), "*"))]) == 0 && !strcontains(aws_iam_policy.withdrawal_check[0].policy, "\"Action\":\"*\"")
+    error_message = "No wildcard in any Action or Resource except the own log group stream suffix. The LeadingKeys prefix stays in a Condition."
   }
   assert {
     condition     = output.withdrawal_check_scheduler_boundary_arn == null && strcontains(file("withdrawal-check-boundary.tf"), "prevent_destroy = true")
@@ -107,5 +107,19 @@ run "scheduler_boundary_exact" {
   assert {
     condition     = jsondecode(aws_iam_policy.withdrawal_check_scheduler[0].policy).Statement == [{ Sid = "InvokeThisFunctionOnly", Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = ["arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-withdrawal-check"] }]
     error_message = "The scheduler ceiling must allow invoke of this one function."
+  }
+}
+
+# ---- Review (RPL-633, MAJOR): every attribute-limited statement of the ceiling refuses a request without a projection.
+run "ceiling_every_attribute_condition_has_null_guard" {
+  command = plan
+
+  variables {
+    withdrawal_check_boundary_enabled = true
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.withdrawal_check[0].policy).Statement : s if strcontains(jsonencode(s), "dynamodb:Attributes")]) == 2 && length([for s in jsondecode(aws_iam_policy.withdrawal_check[0].policy).Statement : s if strcontains(jsonencode(s), "dynamodb:Attributes") && try(s.Condition.Null["dynamodb:Attributes"], "") != "false"]) == 0
+    error_message = "Each dynamodb:Attributes statement of the ceiling needs Null dynamodb:Attributes = false."
   }
 }

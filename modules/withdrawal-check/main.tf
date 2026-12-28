@@ -102,6 +102,14 @@ resource "aws_lambda_function" "check" {
   }
 
   depends_on = [aws_cloudwatch_log_group.check, aws_iam_role_policy.read, aws_iam_role_policy.logs]
+
+  # AWS reports the hash of the object it stored. A mismatch with the reviewed hash fails the apply instead of running other code.
+  lifecycle {
+    postcondition {
+      condition     = self.code_sha256 == var.package_source_code_hash
+      error_message = "The deployed package hash differs from package_source_code_hash. Stop: the object is not the reviewed build."
+    }
+  }
 }
 
 # No automatic retry. A failed run is seen in the alarms and the next daily run repeats the check.
@@ -155,39 +163,44 @@ resource "aws_scheduler_schedule" "daily" {
 
 # ---- Alarms. Names start with dev-devai- (the alert topic accepts only that prefix). All use the caller's topics.
 #
-# Window = 86400 s, aligned to UTC days. One run per day at 12:00 UTC (fixed start, no jitter), and each run lasts minutes at most, so
-# each window holds exactly one run's datapoints. The run is 12 hours away from the window edge, so no late run moves into the next window.
-# Cost: the result of a day is evaluated when the day's window closes (00:00 UTC, 09:00 KST), so a bad day is seen about 12 hours after
-# the run, not at once. The Errors alarm is the quick signal for a crash; the Completed alarm covers a run that never reached its end.
+# Each alarm says what it means in its own window:
+#   errors               5-minute windows, 1 of 1. A crash shows in the run's own window.
+#   completed-missing    1-hour windows, 26 of 26 breaching (Sum < 1, missing data = breaching). Means: no Completed in the last 26 hours.
+#                        One run a day at a fixed 12:00 UTC puts a Completed in every 26-hour span (26 > 24), so a healthy schedule never
+#                        has 26 empty hours in a row. Only on the schedule (below).
+#   overdue, unreadable, due-soon
+#                        1-hour windows, 1 of 24 (Maximum >= 1, missing = not breaching). Any of the last 24 hours with a count >= 1
+#                        keeps the alarm on, so a run that ends at 12:xx UTC shows within the hour, and the alarm clears about a day later
+#                        unless the next run repeats the count. The run does not have to wait for the day's end.
+# Unverified (UNKNOWN, AWS not called): the evaluation window limit for 26 evaluations, and whether an alarm that stays in ALARM repeats
+# its notification. See docs/runbooks/dev-withdrawal-check.md, section 4.
 locals {
   alarms = {
-    # Crash, timeout, or an unfinished check (exit 2 and 11 are raised as errors). Per 5-minute window, the run's window.
     errors = {
-      namespace = "AWS/Lambda", metric = "Errors", statistic = "Sum", period = 300, operator = "GreaterThanOrEqualToThreshold",
-      threshold = 1, missing = "notBreaching", dimensions = { FunctionName = var.name }, description = "Withdrawal check function error (crash, timeout, or unfinished check).",
-      on        = true, severity = "high"
+      namespace   = "AWS/Lambda", metric = "Errors", statistic = "Sum", period = 300, evaluations = 1, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = { FunctionName = var.name },
+      description = "Withdrawal check function error (crash, timeout, or unfinished check).", on = true, severity = "high"
     }
-    # The run never finished in a day: no Completed line at all (also when the run did not start). Missing data = no Completed = alarm.
     completed-missing = {
-      namespace = local.metric_namespace, metric = "WithdrawalCheckCompleted", statistic = "Sum", period = 86400, operator = "LessThanThreshold",
-      threshold = 1, missing = "breaching", dimensions = {}, description = "Withdrawal check did not finish in the day (no Completed).",
-      on        = var.schedule_enabled, severity = "high"
+      namespace   = local.metric_namespace, metric = "WithdrawalCheckCompleted", statistic = "Sum", period = 3600, evaluations = 26, datapoints = 26,
+      operator    = "LessThanThreshold", threshold = 1, missing = "breaching", dimensions = {},
+      description = "No withdrawal check completed in the last 26 hours.", on = var.schedule_enabled, severity = "high"
     }
     overdue = {
-      namespace = local.metric_namespace, metric = "WithdrawalOverdueAccounts", statistic = "Maximum", period = 86400, operator = "GreaterThanOrEqualToThreshold",
-      threshold = 1, missing = "notBreaching", dimensions = {}, description = "Withdrawn account past the 7-day document deadline. Check the runbook.",
-      on        = true, severity = "high"
+      namespace   = local.metric_namespace, metric = "WithdrawalOverdueAccounts", statistic = "Maximum", period = 3600, evaluations = 24, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Withdrawn account past the 7-day document deadline. Check the runbook.", on = true, severity = "high"
     }
     unreadable = {
-      namespace = local.metric_namespace, metric = "WithdrawalUnreadableAccounts", statistic = "Maximum", period = 86400, operator = "GreaterThanOrEqualToThreshold",
-      threshold = 1, missing = "notBreaching", dimensions = {}, description = "Withdrawn accounts that could not be checked. Not counted as clean.",
-      on        = true, severity = "high"
+      namespace   = local.metric_namespace, metric = "WithdrawalUnreadableAccounts", statistic = "Maximum", period = 3600, evaluations = 24, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Withdrawn accounts that could not be checked. Not counted as clean.", on = true, severity = "high"
     }
     # Lower level: a deadline within one day. Same topic, informational wording.
     due-soon = {
-      namespace = local.metric_namespace, metric = "WithdrawalDueSoonAccounts", statistic = "Maximum", period = 86400, operator = "GreaterThanOrEqualToThreshold",
-      threshold = 1, missing = "notBreaching", dimensions = {}, description = "Info: withdrawn accounts whose deadline is within one day.",
-      on        = true, severity = "info"
+      namespace   = local.metric_namespace, metric = "WithdrawalDueSoonAccounts", statistic = "Maximum", period = 3600, evaluations = 24, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Info: withdrawn accounts whose deadline is within one day.", on = true, severity = "info"
     }
   }
   enabled_alarms = { for key, alarm in local.alarms : key => alarm if alarm.on }
@@ -203,7 +216,8 @@ resource "aws_cloudwatch_metric_alarm" "check" {
   dimensions          = each.value.dimensions
   statistic           = each.value.statistic
   period              = each.value.period
-  evaluation_periods  = 1
+  evaluation_periods  = each.value.evaluations
+  datapoints_to_alarm = each.value.datapoints
   comparison_operator = each.value.operator
   threshold           = each.value.threshold
   treat_missing_data  = each.value.missing
