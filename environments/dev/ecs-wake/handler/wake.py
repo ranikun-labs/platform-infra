@@ -4,7 +4,11 @@ Caller: the Cloudflare Worker, when the upstream is unavailable. Auth is HMAC-SH
 "<X-Wake-Timestamp>.<raw body>" with a shared secret. Requests more than 60 seconds away from
 now are rejected. The only action is UpdateService on an allow-listed service with desiredCount 0.
 
-Secret format (Secrets Manager SecretString):
+Key source: WAKE_HMAC_SOURCE selects one store per deploy. Unset or "secretsmanager" reads WAKE_SECRET_ID
+(Secrets Manager SecretString). "ssm" reads WAKE_SSM_PARAMETER_NAME (SSM SecureString, decrypted). A failed,
+empty or malformed read rejects the request; the other store is never tried.
+
+Secret format (Secrets Manager SecretString, or SSM Value):
 - plain string: the single active key.
 - JSON object {"current": "...", "previous": "..."}: two active keys during rotation. Either key
   verifies. Remove "previous" once every caller signs with "current".
@@ -24,11 +28,19 @@ import hmac
 import json
 import logging
 import os
+import re
 
 MAX_SKEW_SECONDS = 60
 SECRET_TTL_SECONDS = 300
 TIMESTAMP_HEADER = "x-wake-timestamp"
 SIGNATURE_HEADER = "x-wake-signature"
+
+# Key source (RPL-636): exactly one store is read per request, chosen by WAKE_HMAC_SOURCE.
+# Unset means secretsmanager (the current behavior). Any other value fails closed; there is no fallback.
+HMAC_SOURCES = ("secretsmanager", "ssm")
+DEFAULT_HMAC_SOURCE = "secretsmanager"
+# SSM names must stay under the service-only path. No wildcard or other characters are accepted.
+SSM_NAME_PATTERN = re.compile(r"/ranikun/dev/ecs-wake/[A-Za-z0-9_.-]+")
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -36,6 +48,7 @@ log.setLevel(logging.INFO)
 # Injected by tests; created lazily from boto3 in Lambda.
 _ecs = None
 _secrets = None
+_ssm = None
 # Cached HMAC keys, current first. Refreshed when older than SECRET_TTL_SECONDS.
 _keys = None
 _keys_fetched_at = 0
@@ -65,6 +78,35 @@ def _secrets_client():
     return _secrets
 
 
+def _ssm_client():
+    global _ssm
+    if _ssm is None:
+        import boto3
+
+        _ssm = boto3.client("ssm")
+    return _ssm
+
+
+def _hmac_source():
+    # Error messages name the variable, never its value.
+    source = os.environ.get("WAKE_HMAC_SOURCE", DEFAULT_HMAC_SOURCE)
+    if source not in HMAC_SOURCES:
+        raise RuntimeError("WAKE_HMAC_SOURCE is not a known source")
+    return source
+
+
+def _read_raw_secret():
+    """Read the HMAC key text from the one selected store. Never falls back to the other store."""
+    if _hmac_source() == "ssm":
+        name = os.environ.get("WAKE_SSM_PARAMETER_NAME", "")
+        if not SSM_NAME_PATTERN.fullmatch(name):
+            raise RuntimeError("WAKE_SSM_PARAMETER_NAME is outside the wake path")
+        resp = _ssm_client().get_parameter(Name=name, WithDecryption=True)
+        return resp["Parameter"]["Value"] or ""
+    resp = _secrets_client().get_secret_value(SecretId=os.environ["WAKE_SECRET_ID"])
+    return resp.get("SecretString") or ""
+
+
 def _parse_secret(raw):
     """Return the active keys as bytes, current first. Raise when no key is usable."""
     if raw.startswith("{"):
@@ -82,8 +124,7 @@ def _shared_secrets():
     global _keys, _keys_fetched_at
     now = _now()
     if _keys is None or now - _keys_fetched_at >= SECRET_TTL_SECONDS:
-        resp = _secrets_client().get_secret_value(SecretId=os.environ["WAKE_SECRET_ID"])
-        _keys = _parse_secret(resp.get("SecretString") or "")
+        _keys = _parse_secret(_read_raw_secret())
         _keys_fetched_at = now
     return _keys
 
@@ -153,8 +194,9 @@ def handler(event, context):
 
     try:
         reason = _verify(headers, body, _shared_secrets(), _now())
-    except Exception:
-        log.exception("wake auth unavailable")
+    except Exception as exc:
+        # Log the exception class only. A message or traceback from the key read could carry key material.
+        log.error("wake auth unavailable: %s", type(exc).__name__)
         return _response(500, {"error": "internal"})
     if reason:
         log.info("wake rejected: %s", reason)

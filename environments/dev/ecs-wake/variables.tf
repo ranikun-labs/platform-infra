@@ -33,6 +33,16 @@ variable "permissions_boundary_arn" {
   }
 }
 
+variable "hmac_secret_source" {
+  description = "Which store holds the wake HMAC key: secretsmanager (default, current behavior) or ssm (SSM Parameter Store SecureString at the fixed wake path, see main.tf). The handler reads only the selected store and never falls back. Owner switches this after verifying the parameter."
+  type        = string
+  default     = "secretsmanager"
+  validation {
+    condition     = contains(["secretsmanager", "ssm"], var.hmac_secret_source)
+    error_message = "hmac_secret_source must be secretsmanager or ssm."
+  }
+}
+
 variable "tags" {
   type = map(string)
   default = {
