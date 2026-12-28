@@ -65,7 +65,7 @@ variable "cloudflared" {
         can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/ranikun/dev/(shared|gateway)/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*/)*[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$", var.cloudflared.token_secret_arn))
       )
     )
-    error_message = "The Tunnel connector requires a digest-pinned image, ECR repository ARN and a token ARN: a Secrets Manager secret (no JSON-key suffix) or an SSM parameter under ranikun/dev/(shared|gateway)/."
+    error_message = "The Tunnel connector requires a digest-pinned image, an ECR repository ARN and a token ARN: a Secrets Manager secret (no JSON-key suffix), or an SSM parameter (SecureString) under /ranikun/dev/(shared|gateway)/ with plain name segments (no . or .. segments, no trailing /). The execution-role precondition also requires this stack region and account."
   }
 }
 
