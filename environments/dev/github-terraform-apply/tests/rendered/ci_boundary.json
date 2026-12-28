@@ -37,6 +37,18 @@
         "iam:AttachRolePolicy"
       ],
       "Resource": "arn:aws:iam::123456789012:role/ranikun-dev-terraform-ci"
+    },
+    {
+      "Sid": "DenyRuntimeParameterReads",
+      "Effect": "Deny",
+      "Action": "ssm:GetParameter*",
+      "Resource": "arn:aws:ssm:ap-northeast-2:123456789012:parameter/ranikun/dev/*"
+    },
+    {
+      "Sid": "DenyParameterReadsByPath",
+      "Effect": "Deny",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": "arn:aws:ssm:ap-northeast-2:123456789012:parameter*"
     }
   ]
 }

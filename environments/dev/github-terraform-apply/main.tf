@@ -127,6 +127,21 @@ data "aws_iam_policy_document" "ci_boundary" {
     ]
     resources = [local.ci_role_arn]
   }
+  # RPL-636: CI never needs a runtime parameter value. The shared and platform roots own no parameter under /ranikun/dev/.
+  # Same limit as above: a mistake guard, not a defence against a malicious merge.
+  statement {
+    sid       = "DenyRuntimeParameterReads"
+    effect    = "Deny"
+    actions   = ["ssm:GetParameter*"]
+    resources = ["arn:aws:ssm:${var.aws_region}:${local.acct}:parameter/ranikun/dev/*"]
+  }
+  # GetParametersByPath is authorized on the parent path, so the name Deny above does not stop it. No CI root uses it.
+  statement {
+    sid       = "DenyParameterReadsByPath"
+    effect    = "Deny"
+    actions   = ["ssm:GetParametersByPath"]
+    resources = ["arn:aws:ssm:${var.aws_region}:${local.acct}:parameter*"]
+  }
 }
 
 resource "aws_iam_policy" "ci_boundary" {
