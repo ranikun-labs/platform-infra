@@ -22,6 +22,7 @@ variables {
 
   # Approved hub settings (RPL-633). The hub is on in most runs here, so the plan needs the full set (limits_env.tftest.hcl).
   environment = {
+    PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS  = "https://devai.ranikunlabs.com"
     PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES     = "10485760"
     PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES        = "30"
     PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS         = "200"
