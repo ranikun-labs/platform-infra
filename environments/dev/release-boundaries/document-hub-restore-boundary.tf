@@ -42,6 +42,7 @@ locals {
         Resource = [local.document_hub_restore_live_arn]
         Condition = {
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
@@ -58,6 +59,7 @@ locals {
         Resource = [local.document_hub_restore_restored_arn]
         Condition = {
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion", "status"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
@@ -69,6 +71,7 @@ locals {
         Condition = {
           "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount", "version"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
         }
       },

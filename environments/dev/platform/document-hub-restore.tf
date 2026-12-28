@@ -78,13 +78,14 @@ locals {
         Resource = [local.document_hub_live_table_arn]
       },
       {
-        # read_marks: a strongly consistent full Scan of the live table that projects four attributes (the deleted-mark rows).
+        # read_marks: a strongly consistent full Scan of the live table. The attribute list also covers the closed-account check on the live table (pk, sk, status).
         Sid      = "LiveDocumentHubScanMarks"
         Effect   = "Allow"
         Action   = ["dynamodb:Scan"]
         Resource = [local.document_hub_live_table_arn]
         Condition = {
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
@@ -96,19 +97,20 @@ locals {
         Resource = [local.document_hub_restored_table_arn]
       },
       {
-        # digest(): before and after the run, a full Scan that projects five attributes. Titles and bodies are not projected.
+        # digest(): before and after the run, a full Scan that projects five attributes. The list also covers the closed-account check on the restored table (pk, sk, status). Titles and bodies are not projected.
         Sid      = "RestoredDocumentHubScanDigest"
         Effect   = "Allow"
         Action   = ["dynamodb:Scan"]
         Resource = [local.document_hub_restored_table_arn]
         Condition = {
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion", "status"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
       {
         # read_document_hub (ACCT# and RL# partitions), delete_hub_row fallback, recount. The attribute list is the union of their
-        # projections. recount sends no Select, so Select is not a condition here.
+        # projections. Select: read_document_hub sends SPECIFIC_ATTRIBUTES, but recount and the scans send no Select. The condition is therefore IfExists (absent passes, ALL_ATTRIBUTES is refused). UNKNOWN: AWS evaluation of an absent Select with a ProjectionExpression.
         Sid      = "RestoredDocumentHubQueryAccountRows"
         Effect   = "Allow"
         Action   = ["dynamodb:Query"]
@@ -116,6 +118,7 @@ locals {
         Condition = {
           "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
           "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount", "version"] }
+          StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
           Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
         }
       },
