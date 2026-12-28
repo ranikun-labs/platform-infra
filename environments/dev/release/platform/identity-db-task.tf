@@ -1,17 +1,19 @@
 # DEV Identity DB V4~V6 check and migrate, one-shot (RPL-548). Off by default: with action = "" nothing is created.
 # When on, it creates ONE resource: a task definition that is run by hand (RunTask). No service, schedule, role, security
-# group, log group, secret or DB user is created here. All of them are existing inputs, and their values never reach state.
+# group, log group, secret or DB user is created here. All of them are existing inputs.
+# Credentials: existing Secrets Manager secrets (JSON keys username and password), referenced by ARN from ECS "secrets".
+# The user names are injected the same way, so no account name is written in this file, in state, or in the README.
 # Order (see platform/README.md): plan -> Owner approval -> register the task (action = "check") -> RunTask check ->
 # read the result -> snapshot -> action = "migrate" -> RunTask migrate (separate approval) -> check -> "" (deregister).
 #
-# action = "check": READ ONLY transaction. Prints fixed labels, counts, versions and checksums. Exit != 0 when the state is
-#   not exactly "versions 1..expected_version succeeded and the objects match".
+# action = "check": READ ONLY transaction. Exit != 0 when the state is not exactly "versions 1..expected_version succeeded,
+#   pinned checksums match, objects match, owner and runtime checks pass".
 # action = "migrate": the same verdict, then Flyway migrate to version 6 (V1..V6 fetched from a pinned platform-services
 #   commit, each sha256 checked), then the same verdict for version 6. Success is printed only when all of it passed.
-# The image is digest-pinned. The migrate image must contain BOTH flyway and psql (UNKNOWN until checked: see README).
+# The image is digest-pinned. The migrate image must contain flyway, psql, wget and sha256sum (UNKNOWN until checked).
 
 variable "identity_db_task" {
-  description = "Inputs for the Identity DB check or migrate task. action = \"\" (default) creates nothing. No secret values here: passwords are SSM parameter names, read by ECS at start and never stored in state."
+  description = "Inputs for the Identity DB check or migrate task. action = \"\" (default) creates nothing. Credentials are existing Secrets Manager secret ARNs (JSON keys username, password); no secret value or user name reaches state."
   sensitive   = true
   default     = {}
   type = object({
@@ -19,15 +21,13 @@ variable "identity_db_task" {
     db_host = optional(string, "")
     db_port = optional(number, 5432)
     db_name = optional(string, "")
-    # The read-only user for "check" and its SSM SecureString parameter name (starts with /, not an ARN).
-    check_db_user                 = optional(string, "")
-    check_password_parameter_name = optional(string, "")
-    # The owner user of the identity schema for "migrate" (also the owner that "check" compares against), and its parameter.
-    migrate_db_user = optional(string, "")
-    # The runtime (app) account. Equal to migrate_db_user in DEV; a different one stops migrate before any change.
-    runtime_db_user                 = optional(string, "")
-    migrate_password_parameter_name = optional(string, "")
-    # Flyway CLI image pinned by digest, and it must also contain psql (UNKNOWN until verified; no default on purpose).
+    # Existing secret of the read-only user, used by "check".
+    check_secret_arn = optional(string, "")
+    # Existing secret of the identity schema owner (the migrate account), used by "migrate". "check" reads its username as the expected owner.
+    migrate_secret_arn = optional(string, "")
+    # Existing secret of the app runtime account. Empty = the migrate secret (DEV: same account). Only its username is read.
+    runtime_secret_arn = optional(string, "")
+    # Flyway CLI image pinned by digest; it must also contain psql, wget and sha256sum (UNKNOWN until verified; no default).
     migrate_image = optional(string, "")
     # Expected version before the run: 3..6. Check passes only when versions 1..expected succeeded and objects match it.
     expected_version = optional(number, 0)
@@ -56,24 +56,22 @@ variable "identity_db_task" {
     error_message = "db_name must be a plain lowercase identifier. It is embedded in the environment."
   }
   validation {
-    condition     = var.identity_db_task.check_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.identity_db_task.check_db_user))
-    error_message = "check_db_user must be a plain role name (the read-only user)."
+    condition     = var.identity_db_task.check_secret_arn == "" || can(regex("^arn:aws:secretsmanager:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", var.identity_db_task.check_secret_arn))
+    error_message = "check_secret_arn must be the full Secrets Manager secret ARN (ending in -XXXXXX). The JSON keys are referenced by the task, not here."
   }
   validation {
-    condition     = var.identity_db_task.migrate_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.identity_db_task.migrate_db_user))
-    error_message = "migrate_db_user must be a plain role name (the identity schema owner)."
+    condition     = var.identity_db_task.migrate_secret_arn == "" || can(regex("^arn:aws:secretsmanager:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", var.identity_db_task.migrate_secret_arn))
+    error_message = "migrate_secret_arn must be the full Secrets Manager secret ARN (ending in -XXXXXX)."
   }
   validation {
-    condition     = var.identity_db_task.runtime_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.identity_db_task.runtime_db_user))
-    error_message = "runtime_db_user must be a plain role name (the app runtime account)."
+    condition     = var.identity_db_task.runtime_secret_arn == "" || can(regex("^arn:aws:secretsmanager:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", var.identity_db_task.runtime_secret_arn))
+    error_message = "runtime_secret_arn must be the full Secrets Manager secret ARN (ending in -XXXXXX) or empty."
   }
   validation {
-    condition     = var.identity_db_task.check_password_parameter_name == "" || can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.identity_db_task.check_password_parameter_name))
-    error_message = "check_password_parameter_name must be an SSM parameter name starting with / (not an ARN)."
-  }
-  validation {
-    condition     = var.identity_db_task.migrate_password_parameter_name == "" || can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.identity_db_task.migrate_password_parameter_name))
-    error_message = "migrate_password_parameter_name must be an SSM parameter name starting with / (not an ARN)."
+    condition = alltrue([for a in [var.identity_db_task.check_secret_arn, var.identity_db_task.migrate_secret_arn, var.identity_db_task.runtime_secret_arn] :
+      a == "" || startswith(a, "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:")
+    ])
+    error_message = "Secret ARNs must be in this DEV account and region."
   }
   validation {
     condition     = var.identity_db_task.migrate_image == "" || can(regex("^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$", var.identity_db_task.migrate_image))
@@ -115,30 +113,26 @@ locals {
   # postgres:16-alpine by digest, the same digest as the existing Core read-only check (contains psql).
   identity_check_image = "postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6"
   identity_image       = local.identity_is_migrate ? nonsensitive(var.identity_db_task.migrate_image) : local.identity_check_image
-  # One user and one password per run: the action picks which pair is referenced. The other pair is not in the definition.
-  identity_db_user            = local.identity_is_migrate ? var.identity_db_task.migrate_db_user : var.identity_db_task.check_db_user
-  identity_password_parameter = local.identity_is_migrate ? var.identity_db_task.migrate_password_parameter_name : var.identity_db_task.check_password_parameter_name
-  identity_password_arn       = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.identity_password_parameter}"
-  identity_ca_url             = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
+  # One credential secret per run: the action picks it. The runtime account and the owner name always come from their secret.
+  identity_login_secret   = local.identity_is_migrate ? var.identity_db_task.migrate_secret_arn : var.identity_db_task.check_secret_arn
+  identity_runtime_secret = var.identity_db_task.runtime_secret_arn != "" ? var.identity_db_task.runtime_secret_arn : var.identity_db_task.migrate_secret_arn
+  identity_ca_url         = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem"
   # "name:sha256,..." in name order, so a changed map changes the definition deterministically.
   identity_migration_sha256_list = join(",", [for k in sort(keys(var.identity_db_task.migration_sha256)) : "${k}:${var.identity_db_task.migration_sha256[k]}"])
   identity_family                = "dev-identity-db-task"
-  # Read by the task at start. A change here changes the script the DB user runs, so review it like a privilege change.
+  # Read by the task at start. A change here changes what the DB account runs, so review it like a privilege change.
   identity_script = file("${path.module}/identity-db-task.sh")
   identity_inputs_ready = (
     var.identity_db_task.db_host != "" &&
     var.identity_db_task.db_name != "" &&
-    var.identity_db_task.check_db_user != "" &&
-    var.identity_db_task.check_password_parameter_name != "" &&
-    var.identity_db_task.migrate_db_user != "" &&
-    var.identity_db_task.runtime_db_user != "" &&
+    var.identity_db_task.check_secret_arn != "" &&
+    var.identity_db_task.migrate_secret_arn != "" &&
     var.identity_db_task.expected_version != 0 &&
     var.identity_db_task.execution_role_arn != "" &&
     var.identity_db_task.log_group_name != "" &&
     var.identity_db_task.security_group_id != ""
   )
   identity_migrate_inputs_ready = (
-    var.identity_db_task.migrate_password_parameter_name != "" &&
     var.identity_db_task.migrate_image != "" &&
     var.identity_db_task.migration_commit_sha != "" &&
     length(var.identity_db_task.migration_sha256) == 6 &&
@@ -160,11 +154,11 @@ resource "aws_ecs_task_definition" "identity_db_task" {
   lifecycle {
     precondition {
       condition     = local.identity_inputs_ready
-      error_message = "identity_db_task: db_host, db_name, check_db_user, check_password_parameter_name, migrate_db_user, runtime_db_user, expected_version (3..6), execution_role_arn, log_group_name and security_group_id are required when action is set."
+      error_message = "identity_db_task: db_host, db_name, check_secret_arn, migrate_secret_arn, expected_version (3..6), execution_role_arn, log_group_name and security_group_id are required when action is set."
     }
     precondition {
       condition     = !local.identity_is_migrate || local.identity_migrate_inputs_ready
-      error_message = "identity_db_task: migrate needs migrate_password_parameter_name, a digest-pinned migrate_image, migration_commit_sha, all six migration_sha256 entries, and expected_version 3..5 (6 has nothing to apply)."
+      error_message = "identity_db_task: migrate needs a digest-pinned migrate_image, migration_commit_sha, all six migration_sha256 entries, and expected_version 3..5 (6 has nothing to apply)."
     }
   }
 
@@ -177,10 +171,6 @@ resource "aws_ecs_task_definition" "identity_db_task" {
     environment = [
       { name = "IDENTITY_DB_ACTION", value = local.identity_action },
       { name = "IDENTITY_EXPECTED_VERSION", value = tostring(var.identity_db_task.expected_version) },
-      { name = "IDENTITY_EXPECTED_OWNER", value = var.identity_db_task.migrate_db_user },
-      { name = "IDENTITY_RUNTIME_USER", value = var.identity_db_task.runtime_db_user },
-      { name = "IDENTITY_DB_USER", value = local.identity_db_user },
-      { name = "PGUSER", value = local.identity_db_user },
       { name = "PGHOST", value = var.identity_db_task.db_host },
       { name = "PGPORT", value = tostring(var.identity_db_task.db_port) },
       { name = "PGDATABASE", value = var.identity_db_task.db_name },
@@ -194,9 +184,14 @@ resource "aws_ecs_task_definition" "identity_db_task" {
       { name = "IDENTITY_MIGRATION_SHA", value = var.identity_db_task.migration_commit_sha },
       { name = "IDENTITY_MIGRATION_SHA256", value = local.identity_migration_sha256_list },
     ]
-    # Only the password is a secret. It is referenced by parameter name and never written into this definition or state.
+    # Secrets are referenced by ARN and JSON key. ECS resolves them at start; the values are never in this definition or state.
+    # The login user is the username key of the run's secret. The owner name is the migrate secret's username key.
+    # The runtime account name is the username key of the runtime secret (default: the migrate secret).
     secrets = [
-      { name = "IDENTITY_DB_PASSWORD", valueFrom = local.identity_password_arn },
+      { name = "IDENTITY_DB_USER", valueFrom = "${local.identity_login_secret}:username::" },
+      { name = "IDENTITY_DB_PASSWORD", valueFrom = "${local.identity_login_secret}:password::" },
+      { name = "IDENTITY_EXPECTED_OWNER", valueFrom = "${var.identity_db_task.migrate_secret_arn}:username::" },
+      { name = "IDENTITY_RUNTIME_USER", valueFrom = "${local.identity_runtime_secret}:username::" },
     ]
     logConfiguration = {
       logDriver = "awslogs"

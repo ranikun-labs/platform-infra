@@ -210,13 +210,15 @@
 ### 입력 (`identity_db_task`, sensitive, 기본 `action = ""` → 자원 0)
 - `action`: `""`(끔) · `check` · `migrate`. 다른 값은 거부한다.
 - `db_host`, `db_port`, `db_name`: 접속 대상. 비밀값이 아니다.
-- `check_db_user`, `check_password_parameter_name`: 읽기 전용 사용자와 SSM SecureString 이름(`/`로 시작, ARN 아님).
-- `migrate_db_user`, `migrate_password_parameter_name`: identity 스키마 소유자와 SSM 이름. `check`도 이 소유자 이름을 기대 소유자로 비교한다.
+- `check_secret_arn`: 읽기 전용 사용자의 기존 Secrets Manager 비밀 ARN(전체 ARN, 끝 `-XXXXXX` 필수, 이 계정·리전). `check`가 쓴다.
+- `migrate_secret_arn`: identity 스키마 소유자의 기존 비밀 ARN. `migrate`가 로그인에 쓰고, `check`도 이 비밀의 username을 기대 소유자로 읽는다.
+- `runtime_secret_arn`: 앱 런타임 계정의 기존 비밀 ARN. 비우면 `migrate_secret_arn`과 같은 비밀을 쓴다(DEV). username만 읽는다.
+- 사용자 이름과 비밀번호는 ECS `secrets`의 `:username::`·`:password::` 키 참조로만 주입된다. 저장소·state·명령 인자 어디에도 값이 남지 않는다. 비밀 이름도 이 저장소에 적지 않는다.
+- 계정 비교: 스크립트가 실행 중 런타임 계정 이름과 소유자 이름을 비교한다. 같으면 진행하고, 다르면 `migrate`는 적용 전에 멈춘다. 계정 이름은 출력하지 않는다.
 - `migrate_image`: Flyway CLI 이미지, **digest 고정 필수** (태그 거부). 이미지는 `flyway`와 `psql`, `wget`, `sha256sum`을 모두 가져야 한다. **UNKNOWN**: 공개 Flyway 이미지에 `psql`·`wget`이 있는지 확인하지 않았다. 실행 전 확인할 조건이다. 없으면 스크립트가 시작 시 멈춘다(fail closed). 확인 전에는 `migrate`를 실행하지 않는다.
-- `runtime_db_user`: 앱 런타임 계정 이름(필수). DEV에서는 migrate 계정과 같은 계정이다. 다른 계정이면 `migrate`는 적용 전에 멈추고 권한 부여 결정을 기다린다. `check`는 읽기만 하므로 멈추지 않는다.
 - `expected_version`: 실행 전 기대 버전 3~6. 0이면 실행하지 않는다. `migrate`는 3~5만 받는다. 6이면 적용할 것이 없다.
 - `migration_commit_sha`, `migration_sha256`: V1~V6 파일을 가져올 platform-services 커밋(40자리 전체 SHA)과 파일별 sha256 여섯 개. 값은 Owner 승인 때 확정하며 이 저장소에 적지 않는다.
-- `execution_role_arn`, `log_group_name`, `security_group_id`: 기존 리소스 입력. 새로 만들지 않는다. 기존 실행 역할에 확인된 SSM 읽기 권한이 필요하다(**UNKNOWN**, 실제 권한은 AWS에서 확인하지 않았다).
+- `execution_role_arn`, `log_group_name`, `security_group_id`: 기존 리소스 입력. 새로 만들지 않는다. 기존 실행 역할에 위 비밀 세 개의 `secretsmanager:GetSecretValue` 권한이 필요하다(**UNKNOWN**: DEV 실행 역할에 이 권한이 있는지 확인하지 않았다. 없으면 실행하지 않는다).
 
 ### 점검 조건 (check와 migrate 사전 점검이 같은 SQL을 쓴다)
 - 이력: 버전 1..E가 모두 성공, 실패 행 0, E보다 큰 행 없음, **V1~V6 checksum이 platform-services `HistoryProfile.canonicalIdentityMigrations`의 값과 같음**(적용 전 V1~V3도 대조). 값은 같은 커밋의 파일을 줄 단위 CRC32로 계산해 여섯 개 모두 일치를 확인했다.
@@ -272,6 +274,7 @@
 
 ### 점검·시험 범위
 - `tests/identity-db-task.tftest.hcl`: 기본 꺼짐(자원 0), check·migrate 계획, 잘못된 action 거부, 태그 이미지 거부, 빈 이미지 거부, 기대 버전 0과 6 거부, sha256 여섯 개 미만 거부, 커밋 길이 거부, 비밀 이름 대신 ARN 거부, 다른 계정 역할 거부, 입력 누락 거부, 평문 환경변수에 비밀 이름 없음, 비밀 참조 한 개.
-- `tests/identity-db-task-script.sh`: 가짜 psql·wget·flyway로 15개 시나리오. 연결 재시도, 점검 실패 시 적용 안 함, sha256 불일치 시 적용 안 함, 적용 뒤 점검 실패 시 PASS가 나오지 않음, 비밀이 출력·로그에 없음. 변형 두 개(적용 뒤 점검 제거, sha256 비교 제거)에서 해당 시나리오가 실패함을 확인했다.
-- `tests/identity-check-pg.sh`: 로컬 임시 PostgreSQL 16(127.0.0.1, 시험용, 종료 후 삭제)에서 점검 SQL을 스크립트에서 추출해 실행한다. V1~V6은 platform-services `origin/dev`의 실제 파일을 `git show`로 임시 폴더에만 쓴다. 17개 시나리오: 정상 통과(V3·V6), 기대 버전 불일치 거부, 실패 행, checksum 불일치, 소유자·구성원 판정, 허용 밖 상태값, 런타임 권한 항목별 거부(DELETE·USAGE·이력 SELECT), 같은 계정 통과, 다른 세션 잠금, 공개 스키마 레거시 표·서명, 읽을 수 없는 공개 이력 표.
+- CI 실행 여부: `.github/workflows/terraform-validate.yml`은 각 루트에서 `terraform test`만 실행한다. 따라서 `identity-db-task.tftest.hcl`은 CI에서 실행된다. 아래 두 셸 시험은 **로컬 전용**이다(CI 미연결, 워크플로는 이 PR에서 고치지 않았다).
+- `tests/identity-db-task-script.sh` (로컬 전용): 가짜 psql·wget·flyway로 16개 시나리오. 연결 재시도, 점검 실패 시 적용 안 함, sha256 불일치 시 적용 안 함, 적용 뒤 점검 실패 시 PASS가 나오지 않음, 비밀이 출력·로그에 없음. 변형 두 개(적용 뒤 점검 제거, sha256 비교 제거)에서 해당 시나리오가 실패함을 확인했다.
+- `tests/identity-check-pg.sh` (로컬 전용, CI 미연결): 로컬 임시 PostgreSQL 16(127.0.0.1, 시험용, 종료 후 삭제)에서 점검 SQL을 스크립트에서 추출해 실행한다. V1~V6은 platform-services `origin/dev`의 실제 파일을 `git show`로 임시 폴더에만 쓴다. 17개 시나리오: 정상 통과(V3·V6), 기대 버전 불일치 거부, 실패 행, checksum 불일치, 소유자·구성원 판정, 허용 밖 상태값, 런타임 권한 항목별 거부(DELETE·USAGE·이력 SELECT), 같은 계정 통과, 다른 세션 잠금, 공개 스키마 레거시 표·서명, 읽을 수 없는 공개 이력 표.
 - NOT_RUN: AWS plan·apply, 실제 DB 접속, RunTask, RDS CA 다운로드 확인, Flyway 이미지의 `psql`·`wget` 포함 여부(실행 전 확인 조건), 실제 DEV 계정 권한 확인.
