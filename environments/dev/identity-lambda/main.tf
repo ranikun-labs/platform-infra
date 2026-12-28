@@ -474,7 +474,7 @@ resource "aws_lambda_alias" "live" {
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
 
-  # The release tool moves live between published versions and rolls it back. A plan must not move it back (12.8).
+  # apply publishes new versions but does not move live (docs/dev-lambda-release.md 12.8 item 3). The operator moves live.
   lifecycle {
     ignore_changes = [function_version]
   }
@@ -482,13 +482,16 @@ resource "aws_lambda_alias" "live" {
 
 # Document hub account check (RPL-633). Only the document hub role invokes it, by its own policy. No API route and no resource
 # permission point here. The app picks the check by this alias name, so the version must be a build that knows it.
+# Nothing moves this alias after it is created: neither apply nor the release tool moves it. Each time live is moved, an operator
+# decides whether this alias moves too (docs/dev-lambda-release.md 12.7). Do not create it by hand (it would conflict with this
+# resource). Its first function_version is the version published by the apply that creates it (12.8 item 4).
 resource "aws_lambda_alias" "document_hub" {
   count            = var.identity_lambda_enabled && var.document_hub_account_check_enabled ? 1 : 0
   name             = "document-hub"
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
 
-  # The release tool moves document-hub between published versions (docs/dev-lambda-release.md 12.7, 12.8). A plan must not move it back.
+  # Terraform does not move this alias after creation (docs/dev-lambda-release.md 12.7, 12.8). Live moves do not move it either.
   lifecycle {
     ignore_changes = [function_version]
   }

@@ -246,7 +246,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - 그대로인 것: 기존 계정의 로그인·갱신·로그아웃, 동의와 연결, 이미 연결된 Google 계정 로그인.
 - 이미 보낸 인증 코드는 닫은 뒤에도 유효 시간(`code_ttl_seconds`, 현재 900초) 안에 확인할 수 있고, 그 계정에는 이용 자격이 생길 수 있다.
 
-- 켜기와 끄기 모두 apply 직후 `live` alias가 가리키는 함수 버전의 설정에서 이름 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 값(`true` 또는 `false`)이 정확한지 읽기 전용으로 확인한다. 이 항목 하나만 조회하고 다른 환경변수 값은 출력하거나 기록하지 않는다. 다르거나 없으면 가입이 열린 것으로 보고 아래 비상 닫기를 바로 시작한다.
+- 켜기와 끄기 모두 `live` 이동 뒤(12.8절 3번 d 다음)에 `live` alias가 가리키는 함수 버전의 설정에서 이름 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 값(`true` 또는 `false`)이 정확한지 읽기 전용으로 확인한다. 이 항목 하나만 조회하고 다른 환경변수 값은 출력하거나 기록하지 않는다. 다르거나 없으면 가입이 열린 것으로 보고 아래 비상 닫기를 바로 시작한다.
 - 가입 스위치 커밋을 되돌려 apply하거나 `live`를 이 값이 없는 이전 버전으로 옮기면 가입이 다시 열린다. 이 커밋은 되돌리지 않고, 버전을 옮긴 뒤에도 같은 설정 확인을 한다.
 
 켜기 전 확인(plan이 확인하지 못한다):
@@ -256,10 +256,10 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 - 배포된 서버가 약관 동의와 Google 가입 확인을 지원하는 버전이다.
 - Google을 켜기 전에 연결 해제 기능(`disconnect_enabled`)이 `true`로 적용돼 있다.
 
-시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply → 위 설정 확인이다):
+시험 순서(켜기와 끄기는 각각 plan → Owner 승인 → apply → `live` 이동(12.8절 3번) → 위 설정 확인이다. apply만 하고 이동하지 않으면 이용자에게 바뀐 설정이 닿지 않는다):
 
 1. 시험 전 이용 자격 계정 목록을 승인된 읽기 방법으로 남긴다. 목록은 저장소·Jira·채팅에 쓰지 않는다.
-2. 켜기: `dev_ai_signup_enabled=true`. 예상 변경은 함수와 alias 수정 2건, 삭제 0건이다.
+2. 켜기: `dev_ai_signup_enabled=true`. 예상 변경은 함수 수정 1건(alias 변경 0), 삭제 0건이다. apply 뒤 `live` 이동을 한다.
 3. 시험: 시험 계정으로 가입, 이메일 인증, 로그인을 확인한다.
 4. 끄기(닫아야 할 때만): `dev_ai_signup_enabled=false`. 가입 요청이 503 `temporarily_unavailable`이고 기존 계정의 로그인·갱신이 되는지 확인한다. 시작 로그 `dev-ai signup switch applied: signupEnabled=false`도 확인한다.
 5. 목록 대조: 끈 직후가 아니라, 끄기 확인 시점부터 `code_ttl_seconds`(현재 900초)가 지난 뒤에 목록을 다시 만들어 1번과 비교한다. 모르는 계정이 있으면 Owner에게 보고한 뒤 이용 자격을 회수한다. 공개할 때 다시 부여할 수 있게 회수한 계정을 비공개 위치에 기록한다(저장소·Jira·채팅에는 쓰지 않는다).
@@ -268,9 +268,11 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 1. Owner에게 바로 알리고 비상 apply 승인을 받는다. 승인 기록 번호를 정한다.
 2. 마지막으로 적용한 tfvars에서 `dev_ai_signup_enabled=false` 하나만 바꾼다. 이 스위치 하나로 이메일 가입과 Google 신규 가입이 모두 막힌다.
-3. plan을 만든다. 예상은 함수와 alias 수정 2건, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다.
-4. Owner가 plan을 확인한 뒤 apply하고 위의 설정 확인을 한다. 가입 요청이 503이고 기존 계정의 로그인·갱신이 되는지 확인한다.
-5. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
+3. plan을 만든다. 예상은 함수 수정 1건, alias 변경 0, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다.
+4. Owner가 plan을 확인한 뒤 apply한다. 이 단계는 새 버전만 만든다. `live`는 아직 옛 설정이다.
+5. `live`를 옮긴다(12.8절 3번 a·c·d). 기록: 이전 버전과 RevisionId. 새 버전과 옛 `live`의 CodeSha256이 다르면 중지하고 Owner에게 보고한다. `update-alias`는 1회만 실행한다.
+6. `live` 설정의 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`가 `false`인지 확인한다. 가입 요청이 503이고 기존 계정의 로그인·갱신이 되는지 확인한다. 실패하면 기록한 이전 버전과 RevisionId로 `live`를 1회 되돌리고 보고한다.
+7. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
 
 - 계속되는 것: 기존 계정의 비밀번호 로그인과 Google 로그인, 갱신·로그아웃, 동의와 연결, 연결 해제, 비밀번호 재설정.
 - 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, `dev_ai_signup_enabled=true`로 되돌려 별도 plan과 Owner 승인으로 적용한다.

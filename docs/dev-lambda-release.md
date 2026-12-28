@@ -411,20 +411,33 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 
 IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 목록이다. 자원 형식은 실제 역할로 아직 시험하지 않았다(NOT_RUN).
 
-### 12.7 document_hub 별칭은 이 도구가 옮기지 않는다
+### 12.7 document_hub 별칭은 이 도구도 Terraform도 옮기지 않는다
 
-- 근거: `environments/dev/identity-lambda/main.tf`의 `document-hub` 별칭 주석은 "앱이 이 별칭 이름으로 검사를 고르므로 버전은 검사를 아는 빌드여야 한다"고 적는다. 즉 이 별칭은 `live`와 같은 빌드를 가리켜야 한다는 근거가 코드에 없다.
-- 그래서 release 도구는 identity에서 `live`만 옮긴다. `document-hub` 별칭을 옮길지는 Owner가 정한다(미결정, NOT_RUN).
-- Terraform도 이 별칭의 `function_version`을 최신 게시 버전으로 맞추려 하므로, 다음 `terraform apply`가 별칭을 옮길 수 있다. 12.8절의 ignore_changes 전에는 이 위험이 남는다.
+- 근거: `environments/dev/identity-lambda/main.tf`의 `document-hub` 별칭은 앱이 이 이름으로 검사를 고르므로, 버전은 검사를 아는 빌드여야 한다. 이 조건을 Terraform이 검증하지 않는다.
+- 배포 도구도 Terraform도 이 별칭을 옮기지 않는다(`ignore_changes`). 자동으로 옮기는 주체가 없다.
+- `live`를 옮길 때마다 이 별칭도 옮길지 운영자가 확인한다. 옮기면 같은 버전으로 옮기고 허브 본인 확인을 1회 시험한다. 별칭 이동은 공통 인프라 담당, 시험은 제품 담당이다. 실행은 매번 Owner 승인을 받는다.
+- 허브를 열기 전에 담당을 정한다(미결정이면 열지 않는다).
+- 되돌릴 때는 허브 쓰기를 먼저 멈춘다. 이전 버전에 허브 확인 코드가 있을 때만 별칭도 되돌린다. 없으면 허브를 동시 실행 0으로 닫는다.
+- 별칭은 손으로 만들지 않는다. 허브 확인 설정을 켜는 Terraform 적용에서 처음 만든다(12.8절 4번). 손으로 만들면 나중에 Terraform 생성과 충돌해 가져오기가 필요해진다.
 
 ### 12.8 Terraform 순서 (identity는 fix/RPL-633-identity-release-ownership에 넣었다)
 
 1. 문서 허브의 Terraform 계획을 먼저 머지한다(별도 작업).
-2. identity-lambda의 `ignore_changes`는 이 브랜치에 넣었다. 대상: `aws_lambda_function.identity`(`filename`, `s3_bucket`, `s3_key`, `source_code_hash`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 더 이상 코드나 별칭을 배포하지 않는다. 배포는 이 도구가 맡는다. 환경 변수·메모리·역할·동시 실행은 계속 Terraform이 관리한다(`tests/release_ownership.tftest.hcl`).
-3. `terraform plan`에서 identity 코드·별칭 변경이 나오지 않는지, 기존 `live` 버전이 그대로인지 확인한다. 실제 plan은 아직 만들지 않았다(UNKNOWN).
-4. `document_hub_account_check_enabled`를 처음 켤 때는 `document-hub` 별칭이 같은 apply에서 게시된 버전을 가리킨다. 그 버전이 문서 허브 검사를 아는 빌드인지 먼저 확인한 뒤에만 켠다. 이 조건은 Terraform이 검증하지 않는다.
-5. 그 뒤에 12.4절의 첫 배포를 한다.
-6. oauth·mcp의 API 통합 변경(12.5절 2단계)은 Terraform 변수와 함께 맞춘다.
+2. identity-lambda의 `ignore_changes`는 이 브랜치에 넣었다. 대상: `aws_lambda_function.identity`(`filename`, `s3_bucket`, `s3_key`, `source_code_hash`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 코드를 배포하지 않고 별칭을 옮기지 않는다. 환경 변수·메모리·역할·동시 실행은 계속 Terraform이 관리한다. `tests/release_ownership.tftest.hcl`이 코드 필드 무시와 환경·메모리 변경 계획을 확인한다. 별칭 무시는 mock 제공자로 확인할 수 없어 시험에 넣지 않았다(NOT_RUN).
+3. 환경·메모리·역할을 바꾼 apply는 새 버전만 게시한다. `live`는 옛 설정을 계속 쓴다. 그래서 가입 닫기 같은 설정 변경은 `live` 이동 전에는 이용자에게 닿지 않는다. 배포 도구를 켜기 전의 반영 순서(Owner 승인):
+   - a. `live` 버전과 RevisionId를 기록한다(`aws lambda get-alias --function-name <이름> --name live`).
+   - b. apply한다. 새 버전만 게시되고 `live`는 옮겨지지 않는다.
+   - c. 새 버전과 옛 `live`의 CodeSha256이 같은지 확인한다. 다르면 중지하고 보고한다(코드가 바뀌었으므로 이동하지 않는다).
+   - d. `aws lambda update-alias --function-name <이름> --name live --function-version <새 버전> --revision-id <a에서 기록한 값>`을 1회 실행한다.
+   - e. `live` 설정과 로그인을 확인한다. 실패하면 기록한 이전 버전과 RevisionId로 1회 되돌린다.
+   - IAM이 함께 바뀌면 옛 권한을 둔 채 새 권한을 먼저 더하고, `live`를 옮긴 뒤 옛 권한을 뺀다.
+4. `document-hub` 별칭은 로그인 서버 배포(3번 d·e)를 끝내고, 새로 읽은 plan에서 코드와 `live` 변경이 0임을 확인한 뒤, 허브 확인 설정을 켜는 Terraform 적용에서 처음 만든다. 손으로 만들지 않는다.
+   - 적용 전: 새로 읽은 plan에서 코드와 `live` 변경이 0이다. 게시될 코드는 입력 파일이 아니라 그때의 `$LATEST`이므로, `$LATEST`의 CodeSha256이 허브 확인을 포함한 빌드와 같은지 확인한다.
+   - 적용 후: 별칭이 가리키는 버전의 CodeSha256과 허브 확인 설정을 확인한다. 다르면 허브를 열지 않는다.
+   - 별칭의 첫 `function_version`이 그 적용에서 게시되는 새 버전을 가리키는지 `main.tf`의 `aws_lambda_alias.document_hub`(`one(aws_lambda_function.identity[*].version)`)로 확인한다. 아니면 고치지 말고 보고한다.
+5. 로그인 서버 배포의 마지막 단계: `live` 이동과 로그인 확인 뒤 `document-hub` 별칭이 있으면 같은 버전으로 옮기고 허브 본인 확인을 1회 시험한다(12.7절). 이동은 공통 인프라 담당, 시험은 제품 담당이다.
+6. 그 뒤에 12.4절의 첫 배포를 한다.
+7. oauth·mcp의 API 통합 변경(12.5절 2단계)은 Terraform 변수와 함께 맞춘다.
 
 ### 12.9 확인되지 않은 것 (UNKNOWN)
 
