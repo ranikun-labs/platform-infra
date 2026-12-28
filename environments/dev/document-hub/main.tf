@@ -13,6 +13,8 @@
 # Not here, on purpose: public API routes, the invoke permission of any caller (gateway, MCP server; the latter is in the
 # platform root), the Identity alias itself (identity-lambda root), and the permissions boundary (release-boundaries root).
 #
+# Code and alias versions belong to the release tool. First creation still needs lambda_s3_bucket, lambda_s3_key and
+# lambda_source_code_hash (base64 SHA-256 of the zip, see variables.tf). Later plans ignore changes to them.
 # modules/product-lambda is not used: it always creates an HTTP API and one alias, and its table grant has no delete.
 
 locals {
@@ -205,6 +207,11 @@ resource "aws_lambda_function" "document_hub" {
       condition     = var.reserved_concurrency != null
       error_message = "reserved_concurrency is an Owner value with no default. Check the account's unreserved pool first."
     }
+
+    # Code belongs to the release tool (scripts/dev-lambda-release in platform-infra's release path), not to this root.
+    # Without this, the next plan after a release would point the function back at the code in the variables.
+    # Environment, role, and reserved concurrency stay managed here.
+    ignore_changes = [s3_bucket, s3_key, source_code_hash]
   }
 
   depends_on = [
@@ -222,4 +229,10 @@ resource "aws_lambda_alias" "document_hub" {
   name             = each.key
   function_name    = aws_lambda_function.document_hub[0].function_name
   function_version = coalesce(each.value, aws_lambda_function.document_hub[0].version)
+
+  # The release tool moves web and mcp between published versions. A plan must not move them back.
+  # Pinning a version through web_alias_version or mcp_alias_version is not applied after this change; use the release tool's rollback.
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
