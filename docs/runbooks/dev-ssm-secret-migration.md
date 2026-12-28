@@ -9,7 +9,7 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 ## 원칙
 
 - 파라미터 종류는 반드시 SecureString이다. String이나 StringList로 만들지 않는다.
-- 파라미터 이름은 `/`로 시작한다. 예: `/ranikun/dev/shared/<이름>`, `/ranikun/dev/<서비스>/<이름>`. 서비스는 gateway, core, carelog, finance만 쓴다.
+- 파라미터 이름은 `/`로 시작한다. 예: `/ranikun/dev/shared/<이름>`, `/ranikun/dev/<서비스>/<이름>`. 서비스는 gateway, core, carelog, finance만 쓴다. 비밀별 이름은 아래 표를 따른다.
 - 값을 옮기는 동안 값 자체를 바꾸지 않는다(회전하지 않는다). 옮김과 회전을 한 번에 하지 않는다.
 - 값은 명령줄 인자, 채팅, PR, 이슈, Terraform state, 셸 기록에 남기지 않는다.
 - 값이 같다는 확인을 통과한 뒤에만 참조를 바꾼다. 값을 바꾸지 않으므로 순서는 로그인에 영향을 주지 않는다.
@@ -26,19 +26,25 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 
 단계 번호는 아래 "단계" 절의 RPL-636 0~7 번호다. 한 비밀은 마지막 사용처가 전환되는 단계에서 비로소 옛 비밀을 지울 수 있다.
 
-| # | 비밀 (생략 접두사 기준) | 사용 서비스·컨테이너 | 마지막 전환 단계 | 줄어드는 월 비용 |
-| --- | --- | --- | --- | --- |
-| 1 | `carelog/enrollment-service` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
-| 2 | `shared-db-admin` | finance-api 작업 정의 4(2), carelog-api(3), core(4), release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`은 Secrets Manager 주소만 받으므로 옛 비밀을 유지한다) | 옛 비밀 유지가 기본이다. finance는 전용 DB 계정(RPL-343)으로 참조를 없앤 뒤, core(4)·carelog-api(3)·release 작업이 모두 바뀌어야 지울 수 있다. Aurora 관리자 비밀 후보라 최종 유지 여부는 Owner가 정한다 | 0달러 (이번 이전에서는 줄지 않음) |
-| 3 | `shared-identity/jwt` | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
-| 4 | `shared-identity/product-claims` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
-| 5 | `shared-identity/redis` | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
-| 6 | `shared-identity/gateway-internal` | carelog-api(3), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
-| 7 | `carelog/enrollment-tls/server-bundle` | carelog-api의 tls-proxy 컨테이너(3) | 3 (Carelog). 크기 확인 필요(아래 참고) | 0.40달러 |
-| 8 | `finance/trusted-context` | finance-api(2), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
-| 9 | `cloudflare/tunnel-token` | gateway의 cloudflared 컨테이너(5) | 5 (Gateway·공용) | 0.40달러 |
-| 10 | `finance/db-runtime` | finance-api 작업 정의 5(등록만 되고 서비스는 가리키지 않음), release 작업 `finance-runtime-db-role`(`:48-53`, Secrets Manager 주소만 받는다) | 옛 비밀 유지. Finance 서비스가 SSM으로 옮겨진 뒤, 등록 리비전 정리와 release 작업의 주소 전환까지 끝나야 예약한다 | 0달러 (이번 이전에서는 줄지 않음) |
-| 11 | `carelog/migrate-db` | carelog migrate 작업(일회성 release 작업, ECS 서비스 아님) | 별도 release 작업 전환 후(3 Carelog 범위 밖, Owner 확인) | 0.40달러 |
+| # | 비밀 (생략 접두사 기준) | 새 SSM 이름 | 사용 서비스·컨테이너 | 마지막 전환 단계 | 줄어드는 월 비용 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `carelog/enrollment-service` | `/ranikun/dev/shared/enrollment-service` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
+| 2 | `shared-db-admin` | 없음(옮기지 않음) | finance-api 작업 정의 4(2), carelog-api(3), core(4), release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`은 Secrets Manager 주소만 받으므로 옛 비밀을 유지한다) | 옛 비밀 유지가 기본이다. finance는 전용 DB 계정(RPL-343)으로 참조를 없앤 뒤, core(4)·carelog-api(3)·release 작업이 모두 바뀌어야 지울 수 있다. Aurora 관리자 비밀 후보라 최종 유지 여부는 Owner가 정한다 | 0달러 (이번 이전에서는 줄지 않음) |
+| 3 | `shared-identity/jwt` | `/ranikun/dev/shared/jwt/signing_key` (JSON 키 `signing_key`) | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
+| 4 | `shared-identity/product-claims` | `/ranikun/dev/shared/product-claims` | carelog-api(3), core(4) | 4 (Core·공용) | 0.40달러 |
+| 5 | `shared-identity/redis` | `/ranikun/dev/shared/redis/password` (JSON 키 `password`) | carelog-api(3), core(4), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
+| 6 | `shared-identity/gateway-internal` | `/ranikun/dev/shared/gateway-internal` | carelog-api(3), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
+| 7 | `carelog/enrollment-tls/server-bundle` | `/ranikun/dev/carelog/enrollment-tls/server-bundle` | carelog-api의 tls-proxy 컨테이너(3) | 3 (Carelog). 크기 확인 필요(아래 참고) | 0.40달러 |
+| 8 | `finance/trusted-context` | `/ranikun/dev/shared/trusted-context` | finance-api(2), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
+| 9 | `cloudflare/tunnel-token` | `/ranikun/dev/gateway/tunnel-token` | gateway의 cloudflared 컨테이너(5) | 5 (Gateway·공용) | 0.40달러 |
+| 10 | `finance/db-runtime` | 이번에는 옮기지 않음. 옮길 때는 `/ranikun/dev/finance/db-runtime/<키>` | finance-api 작업 정의 5(등록만 되고 서비스는 가리키지 않음), release 작업 `finance-runtime-db-role`(`:48-53`, Secrets Manager 주소만 받는다) | 옛 비밀 유지. Finance 서비스가 SSM으로 옮겨진 뒤, 등록 리비전 정리와 release 작업의 주소 전환까지 끝나야 예약한다 | 0달러 (이번 이전에서는 줄지 않음) |
+| 11 | `carelog/migrate-db` | 이번에는 옮기지 않음. 옮길 때는 `/ranikun/dev/carelog/migrate-db/<키>` | carelog migrate 작업(일회성 release 작업, ECS 서비스 아님) | 별도 release 작업 전환 후(3 Carelog 범위 밖, Owner 확인) | 0.40달러 |
+
+새 이름 규칙:
+- 두 서비스 이상이 읽는 비밀은 반드시 `/ranikun/dev/shared/` 아래에 둔다. 실행 역할의 새 권한 상한은 shared와 자기 서비스 경로만 받으므로, 다른 서비스 경로에 두면 읽지 못한다.
+- 한 서비스만 읽는 비밀은 그 서비스 경로에 둔다.
+- JSON 키로 읽는 비밀은 키마다 파라미터를 하나씩 만든다. 이름은 `<비밀 이름>/<키>`로 한다.
+- 옮기기 전에 서비스마다 현재 작업 정의의 참조에 JSON 키가 붙어 있는지 확인한다. 같은 비밀을 한 서비스는 키로, 다른 서비스는 통째로 읽으면 서로 다른 값이다. 표와 다르면 멈추고 Owner에게 묻는다.
 
 - 비용은 비밀 1개가 삭제 예약까지 끝난 뒤에만 줄어든다. 삭제 예약 기간(최소 7일)에도 보관료가 나간다.
 - 현재 비용 절감은 0이다. 이 PR 자체로는 아무 비밀도 옮기지 않는다.
@@ -60,7 +66,7 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 
 ## 크기 확인 (SSM Standard 값은 1개당 4KB까지)
 
-- `carelog/enrollment-tls/server-bundle`은 인증서와 키 묶음이라 4KB를 넘을 수 있다.
+- `carelog/enrollment-tls/server-bundle`은 인증서와 키 묶음이라 4KB를 넘을 수 있다. carelog-api만 읽으므로 새 이름은 `/ranikun/dev/carelog/` 아래에 둔다. 둘로 나눠도 같다.
 - 따로 재지 않아도 된다. `copy`가 쓰기 전에 크기를 재고, 4096바이트를 넘으면 크기만 알리고 아무것도 쓰지 않는다.
 - 4KB를 넘으면 Owner가 고른다: 인증서와 키를 파라미터 둘로 나누고 tls-proxy 설정을 바꾸거나, 이 비밀만 Secrets Manager에 남긴다(그러면 보관료는 남는다).
 
@@ -69,6 +75,7 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 `aws` 명령을 직접 이어 붙이지 않고 `scripts/dev-ssm-secret-copy.sh`만 쓴다. 직접 이어 붙이면 양쪽 읽기가 모두 실패해도 "같음"이 나오거나, 없는 JSON 키가 `null`로 저장될 수 있다.
 
 ```bash
+# --new 이름은 "비밀별 사용처" 표의 새 SSM 이름을 그대로 쓴다. 예: jwt는 /ranikun/dev/shared/jwt/signing_key, --json-key signing_key
 # 기대 계정 번호는 실행자가 준다. 저장소에 적지 않는다.
 export DEV_AWS_ACCOUNT_ID=<DEV 계정 번호>
 
@@ -110,8 +117,13 @@ scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ran
 
 ### 공통 절차 (서비스마다 반복)
 - a. 값 옮기기: 위 원칙과 읽기 주체 조사를 먼저 통과한 뒤 Owner가 도구의 `copy`를 실행한다. 멈출 조건: 종료 코드가 0이 아니다. 같은 이름이 이미 있으면(4) `compare`를 실행하고, "같음"일 때만 이어 간다. 전용 키를 선택했으면 `compare`에도 `--kms-key-id`를 준다. 덮어쓰지 않는다. 되돌리기: 이번에 새로 만든 파라미터만 지운다. 전부터 있던 파라미터의 값이나 키가 다르면 지우지 말고 Owner에게 묻는다. 옛 비밀은 그대로다.
-- b. 값 비교: d 단계 직전에 도구의 `compare`를 다시 실행한다(전용 키면 `--kms-key-id` 포함). 값과 암호화 키를 함께 확인한다. 멈출 조건: "같음"(종료 코드 0)이 아니다. "확인 실패"도 멈춘다. 되돌리기: 이번에 새로 만든 파라미터를 지우고 a부터 다시 한다. 옛 비밀은 고치지 않는다. 서비스 설정은 아직 바뀌지 않았다.
-- c. 권한 상한 확인: 실행 역할 정책(`modules/ecs-service`)은 목록에 있는 ARN에만 `ssm:GetParameters`를 준다. 실행 역할 상한이 이를 막으면 기동이 실패한다. 멈출 조건: 상한 정책 본문을 확인할 수 없다. 되돌리기: 해당 없음(확인 단계다).
+- b. 값 비교: d 단계 직전에 도구의 `compare`를 다시 실행한다(전용 키면 `--kms-key-id` 포함). 값과 암호화 키를 함께 확인한다. 처음 실행 때는 `describe-parameters`의 `KeyId`가 어떤 표기로 나오는지 확인한다(값은 나오지 않는다). 도구는 기본 키를 `alias/aws/ssm`으로 기대하며, 실제 표기는 아직 확인하지 못했다(UNKNOWN). 표기가 달라 "확인 실패"가 나오면 넘어가지 말고 도구를 먼저 고친다. 멈출 조건: "같음"(종료 코드 0)이 아니다. "확인 실패"도 멈춘다. 되돌리기: 이번에 새로 만든 파라미터를 지우고 a부터 다시 한다. 옛 비밀은 고치지 않는다. 서비스 설정은 아직 바뀌지 않았다.
+- c. 권한 상한 확인: 실행 역할 정책(`modules/ecs-service`)은 목록에 있는 ARN에만 `ssm:GetParameters`를 준다. 실행 역할 상한이 이를 막으면 기동이 실패한다. 아래를 순서대로 한다. 적용은 단계마다 별도 Owner 승인을 받는다.
+  1. 새 상한을 먼저 적용한다. 서비스는 아직 기존 Secrets Manager 비밀을 읽는다. 이 상태로 새로 기동해 정상 시작, 헬스 체크, 로그인과 인증을 확인한다.
+  2. 서비스를 전환하기 전에, 같은 상한을 붙인 일회성 작업으로 SSM 파라미터 하나를 비밀로 주입해 실제로 기동되는지 확인한다. 값은 로그에 찍지 않는다.
+  - 정책 시뮬레이터 결과만으로 통과시키지 않는다. 기본 키 복호화(`kms:Decrypt`)를 상한에서 허용해야 하는지는 확인하지 못했다(UNKNOWN). 실제 기동으로만 판단한다.
+  - 멈출 조건: 1이나 2가 실패한다. 상한 정책 본문을 확인할 수 없다. 2가 성공하기 전에는 d로 가지 않는다.
+  - 되돌리기: 역할의 상한을 옛 상한으로 되돌리고 새 배포를 낸다. 일회성 작업은 지운다. 서비스 설정은 아직 바뀌지 않았다.
 - d. 서비스 설정 전환: `secrets` 값을 옛 Secrets Manager 주소에서 SSM 주소로 바꾸고, 같은 PR에서 실행 역할 목록(`execution_secret_arns`)에도 같은 주소를 넣는다. JSON 키 접미사가 있던 참조는 키마다 파라미터를 따로 만든다. 멈출 조건: plan에 서비스 설정 외의 변화가 있다. 되돌리기: 옛 주소로 되돌리고 새 배포를 낸다. 옛 주소 형식은 모듈이 계속 받는다.
 - e. 기동 확인: 서버를 켜서 정상 시작, 헬스 체크, 로그인과 인증(토큰 발급과 검증)을 확인한다. 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패. 되돌리기: d와 같다.
 - f. 옛 권한 제거: 서비스가 안정되면 옛 Secrets Manager 주소를 실행 역할 목록에서 뺀다. 멈출 조건: 같은 비밀을 아직 쓰는 서비스가 남아 있다. 되돌리기: 목록에 옛 주소를 다시 넣는다.
