@@ -38,8 +38,9 @@
 | core | `ranikun/platform/core` | trust-init 이미지 저장소(truststore를 켤 때 필요) | `/ecs/ranikun-platform-dev-core` |
 | carelog-api | `ranikun/carelog/api` | tls-proxy 이미지 저장소(https_enrollment를 켤 때 필요) | `/ecs/<carelog 로그 그룹>`(고정 접두사 없음, 입력 확인) |
 
+- 추가 저장소 목록은 gateway에서만 비면 안 된다(사이드카 필수). core와 carelog는 빈 목록을 허용한다(보조 이미지를 쓰지 않는 구성).
 - 추가 저장소 이름은 저장소 안에 고정돼 있지 않다(예시 파일은 gateway의 `cloudflared`만 보여 준다). 그래서 형식만 검사하고,
-  와일드카드·ARN 형식·Finance 저장소·다른 서비스의 앱 저장소는 거부한다. 각 서비스는 추가 목록이 비면 거부한다.
+  와일드카드·ARN 형식·`ranikun/finance`(하위 경로 포함) 저장소·다른 서비스의 앱 저장소는 거부한다.
 - core와 gateway 로그 그룹은 `release/platform/variables.tf`의 `name_prefix == "ranikun-platform-dev"` 강제에 따라
   `/ecs/ranikun-platform-dev-core`, `/ecs/ranikun-platform-dev-gateway`로 입력 검사에서 고정한다.
 - carelog 로그 그룹은 carelog 루트의 `service_name_override` 또는 기본값 `dev-carelog`에 따른다. 실제 값을 확인해 넣는다. UNKNOWN.
@@ -80,35 +81,39 @@
 - 확인: plan을 다시 실행해 `No changes`인지 본다.
 
 나. 현재 상한과 새 상한 비교 (관리자 수행, 결과는 비공개 보관)
-- 서비스 역할에 현재 붙은 상한과 새 상한의 허용·거부를 항목별로 비교한다.
-- 두 방향을 본다: (1) 새 상한이 더 좁아서 기동이 막히는 항목(옛 비밀 ARN 누락, 추가 저장소 누락, 로그 그룹 불일치,
-  KMS 키 누락), (2) 더 넓어지는 항목. (2)가 있으면 중단하고 Owner에게 묻는다.
-- 확인: Secrets Manager 비밀이 고객 관리형 키를 쓰는지 본다. 쓰면 `secretsmanager_kms_key_arns`에 넣는다(이것도 Owner 승인 사항).
-- 멈출 조건: (1) 또는 (2)에서 설명되지 않는 항목이 하나라도 있다.
+- 서비스 역할에 현재 붙은 상한과 새 상한의 허용·거부를 항목별로 비교한다. 두 방향을 본다: (1) 새 상한이 더 좁아서 기동이 막히는 항목, (2) 더 넓어지는 항목. (2)가 있으면 중단하고 Owner에게 묻는다.
+- 확인 목록(하나라도 빠지면 기동이 실패한다):
+  - 옛 Secrets Manager 비밀 ARN과 로그 그룹 이름이 입력과 일치하는가.
+  - core의 truststore를 켠 구성이면 trust-init 저장소를, carelog의 https_enrollment를 켠 구성이면 tls-proxy 저장소를 추가 목록에 반드시 넣었는가. 빠지면 보조 컨테이너 이미지를 받지 못해 기동이 실패한다.
+  - gateway 사이드카 저장소 이름이 `cloudflared`가 아니면, 실제 사이드카가 쓰는 저장소 이름을 추가 목록에 넣었는가. gateway 목록이 비면 입력 검사에서 거부된다.
+  - Secrets Manager 비밀이 고객 관리형 키를 쓰는지. 쓰면 `secretsmanager_kms_key_arns`에 넣는다(Owner 승인 사항).
+- 멈출 조건: (1) 또는 위 확인 항목 중 설명되지 않는 것이 하나라도 있다.
 
-다. 기본 키 복호화 필요 여부 확인 (UNKNOWN, 실제 기동으로만 확인)
-- 기본 키(`aws/ssm`) 복호화가 상한 밖 권한 없이 되는지는 이 세션에서 확인하지 못했다. 정책 시뮬레이터는 키 정책과
-  `kms:ViaService` 조건을 정확히 평가하지 못하므로 이 항목을 통과시키는 근거로 쓰지 않는다.
-- 서비스를 바꾸기 전에 SSM 파라미터 하나만 읽는 일회성 작업을 새 상한으로 실행한다(역할은 아직 옛 상한이다가 아니라,
-  일회성 작업 역할에만 새 상한을 붙인다). 읽기가 성공하면 통과. 실패하면 멈추고, 상한의 `kms:Decrypt` 조건을 고친 뒤
-  Owner 승인을 다시 받는다.
-- 멈출 조건: 일회성 읽기 실패(권한 거부, KMS 거부).
-
-라. 시뮬레이터 확인 (관리자 수행, 보조 수단)
-- 새 상한 문서로 필요한 동작(이미지 받기, 자기 로그 쓰기, 옛 비밀 읽기, 자기 SSM 읽기)은 허용되고, 다른 서비스 자원,
-  `GetParameter`, `PutParameter`는 거부되는지 본다. 결과는 비공개 보관.
+다. 정책 시뮬레이터 (관리자 수행, 보조 수단)
+- 새 상한 문서로 필요한 동작(이미지 받기, 자기 로그 쓰기, 옛 비밀 읽기, 자기 SSM 읽기)은 허용되고, 다른 서비스 자원, `GetParameter`, `PutParameter`는 거부되는지 본다. 결과는 비공개 보관.
+- 이 단계만으로 기본 키 복호화 항목을 통과시키지 않는다(아래 마 단계가 실제 확인이다).
 - 멈출 조건: 필요한 동작이 거부되거나 다른 서비스 자원이 허용된다.
 
-마. 서비스 하나만 새 상한으로 바꾸기
-- 서비스 하나의 역할 상한 ARN만 바꾼다. 한 번에 한 서비스만 한다. 비밀은 아직 Secrets Manager에 있다.
-  연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는
-  `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
+라. 첫 SSM 파라미터 생성 (별도 Owner 승인)
+- 값 이전 절차(RPL-636 SSM 전환 런북, `dev-ssm-secret-migration.md`, 해당 PR 병합 뒤 `docs/runbooks/`에 있다)의 공통 절차 a(값 옮기기)를 따른다. 이 PR은 값을 옮기지 않는다.
+- 멈출 조건: 값 옮기기 도구가 0이 아닌 종료 코드를 낸다.
+
+마. 일회성 SSM 읽기 확인 (별도 Owner 승인: 일회성 작업과 그 역할을 만드는 것도 승인 대상)
+- 라 단계에서 만든 첫 파라미터 직후, 서비스 설정을 SSM 참조로 바꾸기 전에 한다.
+- 새 상한을 붙인 일회성 작업이 그 파라미터 하나만 읽어 성공하는지 본다. 기본 키(`aws/ssm`) 복호화에 `kms:Decrypt`가 필요한지는 이 세션에서 확인하지 못했다(UNKNOWN). 정책 시뮬레이터로는 통과시키지 않는다.
+- 멈출 조건: 권한 거부 또는 KMS 거부. 실패하면 멈추고, 상한의 `kms:Decrypt` 조건을 고친 뒤 Owner 승인을 다시 받는다.
+
+바. 서비스 하나에 새 상한 연결 (별도 Owner 승인, 비밀은 아직 Secrets Manager)
+- 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
 - 새 작업 정의로 기동하고 기동 로그에 권한 거부가 없는지, 헬스 체크와 로그인·인증이 정상인지 본다.
 - 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패.
 
-바. SSM 값 이전 (별도 절차)
-- 값 이전은 RPL-636 SSM 전환 런북(`dev-ssm-secret-migration.md`, 해당 PR 병합 뒤 `docs/runbooks/`에 있다)의 절차를 따른다.
-  이 PR은 값을 옮기지 않는다. 서비스 설정을 SSM 참조로 바꾸는 것도 그 절차의 단계 d다. 상한은 그보다 먼저 준비돼 있어야 한다.
+사. 서비스 설정을 SSM 참조로 바꾸기 (별도 Owner 승인, 서비스마다 한 번)
+- 바 단계가 정상이고 마 단계의 일회성 읽기가 성공한 뒤에만 한다. 서비스 설정의 비밀 참조를 SSM으로 바꾸고 기동·인증을 다시 확인한다. 절차는 SSM 전환 런북의 단계 d와 e를 따른다.
+- 되돌리기: 옛 Secrets Manager 참조로 되돌리고 새 배포를 낸다.
+
+아. 옛 비밀 정리 (SSM 전환 런북의 단계 f~h를 따른다, 별도 Owner 승인)
+- 옛 주소를 실행 역할 목록에서 빼고, 관찰 기간 뒤에만 삭제 예약을 한다. 이 PR은 이 단계를 하지 않는다.
 
 ## 되돌리기
 

@@ -9,7 +9,7 @@ variable "ecs_execution_boundary_enabled" {
 
 # Names and exact ARNs only. Secret values never belong in this file or in tfvars committed to git.
 variable "ecs_execution_boundary_inputs" {
-  description = "Per-service inputs for the ECS execution ceilings. Keys: carelog (carelog-api), core, gateway. finance and migrate are out of scope. Required when the switch is on: every key needs at least one additional ECR repository (gateway: cloudflared; core: the trust-init image repository; carelog: the tls-proxy image repository), and gateway, core and carelog need at least one SSM parameter name. Secret values are never given here."
+  description = "Per-service inputs for the ECS execution ceilings. Keys: carelog (carelog-api), core, gateway. finance and migrate are out of scope. Required when the switch is on: gateway needs at least one additional ECR repository (its sidecar image repository, normally cloudflared). core and carelog may list the trust-init and tls-proxy repositories, or leave the list empty when those features are off; a feature that is on needs its repository listed. Every key needs at least one SSM parameter name. Secret values are never given here."
   type = map(object({
     ecr_repository_name             = string
     additional_ecr_repository_names = set(string)
@@ -39,22 +39,17 @@ variable "ecs_execution_boundary_inputs" {
   # Module-required extra repositories (sidecar, trust-init, tls-proxy). Repository names are not pinned in the repo, so the
   # check is format plus refusal of wildcards, Finance repositories and the other services' app repositories.
   validation {
-    condition     = alltrue([for k, v in var.ecs_execution_boundary_inputs : length(v.additional_ecr_repository_names) > 0])
-    error_message = "Each key needs at least one additional ECR repository: gateway cloudflared, core trust-init, carelog tls-proxy. An empty list would cut off a required sidecar or init container."
+    condition     = alltrue([for k, v in var.ecs_execution_boundary_inputs : k != "gateway" || length(v.additional_ecr_repository_names) > 0])
+    error_message = "The gateway ceiling needs at least one additional ECR repository (its sidecar image). An empty list would cut off the required sidecar."
   }
 
   validation {
     condition = alltrue([for k, v in var.ecs_execution_boundary_inputs : alltrue([for n in v.additional_ecr_repository_names :
       can(regex("^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", n)) &&
-      !startswith(n, "ranikun/finance/") &&
+      !can(regex("^ranikun/finance(/|$)", n)) &&
       !contains(["ranikun/carelog/api", "ranikun/platform/core", "ranikun/platform/gateway"], n)
     ])])
     error_message = "Additional ECR names must be plain repository names (no wildcard, no ARN), must not be a Finance repository, and must not be another service's app repository."
-  }
-
-  validation {
-    condition     = alltrue([for k, v in var.ecs_execution_boundary_inputs : k != "gateway" || contains(v.additional_ecr_repository_names, "cloudflared")])
-    error_message = "The gateway ceiling must allow the cloudflared repository (required sidecar). Without it the Tunnel container cannot start."
   }
 
   # Log groups. Core and gateway names are fixed by the platform root (release/platform/variables.tf requires
