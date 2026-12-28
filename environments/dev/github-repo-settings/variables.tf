@@ -71,7 +71,7 @@ variable "repositories" {
       # 배포 브랜치 정책 값은 Owner의 수동 작업 세션에서 관찰했다(정책 ID는 deployment_policy_ids에 있다).
       environment_branches = {
         "dev-finance-publish"      = ["main", "dev"]
-        "dev-finance-deploy"       = ["main", "dev"]
+        "dev-finance-deploy"       = ["dev"]
         "dev-finance-auto-release" = ["dev"]
       }
     }
@@ -291,7 +291,6 @@ variable "deployment_policy_ids" {
     "platform-services/dev-core-deploy/dev"           = 70129376
     "finance-harness-be/dev-finance-publish/main"     = 67525315
     "finance-harness-be/dev-finance-publish/dev"      = 70129388
-    "finance-harness-be/dev-finance-deploy/main"      = 67525321
     "finance-harness-be/dev-finance-deploy/dev"       = 70129395
     "finance-harness-be/dev-finance-auto-release/dev" = 70129445
     "carelog-be/dev-carelog-publish/dev"              = 67525311
