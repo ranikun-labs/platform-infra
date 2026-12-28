@@ -164,7 +164,7 @@ variable "environment" {
   }
 
   validation {
-    condition     = !var.document_hub_enabled || try(contains(["enabled", "paused"], var.environment["PLATFORM_DOCUMENT_HUB_WRITES"]), true)
+    condition     = !var.document_hub_enabled || try(contains(["enabled", "paused"], var.environment["PLATFORM_DOCUMENT_HUB_WRITES"]), false)
     error_message = "PLATFORM_DOCUMENT_HUB_WRITES must be exactly enabled or paused (lowercase, no spaces). The value is not shown."
   }
 }
