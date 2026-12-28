@@ -112,9 +112,33 @@ run "mcp_access_log_format_is_the_fixed_field_set" {
     devai_mcp_access_log_enabled = true
   }
 
+  # Whole map with values, not only the keys: a changed variable name would otherwise pass.
   assert {
-    condition     = join(",", sort(keys(jsondecode(aws_apigatewayv2_stage.devai_mcp_default[0].access_log_settings[0].format)))) == "integrationStatus,requestTime,responseLatency,routeKey,status"
-    error_message = "The access log must record exactly: requestTime, status, routeKey, integrationStatus, responseLatency."
+    condition = jsonencode(jsondecode(aws_apigatewayv2_stage.devai_mcp_default[0].access_log_settings[0].format)) == jsonencode({
+      requestTime       = "$context.requestTime"
+      requestId         = "$context.requestId"
+      status            = "$context.status"
+      routeKey          = "$context.routeKey"
+      integrationStatus = "$context.integrationStatus"
+      functionStatus    = "$context.integration.status"
+      responseLatency   = "$context.responseLatency"
+    })
+    error_message = "The access log must record exactly these 7 fields with these variables (requestId included, nothing else)."
+  }
+}
+
+# Enabling the log must not change the MCP stage throttle (defaults: rate 10, burst 20).
+run "mcp_access_log_keeps_mcp_throttle" {
+  command = plan
+
+  variables {
+    devai_mcp_domains_enabled    = true
+    devai_mcp_access_log_enabled = true
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_stage.devai_mcp_default[0].default_route_settings[0].throttling_rate_limit == 10 && aws_apigatewayv2_stage.devai_mcp_default[0].default_route_settings[0].throttling_burst_limit == 20
+    error_message = "The MCP stage throttle must stay at the shared defaults (rate 10, burst 20) when the access log is on."
   }
 }
 
@@ -127,7 +151,7 @@ run "mcp_access_log_format_has_no_identifying_field" {
   }
 
   assert {
-    condition     = length(regexall("requestId|extendedRequestId|identity|authorizer|userAgent|queryString|\\$context\\.ip|\\$context\\.path|\\$context\\.domainName|accountId|\\$context\\.apiId", aws_apigatewayv2_stage.devai_mcp_default[0].access_log_settings[0].format)) == 0
-    error_message = "The access log format must not contain IP, account, identity, token, query, real path, User-Agent or requestId."
+    condition     = length(regexall("extendedRequestId|identity|authorizer|userAgent|queryString|\\$context\\.ip|\\$context\\.path|\\$context\\.domainName|accountId|\\$context\\.apiId", aws_apigatewayv2_stage.devai_mcp_default[0].access_log_settings[0].format)) == 0
+    error_message = "The access log format must not contain IP, account, identity, token, query, real path, User-Agent or extendedRequestId. requestId is allowed (AWS minimum field)."
   }
 }

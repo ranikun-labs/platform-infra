@@ -1,8 +1,10 @@
 # RPL-450: access log for the MCP HTTP API only (off by default). Purpose: measure how often the MCP per-request limit
 # answers 429. The OAuth and document-hub APIs are not touched.
 #
-# Recorded fields are fixed: request time, status, route key, integration status and response latency.
-# Not recorded: IP, account, token, query string, real path, User-Agent, requestId, identity, authorizer data.
+# Recorded fields are fixed (7): request time, requestId, status, route key, integration status, the status the
+# function returned, and response latency. requestId is required by the AWS HTTP API log format. It is a random value per
+# request; if the app log has the same ID, the two can be matched.
+# Not recorded: IP, account, token, query string, real path, User-Agent, identity, authorizer data, extendedRequestId.
 # 429 counts come from Logs Insights (docs/runbooks/dev-devai-mcp-access-log.md), not a metric filter: a filter would
 # create a billed custom metric. Off: no log group and no change on the stage (the stage attribute is an empty block list).
 
@@ -17,11 +19,15 @@ locals {
   devai_mcp_access_on = var.devai_mcp_domains_enabled && var.devai_mcp_access_log_enabled ? 1 : 0
 
   # Fixed field set. Adding any other $context variable is a privacy change: update the runbook and the tests together.
+  # functionStatus is $context.integration.status (the status the function itself returned), which tells a function 429
+  # from a gateway or Lambda throttle. Mapping: docs/runbooks/dev-devai-mcp-access-log.md.
   devai_mcp_access_format = jsonencode({
     requestTime       = "$context.requestTime"
+    requestId         = "$context.requestId"
     status            = "$context.status"
     routeKey          = "$context.routeKey"
     integrationStatus = "$context.integrationStatus"
+    functionStatus    = "$context.integration.status"
     responseLatency   = "$context.responseLatency"
   })
 }
