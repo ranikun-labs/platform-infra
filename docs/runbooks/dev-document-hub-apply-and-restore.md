@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | 0 | 모든 루트를 **기본값으로** Plan | 운영자(Plan만) | 변경 0건 | 변경이 1건이라도 나오면 중단 |
 | 1 | `release-boundaries` 관리자 로컬 apply: `document_hub_boundary_enabled`, `document_hub_mcp_boundary_enabled`, `document_hub_erasure_boundary_enabled`, `document_hub_restore_boundary_enabled` + `document_hub_restore_table_name`. 경계는 상한일 뿐이라 권한을 주지 않는다. 복원 역할은 여기서 켜지 않는다(R4) | 관리자 (Owner Gate, CI 적용 없음) | 출력 ARN 4개를 기록. 복원 표 이름이 형식에 맞는지 | 이름 누락·형식 위반(Plan 실패), 기존 경계 삭제 시도 |
-| 2 | `identity-lambda`: `document_hub_account_check_enabled=true` (`dev_ai_auth.enabled=true` 필요). **§3 참고** | 관리자, Owner 실계정 시험 완료 뒤에만 | apply 직후 §3의 확인 목록 전부 | §3 확인 중 하나라도 실패 → §7 |
+| 2 | `identity-lambda`: `document_hub_account_check_enabled=true` (`dev_ai_auth.enabled=true` 필요). **§3 참고** | 관리자, Owner 실계정 시험 완료 뒤에만 | apply와 live 이동(12.8절 3번) 뒤 §3의 확인 목록 전부 | §3 확인 중 하나라도 실패 → §7 |
 | 3 | `document-hub`: `document_hub_enabled=true` → `document_hub_function_enabled=true`, `reserved_concurrency=0`, 검수된 빌드 값(`lambda_s3_*`, `lambda_source_code_hash`, `lambda_handler`), Owner 값(`max_*_request_units`), `identity_invoke_enabled=true` | 관리자 | 함수 동시 실행 0(트래픽 없음), 표 삭제 방지 켜짐 | 빌드 값·`reserved_concurrency` 누락(Plan 실패). 표 스위치를 끄면 Plan 실패가 정상이다 |
 | 4 | DEV 시험 계정으로 재삭제 도구 1회 통과 (삭제 역할을 쓰기 전 필수) | 운영자 + Owner 확인 | 도구 결과 `tool_checks: PASSED`, 시험 계정 행 0건 | 실패하면 삭제 역할 스위치를 켜지 않는다 |
 | 5 | `platform`: `mcp_resource_permissions_boundary_arn`(먼저) → `mcp_document_hub_invoke_enabled`. `document_hub_erasure_role_enabled` + 신뢰 역할·경계 ARN | 관리자 | MCP 경계가 역할에 붙었는지 | MCP 경계 없이 MCP 호출을 켜면 precondition으로 실패(정상 멈춤) |
@@ -43,7 +43,7 @@
 - 바뀌는 것: Identity 환경 변수 `PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED=true`가 들어간다(`environments/dev/identity-lambda/main.tf:134`). 그러면 새 버전이 게시된다.
 - Identity의 `live` 별칭은 `ignore_changes = [function_version]`이라서 **apply는 `live`를 옮기지 않는다.** apply는 새 버전만 게시하고, `live`는 12.8절 3번 순서(RevisionId 기록, CodeSha256 확인, `update-alias` 1회)로 따로 옮긴다. 코드 필드(빌드 위치·해시)도 Terraform이 관리하지 않는다(`ignore_changes`).
 - 따라서 apply 전에 Plan에서 **환경 변수·메모리 등 설정 변경뿐이고 코드·별칭 변경이 없는지** 확인하고, apply 전의 `live` 버전과 RevisionId를 기록해 둔다.
-- Owner 실계정 시험이 끝난 뒤에만 apply한다. apply 직후 아래를 모두 확인한다.
+- Owner 실계정 시험이 끝난 뒤에만 apply한다. apply 뒤 `live`를 옮기고(12.8절 3번), 옮긴 뒤 아래를 모두 확인한다. apply만 하고 옮기지 않으면 바뀐 설정이 이용자에게 닿지 않는다.
 
 | 확인 항목 | 기대 결과 | 실패 시 |
 |---|---|---|
@@ -158,7 +158,7 @@
 | 6 | 함수 스위치 끄기: `document_hub_function_enabled=false`. **로그 그룹이 삭제되므로 로그를 먼저 내보낸다** | 별칭·함수 삭제, 표는 그대로 |
 | 7 | 복원·삭제 역할 끄기: 해당 스위치 `false`. 역할은 `prevent_destroy`가 아니므로 삭제된다 | 역할을 쓰는 작업이 없는지 확인 |
 
-- Identity 되돌리기(§7 5단계): apply는 `live`를 옮기지 않는다(`ignore_changes`). `live`는 12.8절 3번 순서로 이전 버전과 RevisionId를 기록해 옮긴다. 완전한 되돌리기는 이전 ZIP 해시와 당시 설정으로 apply하는 것이다(CodeSha256 확인). `document-hub` 별칭은 12.7절 규칙을 따른다(허브 쓰기를 먼저 멈추고, 허브 확인 코드가 있는 버전일 때만 되돌린다). Identity에는 배포 도구의 rollback 모드가 없다. 긴급 수동 이동(`aws lambda update-alias`, RevisionId를 먼저 읽고, Owner 승인, 기록한 이전 버전 번호)은 방법을 Owner가 정한 뒤에만 한다(Owner 결정 전).
+- Identity 되돌리기(§7 5단계): 코드 되돌리기는 Terraform으로 할 수 없다. Owner 승인 뒤 `live`를 기록한 이전 버전으로 옮긴다(RevisionId는 이동 직전에 읽는다, 12.8절 3번). 설정은 이전 값으로 apply한 뒤 같은 순서로 옮긴다. 완전한 되돌리기는 이전 ZIP 해시와 당시 설정으로 apply하는 것이다(CodeSha256 확인). `document-hub` 별칭은 12.7절 규칙을 따른다(허브 쓰기를 먼저 멈추고, 되돌릴 버전에 허브 확인 코드가 있고 `PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED`가 `true`일 때만 되돌린다). Identity에는 배포 도구의 rollback 모드가 없다.
 - 표(`document_hub_enabled=false`)는 끌 수 없다. 삭제 방지와 `prevent_destroy`가 걸려 있어 Plan이 실패하는 것이 정상이다.
 - 경계 정책도 `prevent_destroy`라서 끌 수 없다.
 - 되돌리기는 데이터를 지우지 않는다. 허브 코드를 옛 버전으로 되돌리는 일은 배포 도구의 rollback 모드로만 한다(`docs/dev-lambda-release.md` §4).

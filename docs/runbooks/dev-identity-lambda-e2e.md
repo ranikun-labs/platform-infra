@@ -270,8 +270,8 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 2. 마지막으로 적용한 tfvars에서 `dev_ai_signup_enabled=false` 하나만 바꾼다. 이 스위치 하나로 이메일 가입과 Google 신규 가입이 모두 막힌다.
 3. plan을 만든다. 예상은 함수 수정 1건, alias 변경 0, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다.
 4. Owner가 plan을 확인한 뒤 apply한다. 이 단계는 새 버전만 만든다. `live`는 아직 옛 설정이다.
-5. `live`를 옮긴다(12.8절 3번 a·c·d). 기록: 이전 버전과 RevisionId. 새 버전과 옛 `live`의 CodeSha256이 다르면 중지하고 Owner에게 보고한다. `update-alias`는 1회만 실행한다.
-6. `live` 설정의 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`가 `false`인지 확인한다. 가입 요청이 503이고 기존 계정의 로그인·갱신이 되는지 확인한다. 실패하면 기록한 이전 버전과 RevisionId로 `live`를 1회 되돌리고 보고한다.
+5. `live`를 옮긴다(12.8절 3번 a·c·d). 이동 전에 이전 버전과 RevisionId를 기록한다. 새 버전 번호는 `aws lambda list-versions-by-function --function-name <이름> --query 'Versions[].Version' --output text`에서 가장 큰 숫자다. CodeSha256은 `aws lambda get-function-configuration --function-name <이름> --qualifier <새 버전> --query CodeSha256 --output text`로 읽는다. `--query` 없이 실행하지 않는다(환경 변수 값이 출력된다). 새 버전과 옛 `live`의 CodeSha256이 다르면 이동하지 않고 중지한다. 가입은 아직 열려 있으므로 마지막 수단(아래 경로 삭제)의 승인을 이때 함께 요청한다. `update-alias`는 1회만 실행한다.
+6. `live` 설정의 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`가 `false`인지 확인한다. 가입 요청이 503이고 기존 계정의 로그인·갱신이 되는지 확인한다. 로그인이나 갱신이 깨졌을 때만 되돌린다: `get-alias`로 현재 RevisionId를 다시 읽고 `live`가 새 버전을 가리키는지 확인한 뒤 기록한 이전 버전으로 1회 되돌린다. 되돌리면 가입이 다시 열리므로 바로 마지막 수단(경로 삭제)을 Owner에게 요청한다. 로그인은 되는데 가입만 열려 있으면 되돌리지 않고 보고한 뒤 마지막 수단을 요청한다.
 7. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
 
 - 계속되는 것: 기존 계정의 비밀번호 로그인과 Google 로그인, 갱신·로그아웃, 동의와 연결, 연결 해제, 비밀번호 재설정.
@@ -309,15 +309,16 @@ api_route_keys = [
 ]
 ```
 
-3. plan을 만든다. 예상은 함수와 alias 수정 2건, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다. Google이 원래 꺼져 있었다면 Google 경로 10개를 더하지 않는다(더하면 추가 10건이 생긴다).
-4. Owner가 plan을 확인한 뒤 apply하고, 위의 설정 확인을 `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 `PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED`에 대해 한다. 둘 다 `false`여야 한다.
-5. 가입 요청이 503, Google 시작 경로가 404이고 기존 계정의 비밀번호 로그인·갱신이 되는지 확인한다.
-6. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
+3. plan을 만든다. 예상은 함수 수정 1건, alias 변경 0, 추가 0건, 삭제 0건이다. 다르면 적용하지 않는다. Google이 원래 꺼져 있었다면 Google 경로 10개를 더하지 않는다(더하면 추가 10건이 생긴다).
+4. Owner가 plan을 확인한 뒤 apply한다. 이 단계는 새 버전만 만든다. `live`는 아직 옛 설정이다.
+5. `live`를 옮긴다. 1순위 5번과 같은 방법(12.8절 3번 a·c·d·e)으로 하고, 같은 확인 명령과 중지 조건을 따른다.
+6. `PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED`와 `PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED`가 둘 다 `false`인지 `live` 설정에서 확인한다. 가입 요청이 503, Google 시작 경로가 404이고 기존 계정의 비밀번호 로그인·갱신이 되는지 확인한다. 깨졌을 때의 되돌림은 1순위 6번과 같다.
+7. 이미 보낸 코드의 유효 시간이 지난 뒤 위 5번 목록 대조를 한다.
 
 - 계속되는 것: 기존 계정의 비밀번호 로그인·갱신·로그아웃, 비밀번호 재설정, 이미 만든 AI 연결.
 - 멈추는 것: 새 가입, Google 로그인(이미 연결된 계정의 새 로그인 포함), Google 로그인 이용자의 새 AI 연결. Google로 이미 로그인한 세션의 갱신은 계속된다.
 - Google 이용자는 새로 로그인할 수 없어 연결 해제도 시작할 수 없다. 그동안의 해제 요청은 운영자가 기존 회수 절차로 처리한다. 회수하면 Dev AI 이용 자격도 함께 사라진다. 이용자에게 알리고 동의를 받은 뒤 처리하며, 다시 쓰려면 재부여가 필요하다.
-- 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, 보관한 tfvars의 세 입력으로 되돌려 별도 plan과 Owner 승인으로 적용한다. 예상은 다시 수정 2건, 추가 0건, 삭제 0건이다.
+- 다시 열기: 원인을 해결하고 켜기 전 확인을 다시 한 뒤, 보관한 tfvars의 세 입력으로 되돌려 별도 plan과 Owner 승인으로 적용한다. 예상은 함수 수정 1건(alias 변경 0), 추가 0건, 삭제 0건이다. apply 뒤 1순위 5번과 같은 방법으로 `live`를 옮긴다.
 
 스위치 값이 적용되지 않을 때의 마지막 수단(경로 삭제):
 
@@ -328,7 +329,7 @@ api_route_keys = [
    - `GET` `/api/v1/auth/dev-ai/google/callback`
    - `POST`, `OPTIONS` `/api/v1/auth/dev-ai/google/signup/confirm`
 2. 이 주소(`aws_apigatewayv2_route.identity["<메서드> <경로>"]`)만 각각 `--allow-delete-address`로 지정하고 `--approval-ref`를 붙인다. 그 외 삭제·교체는 0이어야 한다. Owner가 plan을 확인한 뒤 apply한다.
-3. 뺀 경로가 Lambda에 닿지 않는지 확인한다. platform 루트의 Tunnel 라우트가 있으면 9-4절대로 함께 확인한다.
+3. 뺀 경로가 Lambda에 닿지 않는지 확인한다. platform 루트의 Tunnel 라우트가 있으면 9-4절과 함께 확인한다.
 4. 두 스위치 값이 `false`인 것을 설정에서 확인한 뒤에만 별도 plan과 Owner 승인으로 경로를 되돌린다.
 
 실제 plan·apply와 DEV 시험은 NOT_RUN이다. 배포된 Lambda가 이 스위치를 지원하는 버전인지도 켜고 끄기 전에 확인한다(지원하지 않는 버전은 값을 무시한다).

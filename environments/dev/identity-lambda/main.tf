@@ -474,7 +474,8 @@ resource "aws_lambda_alias" "live" {
   function_name    = one(aws_lambda_function.identity[*].function_name)
   function_version = one(aws_lambda_function.identity[*].version)
 
-  # apply publishes new versions but does not move live (docs/dev-lambda-release.md 12.8 item 3). The operator moves live.
+  # apply publishes new versions but does not move live (docs/dev-lambda-release.md 12.8 item 3). The release tool and the
+  # operator move live, one published version at a time.
   lifecycle {
     ignore_changes = [function_version]
   }
