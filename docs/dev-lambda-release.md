@@ -245,7 +245,146 @@ resource "aws_lambda_alias" "live" {
 - 최신 커밋 검사는 `gh api`로 `dev` tip을 읽는다. 읽기와 alias 전환 사이에 새 push가 들어오면 그 사이는 막지 못한다(ECS와 같은 한계, 게시 버전은 남을 수 있다).
 - 실제 GitHub Actions 실행: 이 변경을 push한 뒤 CI가 `scripts/tests`와 platform 행렬을 돌린다. 재사용 워크플로를 호출하는 실행은 아직 없다(NOT_RUN).
 - `actionlint`·`shellcheck`: 이 환경에 설치되어 있지 않아 실행하지 않았다(NOT_RUN).
-- 상태 확인은 alias 버전, 코드 해시, `Active` 상태만 본다. HTTP 호출로 API 응답을 확인하지는 않는다.
+- 상태 확인은 alias 버전, 코드 해시, `Active` 상태와, 제품별로 코드에서 근거를 찾은 읽기 전용 공개 확인 1~2개만 본다(12.3절). 확인 주소가 없는 제품은 UNKNOWN으로 남는다.
 - Terraform 소유권 변경(8절), 제품 호출 워크플로, 역할·버킷·environment·secret 생성: 이번 변경에 없다.
 - 비밀 값 전달 방식(`secret_delivery_ready`)은 여전히 Owner 게이트다. 이 절차는 비밀 값을 다루지 않는다.
 - 동시 실행: 같은 제품은 워크플로 동시성 그룹으로 한 번에 한 실행만 한다. 다른 제품 저장소가 같은 함수를 바꾸는 경우는 막지 못한다(RevisionId가 충돌을 거절하는 것이 마지막 방어선이다).
+
+## 12. 2026-12-28 추가: 제품 확장, 설정 비교, 공개 확인 (아직 켜지 않음)
+
+이 절은 무엇이 실제로 가능한지, 무엇이 아직 아닌지를 구분한다. 여기 적힌 것은 코드와 시험(가짜 aws·gh·curl)으로 확인했고, 실제 AWS·GitHub·공개 주소에서는 아직 실행하지 않았다.
+
+### 12.1 호출 입력 (호출 저장소 워크플로가 넘기는 값)
+
+공개 Beta 이용자는 이 함수들의 공개 응답에 영향을 받는다. 배포는 DEV에 한정되지만 DEV 주소가 실제 이용자에게 열려 있다.
+
+| 입력 | 형식 | 필수 | 뜻 |
+|---|---|---|---|
+| `product` | `identity`, `devai-oauth`, `devai-mcp`, `finance`, `carelog`, `document-hub` | 예 | 허용 목록의 함수와 별칭을 고른다. 목록에 없으면 거절한다 |
+| `mode` | `release` 또는 `rollback` | 예 | 릴리스는 `push`(dev)만, 되돌리기는 `push` 또는 수동 `workflow_dispatch`(dev) |
+| `test_sha` | 커밋 전체 SHA 40자리 | 예 | 호출 저장소가 테스트한 커밋. 호출 실행의 `github.sha`와 같아야 한다 |
+| `artifact_name` | 같은 실행의 아티팩트 이름 | 예 | 패키지 ZIP 한 개가 든 아티팩트 |
+| `artifact_sha256` | 소문자 16진수 64자 | 예 | 패키지 ZIP의 SHA-256 (패키지 해시) |
+| `migration_path_regex` | 확장 정규식 | 권장 | DB 변경 경로. 비면 DB 게이트가 꺼지고 경고만 남는다 |
+| `db_applied_sha_ssm_parameter` | SSM 이름(`/...`) | DB 게이트 사용 시 | 확인된 DB 적용 SHA |
+| `db_or_format_change` | `true` 또는 `false` | 예(기본 `false`) | 저장 형식·DB가 바뀌면 `true`. 실패해도 자동으로 되돌리지 않는다 |
+| `route_api_id` | API Gateway HTTP API id | identity·devai-oauth·devai-mcp 필수 | 공개 API. API가 별칭을 부르는지 읽기 전용으로 확인한다 |
+| `route_integration_id` | 통합 id | 위와 같음 | `IntegrationUri`가 `function:<이름>:live/invocations`로 끝나야 한다 |
+| `rollback_version` | 게시된 숫자 버전 | 되돌리기 때 | `$LATEST`는 거절 |
+| `rollback_confirm_config_diff` | `true` 또는 `false` | 되돌리기 때 | 대상 버전과 현재 설정이 다를 때 사람이 확인했다는 표시 |
+
+패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(`lib.sh`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다.
+
+호출 예시(값은 모두 자리표시자다. 실제 계정·ID·SHA를 적지 않는다):
+
+```yaml
+jobs:
+  build:
+    # ...ZIP을 만들고 아티팩트 <ARTIFACT_NAME>으로 올린다...
+  release:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 커밋 SHA>
+    with:
+      product: <PRODUCT>                 # identity | devai-oauth | devai-mcp
+      mode: release
+      test_sha: ${{ github.sha }}
+      artifact_name: <ARTIFACT_NAME>
+      artifact_sha256: <PACKAGE_SHA256>  # 64자리 소문자 16진수
+      migration_path_regex: <DB_PATH_REGEX_OR_EMPTY>
+      db_or_format_change: 'false'
+      route_api_id: <API_ID>
+      route_integration_id: <INTEGRATION_ID>
+```
+
+`uses:`의 ref는 승인된 커밋 SHA로 고정한다(5.1절 신뢰 정책과 같은 값).
+
+### 12.2 결과 상태 (`outputs.deploy_state`)
+
+| 상태 | 뜻 | 결론 | 종료 코드 |
+|---|---|---|---|
+| `deployed` | 별칭이 새 버전을 가리키고 확인을 통과했다 | 성공 | 0 |
+| `already_deployed` | 같은 버전·같은 코드가 이미 별칭에 있다 | 성공(변경 없음) | 0 |
+| `superseded` | dev의 새 커밋이 테스트한 커밋의 후손이다. 이 실행은 옮기지 않았다 | 건너뜀 | 0 |
+| `already_at_target` | 되돌리기 대상이 이미 현재 버전이다 | 건너뜀 | 0 |
+| `blocked_db_migration` | DB 마이그레이션이 적용되지 않았을 수 있다 | 막힘(실패 결론) | 1 |
+| `rolled_back` | 되돌리기 완료 | 되돌리기 성공 | 0 |
+| `reverted` | 확인 실패 뒤 이전 버전으로 자동 되돌렸다 | 실패 | 1 |
+| `failed_manual_required` | 확인 실패. DB·형식 변경 또는 설정 차이 때문에 자동으로 되돌리지 않았다. 사람이 판단한다 | 실패(사람 확인 필요) | 2 |
+| (빈 값) | 스위치 꺼짐 또는 쓰기 전 거절(별칭 없음, 경로 불일치, 설정 차이, 후손 아님 등) | 실행 안 됨 | 1 또는 0(스위치 꺼짐) |
+
+`deployed`와 `already_deployed`만 배포 성공이다. 나머지는 배포되지 않았다.
+
+### 12.3 제품별 현재 상태
+
+| 제품 | 함수 | 호출 저장소 | 별칭 | API 연결 | 공개 확인 | 현재 |
+|---|---|---|---|---|---|---|
+| identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | 입력 필요(확인 안 됨) | 근거를 찾지 못함 → UNKNOWN | 자동 켜기 금지: 확인 주소 없음, 통합 id 미확인 |
+| devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | 통합이 `$LATEST`(한정자 없는 ARN)를 부른다(Terraform 코드 확인) | `/.well-known/oauth-authorization-server`의 `issuer` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | 위와 같음 | 인증 없는 POST `/mcp`가 401 | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음(UNKNOWN) | 기존 동작 유지(별칭 확인 위치, 설정 비교, 설명 기록 외에는 바뀌지 않았다) |
+
+공개 확인 주소의 근거: `server/oauth/lambda-entry.mjs`(AS 메타데이터), `server/src/request-guard.mjs`(인증 없는 MCP 요청은 앱 전에 401). 둘 다 쓰기 없이 거부되는 요청이다. 실제 주소로는 아직 보내지 않았다.
+
+### 12.4 로그인 서버(identity) 첫 배포: 수동 관찰 후 자동
+
+공개 로그인 서버의 현재 공개 버전은 `03ed85d8`이고 dev는 그보다 40커밋 넘게 앞서 있다(다른 세션 보고, 직접 확인 안 됨). 한 번에 자동으로 켜지 않는다.
+
+1. 배포할 커밋과 패키지 해시를 적고, 게시 버전 설명(commit, package_sha256)을 미리 확인한다.
+2. Owner가 지켜보는 상태에서 `DEV_LAMBDA_RELEASE_ENABLED=true`로 한 번만 실행한다. 실행 전 `aws lambda get-alias`로 `live`의 현재 버전을 기록한다.
+3. 실행 로그의 요약(버전, 설명, 패키지 해시 일치), 설정 비교 결과, 공개 확인 결과를 기록한다. 확인 주소가 없으므로 UNKNOWN을 그대로 적는다.
+4. 되돌릴 버전과 이전 `live` 버전 번호를 기록한 뒤, 문제가 있으면 `mode=rollback`으로 되돌린다.
+5. 자동 실행은 다음 조건이 모두 충족될 때만 켠다: 확인 주소(또는 Owner가 승인한 다른 읽기 전용 확인 방법)가 정해졌고, route_api_id·route_integration_id가 확인됐고, Owner가 자동 실행을 승인했다.
+
+### 12.5 OAuth·MCP: 별칭과 경로 전환이 먼저다 (AWS 변경, Owner 승인 필요)
+
+현재 두 함수에는 별칭이 없고, 공개 API가 `$LATEST`를 부른다. 그래서 `update-function-code`는 곧바로 공개 반영이다. 도구는 이 상태를 쓰기 전에 거절한다. 아래 변경은 이 도구가 하지 않는다. 사람이 Owner 승인 후 AWS에서 한다.
+
+| 단계 | 현재 | 변경 | 확인 | 되돌리기 |
+|---|---|---|---|---|
+| 1 | 별칭 없음 | 게시 버전 하나를 만들고 별칭 `live`를 만든다(버전·설정은 현재 `$LATEST`와 같아야 한다) | `get-alias --name live` 성공, 설정 지문 일치 | 별칭 삭제(공개 영향 없음, API는 아직 `$LATEST`) |
+| 2 | API 통합이 `…function:<이름>/invocations`(`$LATEST`) | 통합 URI를 `…function:<이름>:live/invocations`로 바꾼다. 권한의 한정자도 `live`로 맞춘다 | `get-integration`의 `IntegrationUri`가 `:live/invocations`로 끝남 | 통합 URI를 이전 값으로 되돌린다 |
+| 3 | 확인 없음 | 공개 확인 주소로 읽기 요청(12.3절)을 보낸다 | 확인 주소 응답 | 2단계 되돌림 |
+
+이 전환이 끝나야 도구가 OAuth·MCP를 받는다. 2단계의 통합 변경은 Terraform이 관리하는 경로(`devai-api-domains.tf`, `devai-mcp-domain.tf`)라서, 같은 값을 Terraform 변수나 계획에도 맞춰야 한다. 순서는 12.8절.
+
+### 12.6 IAM·environment 권한 (현재 없는 것 표시)
+
+5.1절 역할 권한은 그대로 필요하다. 추가로 아래가 필요하다. 모두 현재 없다(NOT_RUN).
+
+| 대상 | 권한 또는 설정 | 자원 | 현재 |
+|---|---|---|---|
+| 릴리스 역할 | `apigatewayv2:GetIntegration` (route_check) | 제품별 API ARN (와일드카드 금지) | 없음 |
+| 릴리스 역할 | `lambda:GetFunctionConfiguration` | 제품 함수 ARN(한정자 포함) | 5.1절에 있음 |
+| 릴리스 역할 | `lambda:PublishVersion`, `lambda:UpdateAlias`, `lambda:GetAlias` | identity: `live`만. oauth·mcp: 별칭 생성 후 `live` | oauth·mcp 별칭 없음 |
+| 신뢰 정책 | `sub` = `repo:<호출 저장소>:environment:dev-lambda-<제품>` | 제품별 한 개 | identity(`platform-services`), oauth·mcp(`oh-my-ai`) 없음 |
+| environment | `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`: 필수 검토자 없음(추천), 배포 브랜치 `dev`만 | 호출 저장소마다 | 없음. 검토자 설정은 Owner 결정 |
+| 호출 저장소 변수 | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET` | 저장소 | 없음(켜기 전 필요) |
+
+IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 목록이다.
+
+### 12.7 document_hub 별칭은 이 도구가 옮기지 않는다
+
+- 근거: `environments/dev/identity-lambda/main.tf`의 `document-hub` 별칭 주석은 "앱이 이 별칭 이름으로 검사를 고르므로 버전은 검사를 아는 빌드여야 한다"고 적는다. 즉 이 별칭은 `live`와 같은 빌드를 가리켜야 한다는 근거가 코드에 없다.
+- 그래서 release 도구는 identity에서 `live`만 옮긴다. `document-hub` 별칭을 옮길지는 Owner가 정한다(미결정, NOT_RUN).
+- Terraform도 이 별칭의 `function_version`을 최신 게시 버전으로 맞추려 하므로, 다음 `terraform apply`가 별칭을 옮길 수 있다. 12.8절의 ignore_changes 전에는 이 위험이 남는다.
+
+### 12.8 Terraform 순서 (이번 브랜치에 넣지 않았다)
+
+1. 문서 허브의 Terraform 계획을 먼저 머지한다(별도 작업).
+2. identity-lambda의 `ignore_changes`를 별도 커밋으로 넣는다. 대상: `aws_lambda_function.identity`(`s3_key`, `source_code_hash`, `filename`, `s3_bucket`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 더 이상 코드나 별칭을 배포하지 않는다. 배포는 이 도구가 맡는다.
+3. `terraform plan`에서 identity 변경이 0인지, 기존 `live` 버전이 그대로인지 확인한다.
+4. 그 뒤에 12.4절의 첫 배포를 한다.
+5. oauth·mcp의 API 통합 변경(12.5절 2단계)은 Terraform 변수와 함께 맞춘다.
+
+### 12.9 확인되지 않은 것 (UNKNOWN)
+
+- identity 배포 뒤 읽기 전용 확인 주소: 코드에서 근거를 찾지 못했다. UNKNOWN.
+- identity의 API 통합 id와 실제 `IntegrationUri`: 확인하지 않았다.
+- 토큰 클레임(5.1절 신뢰 정책): 실제 실행으로 확인하지 않았다.
+- 실제 AWS 현재 상태(별칭, 설정, 통합): 읽지 않았다.
+- 읽기와 전환 사이에 새 push가 들어오는 경우: 막지 못한다(11절).
+- 다른 저장소가 같은 함수를 바꾸는 경우: 막지 못한다(RevisionId가 마지막 방어선).
