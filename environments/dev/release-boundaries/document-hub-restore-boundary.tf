@@ -79,7 +79,7 @@ locals {
         Resource = [local.document_hub_restore_restored_arn]
         Condition = {
           "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "status", "sizeBytes", "categoryId", "version"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "status", "sizeBytes", "categoryId", "version"] }
           Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
         }
       },

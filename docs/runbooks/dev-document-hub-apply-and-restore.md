@@ -77,7 +77,7 @@
 | Scan (강한 일관 읽기, 속성 4개) | 운영 표 | `restore:154`(read_marks) | LiveDocumentHubScanMarks |
 | Scan (속성 5개) | 복원 표 | `restore:291`(digest, 실행 전후) | RestoredDocumentHubScanDigest |
 | Query | 복원 표 | `erasure:388`(read_document_hub, ACCT#·RL#), `erasure:675`(delete_hub_row 재확인), `restore:233`(recount) | RestoredDocumentHubQueryAccountRows |
-| GetItem (속성 5개: pk, status, sizeBytes, categoryId, version) | 복원 표 | `restore:174`(get: USAGE·CAT#·DOC#·DEL#). BODY#는 GetItem으로 읽지 않는다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 5개) |
+| GetItem (속성 6개: pk, sk, status, sizeBytes, categoryId, version) | 복원 표 | `get()` 함수(USAGE, DOC#, BODY#, DEL# 읽기. CAT#는 읽지 않는다). 함수 이름으로 적어 줄 번호 변화에 흔들리지 않게 했다 | RestoredDocumentHubGetAccountRow (`dynamodb:Attributes` 6개, 기본 키 pk·sk 포함) |
 | GetItem | 상태 표 | `erasure:428`(read_status), 호출 `restore:333·364` | AccountStatusReadAndCheck |
 | ConditionCheckItem | 상태 표 | `erasure:575`(status_guard, 조건 확인만) | AccountStatusReadAndCheck |
 | ConditionCheckItem (사용량·문서 없음 확인, 표시만 남기는 거래) | 복원 표 | `restore:288-290`(mark_only_items) | RestoredDocumentHubConditionCheckAccountRows (ACCT#*) |
@@ -89,7 +89,7 @@
 - 거래(`transact_write_items`, `restore:242`(commit)·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`restore:288-290`, `erasure:575`)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
 - 대조 방법: 도구가 부르는 DynamoDB·SSM 작업을 코드에서 다시 뽑아 이 표와 맞췄다. 역할 정책과 권한 상한(boundary)은 같은 Sid 목록을 쓰며, 두 시험의 기대 정책이 같은 목록이다.
 - 이 역할에 **없는** 호출: STS GetCallerIdentity(`erasure:159`, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
-- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 5개를 요청하므로 그 5개로 좁혔다. 상태 표 GetItem(`erasure:428`, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
+- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 6개(pk, sk, status, sizeBytes, categoryId, version)를 요청하므로 그 6개로 좁혔다. 상태 표 GetItem(`erasure:428`, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
 
 ## 5. 복원 절차 (서비스를 닫은 상태에서 시작)
 
@@ -181,6 +181,6 @@
 
 - NOT_RUN: 실제 AWS Plan·Apply, PITR 복원, 재삭제 도구 실행(점검 포함), 표 전환, 옛 표 삭제, 서비스 열기, GitHub 설정, 배포 역할, 공개 경로 확인.
 - NOT_RUN: 복원 역할 정책이 실제 AWS에서 도구의 호출을 허용하는지(IAM 시뮬레이션). 조건 키(`dynamodb:Attributes`, `dynamodb:LeadingKeys`)가 Scan·Query·GetItem·Put·Update·Delete에서 어떻게 평가되는지 확인하지 못했다.
-- 한계(도구 변경 필요): GetItem 본문 읽기 제한은 이 저장소에서 고칠 수 없다(§4). 도구에 투영을 넣은 뒤 정책에 `dynamodb:Attributes` 조건을 거는 변경을 platform-services에 요청한다.
+- 한계(도구 변경 필요): 상태 표 GetItem(`read_status`)은 투영이 없어 상태 행 전체를 읽는다. 이 저장소에서 고칠 수 없다. 도구에 투영을 넣는 변경을 platform-services에 요청한다(§4).
 - 확인하지 못함: 백업 계획과 수동 백업의 보존 기간, 삭제된 표의 PITR 백업이 남는 기간(§5 R11), 재삭제 도구가 들어 있는 platform-services 변경의 병합 상태. 보안 점검 세부는 공개 문서에 적지 않고 비공개 보안 기록에서 다룬다.
 - 시험: `terraform fmt`, `validate`, `test`(두 루트)는 이 변경에서 실행했다. 결과는 작업 보고에 적었다.
