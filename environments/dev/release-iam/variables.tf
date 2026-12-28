@@ -46,12 +46,36 @@ variable "job_workflow_ref" {
   }
 }
 
-variable "permissions_boundary_arn" {
-  description = "Exact policy/dev-boundary/<name> ARN that caps each release role. Required to enable a role. The boundary is created by the administrator path, never here."
-  type        = string
-  default     = null
+# The boundary of each role is fixed by name: /dev-boundary/dev-lambda-release-<product>, created by environments/dev/release-boundaries
+# (administrator apply, before this root). It is not a variable, so a role can only ever get its own product's ceiling.
+
+variable "route_targets" {
+  description = "Per route product (identity, devai-oauth, devai-mcp): the API ID behind its public domain and the exact integration IDs the route check reads. Required to enable that product's role. Values are not secrets."
+  type = map(object({
+    api_id          = string
+    integration_ids = list(string)
+  }))
+  default = {}
   validation {
-    condition     = var.permissions_boundary_arn == null ? true : can(regex("^arn:aws:iam::[0-9]{12}:policy/dev-boundary/[A-Za-z0-9+=,.@_-]+$", var.permissions_boundary_arn))
-    error_message = "permissions_boundary_arn must be an exact policy/dev-boundary/<name> ARN (no wildcards)."
+    condition     = length(setsubtract(keys(var.route_targets), toset(["identity", "devai-oauth", "devai-mcp"]))) == 0
+    error_message = "route_targets may contain only identity, devai-oauth, devai-mcp (document-hub has no public route check)."
+  }
+  validation {
+    condition     = alltrue([for t in values(var.route_targets) : can(regex("^[a-z0-9]+$", t.api_id)) && alltrue([for i in t.integration_ids : can(regex("^[a-z0-9]+$", i))])])
+    error_message = "api_id and every integration ID must be lowercase letters and digits only (no wildcard, no path)."
+  }
+}
+
+variable "ssm_parameter_arns" {
+  description = "Optional per product: the exact ARN of the one plain String parameter that holds the applied DB SHA. Absent = no SSM grant (the release then needs db_applied_sha as input)."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = length(setsubtract(keys(var.ssm_parameter_arns), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    error_message = "ssm_parameter_arns may contain only the four product keys."
+  }
+  validation {
+    condition     = alltrue([for a in values(var.ssm_parameter_arns) : can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/[A-Za-z0-9_./-]+$", a))])
+    error_message = "Each value must be one exact SSM parameter ARN (no wildcard)."
   }
 }
