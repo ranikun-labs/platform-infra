@@ -56,3 +56,8 @@ variable "permissions_boundaries" {
     error_message = "Supply reviewed per-workload publisher and deployer boundaries."
   }
 }
+variable "db_applied_sha_ssm_enabled" {
+  description = "Create the core applied-SHA SSM parameter and its GetParameter grant (RPL-636). Off by default: no resource here."
+  type        = bool
+  default     = false
+}

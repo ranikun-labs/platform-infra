@@ -110,7 +110,7 @@ variable "environment" {
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|password|private_key|credential|api_key)", k))])
+    condition     = alltrue([for k in keys(var.environment) : !can(regex("(?i)(secret|passw|pwd|private_key|signing_key|credential|api_key|(^|_)key$)", k))])
     error_message = "environment names must not look like secrets. Names are checked here; values are not shown."
   }
   validation {
@@ -135,7 +135,7 @@ variable "permissions_boundary_arn" {
 }
 
 variable "reserved_concurrency" {
-  description = "Reserved concurrent executions. Required. For PostgreSQL the module checks 2 pools per instance x this value <= db_connection_limit."
+  description = "Reserved concurrent executions. Required. For PostgreSQL the module checks reserved_concurrency x db_pool_size <= db_connection_limit."
   type        = number
   validation {
     condition     = var.reserved_concurrency >= 1 && var.reserved_concurrency <= 1000
@@ -160,6 +160,62 @@ variable "db_connection_limit" {
   validation {
     condition     = var.db_connection_limit == null ? true : (var.db_connection_limit >= 1 && var.db_connection_limit <= 10000)
     error_message = "db_connection_limit must be null or between 1 and 10000."
+  }
+}
+
+variable "db_pool_size" {
+  description = "Hikari maximum pool size per Lambda execution environment. Required for postgresql. Passed to the app as SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE. Must match the app setting (UNKNOWN until checked)."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.db_pool_size == null ? true : (var.db_pool_size >= 1 && var.db_pool_size <= 10)
+    error_message = "db_pool_size must be null or between 1 and 10."
+  }
+  validation {
+    # A whole number: the pool budget formula (reserved_concurrency x db_pool_size) is about connections.
+    condition     = var.db_pool_size == null ? true : floor(var.db_pool_size) == var.db_pool_size
+    error_message = "db_pool_size must be a whole number."
+  }
+}
+
+# Location map for protected values: Spring property name -> Secrets Manager ARN, or ARN#<JSON key>. It holds
+# locations only, never values. The app reads it at startup and stops if any entry cannot be read.
+variable "protected_value_refs" {
+  description = "APP_PROTECTED_VALUE_REFS content. Keys are Spring property names; values are exact secret ARNs (optionally #<json key>). Each ARN must also be in secret_arns."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = alltrue([for k in keys(var.protected_value_refs) : can(regex("^[a-z][A-Za-z0-9_.-]*$", k))])
+    error_message = "Protected value property names must look like Spring property names (letters, digits, _, ., -)."
+  }
+  validation {
+    # Names that change the DB connection (datasource, Hikari, JDBC, driver, URL, host, port, SSL, schema, type,
+    # username) are never protected values. Matching ignores case and the . - _ separators. Password names stay allowed.
+    condition = alltrue([for k in keys(var.protected_value_refs) :
+      can(regex("password$", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", "")))) ||
+      !can(regex("datasource|hikari|jdbc|driver|url|host|port|sslmode|sslrootcert|currentschema|applicationname|dbtype|type|username", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))
+    ])
+    error_message = "A protected value name must not change the DB connection (datasource, Hikari, JDBC, driver, URL, host, port, SSL, schema, type, username). Only password attribute names are allowed. Names are not shown as values."
+  }
+  validation {
+    # Two forms: an exact Secrets Manager secret ARN with an optional #<json key>, or an exact SSM parameter ARN
+    # (no #key). Ownership (account, region, product path) is checked on the policy resource.
+    condition     = alltrue([for r in values(var.protected_value_refs) : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+(#[A-Za-z0-9_.-]+)?$", r)) || can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/ranikun/[a-z0-9]+/[a-z0-9]+/[A-Za-z0-9/_.-]+$", r))])
+    error_message = "Each protected value must be an exact Secrets Manager ARN (optional #<json key>) or an exact SSM parameter ARN under parameter/ranikun/<env>/<product>/ (no #key). No wildcards."
+  }
+  validation {
+    condition     = alltrue([for r in values(var.protected_value_refs) : !strcontains(r, "..") && !strcontains(r, "//")])
+    error_message = "Protected value locations must not contain .. or //."
+  }
+}
+
+variable "secret_kms_key_arn" {
+  description = "Customer-managed KMS key that encrypts the product secrets, if any. Null when the AWS-managed key is used (no grant needed). When set, the role gets kms:Decrypt on this exact key only, through Secrets Manager."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.secret_kms_key_arn == null ? true : can(regex("^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$", var.secret_kms_key_arn))
+    error_message = "secret_kms_key_arn must be null or an exact KMS key ARN (key/<uuid>, no alias, no wildcard)."
   }
 }
 
@@ -241,6 +297,12 @@ variable "vpc_subnet_ids" {
 variable "vpc_security_group_ids" {
   type    = set(string)
   default = []
+}
+
+variable "ipv6_egress_enabled" {
+  description = "Off by default. On: function VPC IPv6 outbound (ipv6_allowed_for_dual_stack) and AWS_USE_DUALSTACK_ENDPOINT=true, which applies to every SDK call. Needs vpc_subnet_ids, and every attached subnet must be dual-stack (shared root switch). The function security group is not created here: it needs an IPv6 443 egress rule (docs/product-lambda.md section 12)."
+  type        = bool
+  default     = false
 }
 
 variable "vpc_execution_policy_arn" {

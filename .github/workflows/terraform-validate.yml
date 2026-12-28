@@ -101,3 +101,22 @@ jobs:
         if: matrix.root == 'platform'
         working-directory: .
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Lint GitHub workflow files with actionlint (pinned v1.7.12, SHA-256 verified)
+        if: matrix.root == 'platform'
+        working-directory: .
+        env:
+          ACTIONLINT_VERSION: '1.7.12'
+          ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # -shellcheck= and -pyflakes= turn off the optional checks that actionlint runs when the tools exist on the runner.
+          # This step checks workflow syntax and contracts only.
+          # -ignore: actionlint 1.7.12 does not list job.workflow_sha and job.workflow_repository yet. GitHub documents both
+          # (job.workflow_* in https://raw.githubusercontent.com/github/docs/main/content/actions/reference/workflows-and-actions/contexts.md).
+          # The pattern matches only these two names on the job object. Remove it once a newer actionlint accepts them.
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= \
+            -ignore 'property "(workflow_sha|workflow_repository)" is not defined in object type \{(check_run_id: number; )?container:' \
+            .github/workflows/*.yml

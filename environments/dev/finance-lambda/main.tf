@@ -34,6 +34,9 @@ module "product" {
   reserved_concurrency      = var.reserved_concurrency
   db_type                   = var.db_type
   db_connection_limit       = var.db_connection_limit
+  db_pool_size              = var.db_pool_size
+  protected_value_refs      = var.protected_value_refs
+  secret_kms_key_arn        = var.secret_kms_key_arn
   secret_arns               = var.secret_arns
   secret_delivery_ready     = var.secret_delivery_ready
   route_path_prefix         = "/finance/"
@@ -42,6 +45,19 @@ module "product" {
   vpc_subnet_ids            = var.vpc_subnet_ids
   vpc_security_group_ids    = var.vpc_security_group_ids
   vpc_execution_policy_arn  = var.vpc_execution_policy_arn
+  ipv6_egress_enabled       = var.ipv6_egress_enabled
   log_retention_days        = var.log_retention_days
   tags                      = var.tags
+}
+
+# PostgreSQL needs the verify-full URL. Counted only when enabled, so default-off still creates 0 resources.
+resource "terraform_data" "db_url_contract" {
+  count = var.enabled && var.db_type == "postgresql" ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = contains(keys(var.environment), "FINANCE_DB_URL")
+      error_message = "db_type postgresql needs FINANCE_DB_URL in environment (verify-full contract). The value is not shown."
+    }
+  }
 }

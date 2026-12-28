@@ -23,7 +23,7 @@ on:
         default: ''
         type: string
       require_current_dev_tip:
-        description: Compatibility with the PR #14 contract. true runs the stale-commit check against dev when deploy_ref is empty; an explicit deploy_ref takes precedence. Leave false for manual reruns and rollbacks.
+        description: 'Compatibility with the PR #14 contract. true runs the stale-commit check against dev when deploy_ref is empty; an explicit deploy_ref takes precedence. Leave false for manual reruns and rollbacks.'
         default: false
         type: boolean
       db_applied_sha:
@@ -38,10 +38,17 @@ on:
         description: Extended regex of DB migration paths. Empty disables the gate. A migration change between db_applied_sha and test_sha, or an unknown db_applied_sha, skips the deploy (publish still runs).
         default: ''
         type: string
+      gateway_keepalive_origin:
+        description: 'Optional https origin (scheme and host only, no port, path, query or credentials). Its host must be in the DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS variable of the calling repository or of the deploy environment. The origin must reach the Gateway directly: a front-end address that answers other paths with 404 itself has no effect, because the Gateway never sees the request. While a live rollout waits (and at its start and before task definition registration), one unauthenticated GET per minute goes to the origin path /api/v1/users/customers, so the Gateway idle alarm sees request traffic. Empty disables it. Never sent in dormant mode. A failed request never fails the deploy.'
+        default: ''
+        type: string
     outputs:
       deploy_mode:
         description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
         value: ${{ jobs.deploy.outputs.deploy_mode }}
+      deploy_outcome:
+        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant: revision registered but not running yet, starts on next wake; succeeds), woken_unverified (woken during release, not verified; the outcome job fails), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed), cancelled (publish or deploy was cancelled or timed out, not failed), unknown (no reason, or a value outside this list; the outcome job fails). Added in RPL-249; deploy_mode keeps its values."
+        value: ${{ jobs.outcome.outputs.deploy_outcome }}
 
 permissions:
   contents: read
@@ -110,6 +117,7 @@ jobs:
     environment: dev-${{ inputs.service }}-deploy
     outputs:
       deploy_mode: ${{ steps.deploy.outputs.deploy_mode }}
+      deploy_outcome: ${{ steps.deploy.outputs.deploy_outcome }}
     steps:
       - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
         with:
@@ -142,13 +150,21 @@ jobs:
           DB_APPLIED_SHA: ${{ inputs.db_applied_sha }}
           DB_APPLIED_SHA_SSM_PARAMETER: ${{ inputs.db_applied_sha_ssm_parameter }}
           MIGRATION_PATH_REGEX: ${{ inputs.migration_path_regex }}
+          KEEPALIVE_ORIGIN: ${{ inputs.gateway_keepalive_origin }}
+          KEEPALIVE_ALLOWED_HOSTS: ${{ vars.DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          emit_mode() { echo "deploy_mode=$1" >> "$GITHUB_OUTPUT"; }
+          emit_mode() { echo "deploy_mode=$1" >> "$GITHUB_OUTPUT"; echo "deploy_outcome=$2" >> "$GITHUB_OUTPUT"; }
           [[ "$ACCOUNT" =~ ^[0-9]{12}$ && -n "$CLUSTER" && -n "$SERVICE" && -n "$CONTAINER" && -n "$FAMILY" && -n "$REPOSITORY" ]] || { echo "Deploy blocked: DEV account, cluster, service, container, task family or repository variable is missing or malformed" >&2; exit 1; }
           [[ "$IMAGE" == "${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@sha256:"* && "${IMAGE##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || { echo "Deploy blocked: image must be an immutable digest reference in the DEV repository" >&2; exit 1; }
           [[ "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: test_sha must be a full commit SHA" >&2; exit 1; }
+          keepalive_host=""
+          if [[ -n "${KEEPALIVE_ORIGIN:-}" ]]; then
+            [[ "$KEEPALIVE_ORIGIN" =~ ^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)$ ]] || { echo "Deploy blocked: gateway_keepalive_origin must be an https origin with a host only" >&2; exit 1; }
+            keepalive_host="${BASH_REMATCH[1]}"
+            [[ " ${KEEPALIVE_ALLOWED_HOSTS//,/ } " == *" $keepalive_host "* ]] || { echo "Deploy blocked: gateway_keepalive_origin host is not in the allow-list" >&2; exit 1; }
+          fi
           [[ -z "$DEPLOY_REF" || ( "$DEPLOY_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$DEPLOY_REF" != *..* ) ]] || { echo "Deploy blocked: deploy_ref has an invalid format" >&2; exit 1; }
           if [[ -z "$DEPLOY_REF" && "$REQUIRE_CURRENT_DEV_TIP" == true ]]; then
             DEPLOY_REF=dev
@@ -163,7 +179,7 @@ jobs:
             [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo "Deploy blocked: invalid tip response for $DEPLOY_REF" >&2; exit 1; }
             if [[ "$tip" != "$TEST_SHA" ]]; then
               echo "::notice title=Deploy skipped::superseded by newer commit ($DEPLOY_REF is at $tip; this run tested $TEST_SHA)"
-              emit_mode skipped
+              emit_mode skipped superseded
               exit 0
             fi
           }
@@ -194,7 +210,7 @@ jobs:
             if [[ "$applied_known" != true ]]; then
               echo "DB migration gate: db_applied_sha is empty, all-zero, unreachable or not an ancestor of test_sha; cannot prove that no migration is unapplied."
               echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
-              emit_mode skipped
+              emit_mode skipped blocked_migration
               exit 0
             fi
             changed=$(git diff --name-only --no-renames "$applied_sha" "$TEST_SHA")
@@ -203,10 +219,21 @@ jobs:
             (( rc <= 1 )) || { echo "Deploy blocked: migration_path_regex is not a valid extended regular expression" >&2; exit 1; }
             if (( rc == 0 )); then
               echo "::notice title=Deploy skipped::DB migration changed — run migration manually then re-run deploy"
-              emit_mode skipped
+              emit_mode skipped blocked_migration
               exit 0
             fi
           fi
+          # Keep-alive (live rollouts only). One GET with no token, cookie or custom header; the body is discarded and
+          # only the HTTP status code is logged. Failures are ignored, so a request never fails the deploy. The path is
+          # protected (/api/v1/users/customers): the Gateway JWT filter answers 401 before routing and never forwards it.
+          # Any status other than 401 is a warning line, not a failure.
+          keepalive_ping() {
+            [[ "$mode" == live && -n "$keepalive_host" ]] || return 0
+            local code
+            code=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --connect-timeout 2 --max-time 3 \
+              --proto '=https' --max-redirs 0 "${KEEPALIVE_ORIGIN}/api/v1/users/customers" 2>/dev/null || true)
+            [[ "$code" == 401 ]] || echo "::warning title=Keep-alive::status ${code:-none} (expected 401); the deploy continues"
+          }
           describe_service() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json
           }
@@ -225,6 +252,7 @@ jobs:
             ' <<<"$initial" >/dev/null || { echo "Deploy blocked: idle service must be ACTIVE with desiredCount 0, no running or pending tasks, one COMPLETED PRIMARY deployment, in the expected ARN" >&2; exit 1; }
           else
             mode=live
+            keepalive_ping
             jq -e --arg account "$ACCOUNT" --arg region "$REGION" '
               (.failures | length == 0) and (.services | length == 1) and
               (.services[0] | .status == "ACTIVE" and .desiredCount > 0 and
@@ -333,6 +361,7 @@ jobs:
             . + {tags: $tags}
           ' <<<"$base_doc" > "$RUNNER_TEMP/task-definition.json"
           guard_td "$(cat "$RUNNER_TEMP/task-definition.json")" "candidate task definition"
+          keepalive_ping
           candidate=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task-definition.json" --query 'taskDefinition.taskDefinitionArn' --output text)
           [[ "$candidate" == "arn:aws:ecs:${REGION}:${ACCOUNT}:task-definition/${FAMILY}:"* ]] || { echo "Deploy blocked: register-task-definition returned an unexpected ARN" >&2; exit 1; }
           # Recheck just before update to avoid overwriting a release that started meanwhile.
@@ -353,7 +382,7 @@ jobs:
                  any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
               ' <<<"$state" >/dev/null; then
                 echo "Dormant deploy: $candidate is set on idle service $SERVICE (desiredCount 0). The new revision starts on the next wake; no task was started, so runtime health was not verified in this run."
-                emit_mode dormant
+                emit_mode dormant registered
                 exit 0
               fi
               # Desired moved above 0 during the release (wake raced). Succeed without waiting only when the service
@@ -365,7 +394,7 @@ jobs:
                   (.services | length == 1) and
                   (.services[0] | .taskDefinition == $candidate and any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
                 ' <<<"$state" >/dev/null; then
-                  emit_mode woken
+                  emit_mode woken woken_unverified
                   exit 0
                 fi
                 echo "Deploy blocked: service was woken onto a revision other than candidate $candidate; re-run the release" >&2
@@ -391,6 +420,7 @@ jobs:
                 if aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$previous" >/dev/null; then
                   restored=false
                   for ((j=0; j<60; j++)); do
+                    if (( j % 6 == 0 )); then keepalive_ping; fi
                     state=$(describe_service || true)
                     if jq -e --arg previous "$previous" --argjson desired "$desired" '
                       (.failures | length == 0) and (.services | length == 1) and
@@ -403,13 +433,30 @@ jobs:
                       echo "Rollback stabilized on $previous" >&2
                       break
                     fi
+                    if jq -e --arg previous "$previous" '
+                      (.failures | length == 0) and (.services | length == 1) and
+                      (.services[0] | .taskDefinition == $previous and .desiredCount == 0 and
+                       any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $previous and .rolloutState == "COMPLETED"))
+                    ' <<<"$state" >/dev/null 2>&1; then
+                      restored=dormant
+                      echo "Rollback target $previous is PRIMARY at desiredCount 0 (scaled to zero during rollback). It applies on the next wake; it was not verified running in this run." >&2
+                      break
+                    fi
                     sleep 10
                   done
-                  [[ "$restored" == true ]] || echo "Rollback requested but did not stabilize within 10 minutes" >&2
+                  if [[ "$restored" == false ]]; then
+                    echo "Rollback requested but did not stabilize within 10 minutes" >&2
+                  fi
                 else
                   echo "Rollback request failed" >&2
                 fi
               else
+                if jq -e --arg candidate "$candidate" '
+                  (.services | length == 1) and (.services[0] | .desiredCount == 0 and .taskDefinition == $candidate and
+                   any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate))
+                ' <<<"${state:-}" >/dev/null 2>&1; then
+                  echo "Candidate $candidate is PRIMARY at desiredCount 0. This run did not change desiredCount, so no restore was made." >&2
+                fi
                 echo "Release failed; service changed externally, so rollback was skipped" >&2
               fi
             fi
@@ -420,6 +467,7 @@ jobs:
           attempted=true
           aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$candidate" >/dev/null
           for ((i=0; i<120; i++)); do
+            if (( i % 6 == 0 )); then keepalive_ping; fi
             state=$(describe_service)
             # ECS reads can briefly show the old revision after an accepted update.
             # Wait up to one minute only while the original stable deployment remains visible.
@@ -432,6 +480,13 @@ jobs:
               sleep 10
               continue
             fi
+            if jq -e --arg candidate "$candidate" '
+              (.services | length == 1) and (.services[0] | .desiredCount == 0 and .taskDefinition == $candidate and
+               any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $candidate and .rolloutState != "FAILED"))
+            ' <<<"$state" >/dev/null; then
+              echo "Deploy not verified: candidate $candidate is PRIMARY but desiredCount is 0 (scaled to zero during the release). It applies on the next wake; runtime was not verified in this run. This is not a live deployment." >&2
+              false
+            fi
             jq -e --arg candidate "$candidate" --argjson desired "$desired" '
               (.failures | length == 0) and (.services | length == 1) and
               (.services[0] | .taskDefinition == $candidate and .desiredCount == $desired and
@@ -442,7 +497,7 @@ jobs:
               .deployments[0].status == "PRIMARY" and .deployments[0].taskDefinition == $candidate and
               .deployments[0].rolloutState == "COMPLETED" and .runningCount == $desired and .pendingCount == 0
             ' <<<"$state" >/dev/null; then
-              emit_mode live
+              emit_mode live deployed
               echo "Deployment completed: $candidate"
               exit 0
             fi
@@ -450,3 +505,84 @@ jobs:
           done
           echo "Deployment timed out" >&2
           false
+
+  # Reports the deploy outcome and fails the run when the DB migration gate blocked the deploy (RPL-249).
+  # Runs after publish and deploy in every case. It has no environment and no secrets.
+  #
+  # Caller impact (read before bumping a pinned ref of this workflow):
+  # - A DB migration block and an unverified woken deploy (woken_unverified) make this job fail, so the caller's release
+  #   job (needs.<release>.result) becomes "failure" instead of "success". An unlisted deploy_outcome value also fails
+  #   (recorded as unknown). Stale-commit skips, publish-only runs, dormant registrations (registered) and verified
+  #   deploys stay "success". A registered revision is not running yet: it starts on the next wake.
+  # - Read needs.<release>.outputs.deploy_outcome to tell the reasons apart. deploy_mode keeps its old values.
+  # - Callers that also fail on their own migration check (platform-services core-blocked job) then show two failures
+  #   for one block. Their summary must map release "failure" with deploy_outcome blocked_migration to "막힘"
+  #   (blocked), not "실패" (failed). Change the caller in the same bump.
+  # - Not verified by a real run: whether a failed reusable workflow's outputs reach the caller job. Confirm it in a real
+  #   DEV run (a DB-migration block or a deliberate failure) before a product bumps its pinned ref to this version.
+  outcome:
+    name: Deploy outcome (fails when a DB migration blocked the deploy)
+    needs: [publish, deploy]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      deploy_outcome: ${{ steps.outcome.outputs.deploy_outcome }}
+    steps:
+      - name: Report deploy outcome
+        id: outcome
+        env:
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          DEPLOY_OUTCOME: ${{ needs.deploy.outputs.deploy_outcome }}
+        run: |
+          set -Eeuo pipefail
+          # Order matters: a cancelled publish or deploy is reported as cancelled, not as failed.
+          if [[ "$PUBLISH_RESULT" == cancelled || "$DEPLOY_RESULT" == cancelled ]]; then
+            outcome=cancelled
+          elif [[ "$PUBLISH_RESULT" != success ]]; then
+            outcome=failed
+          elif [[ "$DEPLOY_RESULT" == skipped ]]; then
+            outcome=publish_only
+          elif [[ "$DEPLOY_RESULT" != success ]]; then
+            outcome=failed
+          elif [[ -z "$DEPLOY_OUTCOME" ]]; then
+            # Deploy succeeded but emitted no reason. Do not guess: record unknown and fail.
+            outcome=unknown
+          else
+            # Allowlist: only the values the deploy job emits. Any other value is unknown and fails (never guessed).
+            case "$DEPLOY_OUTCOME" in
+              deployed|registered|woken_unverified|superseded|blocked_migration) outcome="$DEPLOY_OUTCOME" ;;
+              *) outcome=unknown ;;
+            esac
+          fi
+          echo "deploy_outcome=$outcome" >> "$GITHUB_OUTPUT"
+          echo "Deploy outcome: $outcome"
+          # Fixed strings only: the summary never includes a value read from another job.
+          summary() {
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"; fi
+            return 0
+          }
+          case "$outcome" in
+            blocked_migration)
+              # Re-running only the failed jobs does not run deploy again. Use "Re-run all jobs".
+              summary "막힘: DB 변경 때문에 이미지를 배포하지 않았습니다. DB 마이그레이션을 적용하고 applied SHA를 확인한 뒤 'Re-run all jobs'로 전체를 다시 실행하세요."
+              echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then use \"Re-run all jobs\" (re-running only the failed jobs does not run deploy again)." >&2
+              exit 1 ;;
+            woken_unverified)
+              summary "확인 안 됨: 올렸지만 정상 동작을 확인하지 못했습니다. 서비스 상태를 확인한 뒤 같은 커밋으로 재실행하세요."
+              echo "::error title=Deploy not verified::The service was woken during the release, but the shared workflow did not verify it is working. Check the service state, then re-run the same commit." >&2
+              exit 1 ;;
+            unknown)
+              summary "확인 안 됨: 배포 작업은 성공했지만 결과 이유를 받지 못했습니다. 배포 작업 로그를 확인한 뒤 배포를 다시 실행하세요."
+              echo "::error title=Deploy outcome unknown::The deploy job succeeded but reported no usable deploy_outcome. Check the deploy job log before treating the release as done." >&2
+              exit 1 ;;
+            registered)
+              summary "등록만 함: 실행 중인 서비스가 없어 새 버전이 서비스에 반영되지 않았습니다. 다음 기동 때 반영됩니다."
+              echo "::notice title=Deploy registered only::The revision is registered; the service is not running it yet. It starts on the next wake." >&2 ;;
+            superseded)
+              summary "새 커밋에 밀림: 더 새 커밋이 있어 이 실행은 배포하지 않았습니다. 최신 실행의 결과를 확인하세요." ;;
+            cancelled)
+              summary "취소 또는 시간 초과: 배포 반영 여부를 확인하지 못했습니다. 배포 작업 로그를 확인한 뒤 필요하면 재실행하세요." ;;
+          esac

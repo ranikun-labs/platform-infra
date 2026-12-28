@@ -36,3 +36,46 @@ run "ecr_name" {
     error_message = "ECR repository name mismatch."
   }
 }
+
+# RPL-636: finance applied-SHA parameter. Off by default creates nothing; on creates one parameter and one GetParameter grant.
+run "finance_applied_sha_default_off" {
+  command = plan
+
+  assert {
+    condition     = length(aws_ssm_parameter.db_applied_sha) == 0 && length(aws_iam_role_policy.deployer_db_applied_sha) == 0
+    error_message = "With db_applied_sha_ssm_enabled = false, the finance applied-SHA parameter and grant must not exist."
+  }
+}
+
+run "finance_applied_sha_enabled_contract" {
+  command = plan
+
+  variables {
+    db_applied_sha_ssm_enabled = true
+  }
+
+  assert {
+    condition     = aws_ssm_parameter.db_applied_sha[0].name == "/ranikun/dev/finance/db-applied-sha"
+    error_message = "The finance applied-SHA parameter name must be exactly /ranikun/dev/finance/db-applied-sha."
+  }
+  assert {
+    condition     = aws_ssm_parameter.db_applied_sha[0].type == "String" && aws_ssm_parameter.db_applied_sha[0].value == "PLACEHOLDER-SEED-REQUIRED"
+    error_message = "The parameter must be a String with the non-SHA placeholder. The value is literal in code, not a variable."
+  }
+  assert {
+    condition     = aws_iam_role_policy.deployer_db_applied_sha[0].role == module.release["finance"].deployer_role_name
+    error_message = "The grant must attach to the finance deployer role only."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deployer_db_applied_sha[0].statement : s.actions])) == toset(["ssm:GetParameter"])
+    error_message = "The finance grant must allow exactly ssm:GetParameter (no PutParameter)."
+  }
+  assert {
+    condition     = toset(flatten([for s in data.aws_iam_policy_document.deployer_db_applied_sha[0].statement : s.resources])) == toset(["arn:aws:ssm:us-east-1:123456789012:parameter/ranikun/dev/finance/db-applied-sha"])
+    error_message = "The finance grant must name exactly its own parameter ARN (no wildcard, no other service)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.deployer_db_applied_sha[0].statement) == 1
+    error_message = "The finance grant must be a single statement."
+  }
+}

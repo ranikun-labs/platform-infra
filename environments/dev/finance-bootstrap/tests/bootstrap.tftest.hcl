@@ -260,3 +260,128 @@ run "finance_roles_created_here_with_trust" {
     error_message = "Finance role trust must carry an aws:SourceArn condition."
   }
 }
+
+# RPL-636: optional SSM parameter reads on the Finance execution boundary. Empty list keeps the document unchanged.
+run "ssm_empty_list_adds_no_statement" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = !strcontains(data.aws_iam_policy_document.boundary_execution.json, "ssm:") && !strcontains(data.aws_iam_policy_document.boundary_execution.json, "PARAMETER_ARN")
+    error_message = "With no SSM parameters listed, the execution boundary must contain no SSM or SSM-key statement."
+  }
+}
+
+run "ssm_exact_arns_only" {
+  command = plan
+
+  variables {
+    enabled = true
+    execution_ssm_parameter_arns = [
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/platform-flag",
+    ]
+  }
+
+  assert {
+    condition     = toset([for s in jsondecode(data.aws_iam_policy_document.boundary_execution.json).Statement : s if s.Sid == "ReadFinanceSsmParameters"][0].Resource) == toset(var.execution_ssm_parameter_arns) && ([for s in jsondecode(data.aws_iam_policy_document.boundary_execution.json).Statement : s if s.Sid == "ReadFinanceSsmParameters"][0].Action == "ssm:GetParameters" || [for s in jsondecode(data.aws_iam_policy_document.boundary_execution.json).Statement : s if s.Sid == "ReadFinanceSsmParameters"][0].Action == ["ssm:GetParameters"])
+    error_message = "The SSM read must be ssm:GetParameters on exactly the listed parameter ARNs."
+  }
+  assert {
+    condition     = !strcontains(data.aws_iam_policy_document.boundary_execution.json, "PutParameter") && !strcontains(data.aws_iam_policy_document.boundary_execution.json, "GetParametersByPath") && !strcontains(data.aws_iam_policy_document.boundary_execution.json, "parameter/ranikun/dev/finance/*") && !strcontains(data.aws_iam_policy_document.boundary_execution.json, "\"ssm:GetParameter\"")
+    error_message = "No Put, GetParametersByPath, singular GetParameter or path wildcard may appear in the boundary."
+  }
+  assert {
+    condition     = toset([for s in jsondecode(data.aws_iam_policy_document.boundary_execution.json).Statement : s if s.Sid == "DecryptSsmParameterKeyViaSsm"][0].Condition.StringEquals["kms:EncryptionContext:PARAMETER_ARN"]) == toset(var.execution_ssm_parameter_arns) && [for s in jsondecode(data.aws_iam_policy_document.boundary_execution.json).Statement : s if s.Sid == "DecryptSsmParameterKeyViaSsm"][0].Condition.StringEquals["kms:ViaService"] == "ssm.ap-northeast-2.amazonaws.com"
+    error_message = "KMS decrypt must be limited to SSM in this region and to the listed parameter ARNs via the encryption context."
+  }
+}
+
+# Managed policy quota (6,144 non-whitespace characters) with the largest realistic list.
+run "ssm_list_stays_within_managed_policy_quota" {
+  command = plan
+
+  variables {
+    enabled = true
+    execution_ssm_parameter_arns = [
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0001",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0002",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0003",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0004",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0005",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0006",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0007",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-app-password-0008",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/platform-flag-0001",
+      "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/platform-flag-0002",
+    ]
+  }
+
+  assert {
+    condition     = length(replace(data.aws_iam_policy_document.boundary_execution.json, "/\\s/", "")) <= 6144
+    error_message = "The execution boundary with the SSM list exceeds the 6,144-character managed policy quota."
+  }
+}
+
+run "reject_ssm_other_service" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/carelog/db-password"]
+  }
+  expect_failures = [var.execution_ssm_parameter_arns]
+}
+
+run "reject_ssm_production_path" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/prod/finance/db-password"]
+  }
+  expect_failures = [var.execution_ssm_parameter_arns]
+}
+
+run "reject_ssm_wildcard" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/*"]
+  }
+  expect_failures = [var.execution_ssm_parameter_arns]
+}
+
+run "reject_ssm_dot_dot" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/../shared/flag"]
+  }
+  expect_failures = [var.execution_ssm_parameter_arns]
+}
+
+run "reject_ssm_other_region" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:us-east-1:111122223333:parameter/ranikun/dev/finance/db-password"]
+  }
+  expect_failures = [aws_iam_policy.boundary_execution]
+}
+
+run "reject_ssm_other_account" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    execution_ssm_parameter_arns = ["arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/finance/db-password"]
+  }
+  expect_failures = [aws_iam_policy.boundary_execution]
+}

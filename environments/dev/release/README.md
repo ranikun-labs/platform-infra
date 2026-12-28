@@ -51,3 +51,24 @@ Carelog DEV는 적용 SHA를 저장소 변수 대신 SSM String 파라미터 `/r
 db_applied_sha가 유효한 조상이어도, db_applied_sha..배포 SHA 사이에 마이그레이션 경로(migration_path_regex) 변경이 있으면 배포를 건너뛴다. 이때는 마이그레이션을 실행한 뒤 변수를 새 SHA로 갱신하고 deploy를 다시 실행한다.
 
 순서: 마이그레이션 실행 확인 → 저장소 변수 갱신 → 배포 재실행.
+
+### Core·Finance: SSM 전환 준비 (RPL-636)
+
+Core(`release/platform`)와 Finance(`release/finance`)에는 Carelog와 같은 방식의 파라미터를 코드로만 준비했다. 기본값은 꺼짐(`db_applied_sha_ssm_enabled = false`)이라 적용해도 자원이 생기지 않는다. AWS 적용과 값 기록은 아직 하지 않았다.
+
+- 파라미터: `/ranikun/dev/core/db-applied-sha`, `/ranikun/dev/finance/db-applied-sha`. String, 자리표시 값(`PLACEHOLDER-SEED-REQUIRED`), 값은 `ignore_changes`, `prevent_destroy`.
+- 권한: 각 서비스 배포 역할에 자기 파라미터 하나의 `ssm:GetParameter`만. `PutParameter`는 주지 않는다(기록 단계가 아직 없음). 권한 상한(`release-boundaries`)에도 같은 이름만 더하며, 스위치가 꺼져 있으면 상한도 바뀌지 않는다.
+- Carelog는 바꾸지 않았다. Carelog 권한에는 여전히 `PutParameter`가 있다(RPL-387 기존 구성).
+
+**전환 순서 (Core·Finance 각각, Owner 승인 뒤에만):**
+
+1. 적용: 스위치를 켜고 해당 루트를 apply한다(자리표시 파라미터와 `GetParameter` 권한 생성). 배포 영향 없음(호출부는 아직 이 파라미터를 읽지 않음).
+2. 실제 DB 적용 사실 확인: 검증된 마이그레이션 적용 SHA를 사람이 확인한다.
+3. 값 기록: `aws ssm put-parameter --name /ranikun/dev/<service>/db-applied-sha --type String --overwrite --value <검증된 40자리 SHA>`(운영자 수동, 권한은 별도 승인).
+4. 호출부 전환: 호출 저장소 워크플로에 `db_applied_sha_ssm_parameter`를 넘긴다.
+5. Variable 제거: 전환이 성공한 뒤 `DB_APPLIED_SHA_<SERVICE>` 저장소 변수를 지운다.
+
+**주의.**
+- SSM 이름을 지정하면, 값이 자리표시일 때 배포가 "건너뜀"이 아니라 **중단(fail-closed)**으로 바뀐다. 그래서 값 기록 전에는 호출부를 바꾸면 안 된다.
+- Core는 V4~V6 DB 마이그레이션 적용이 보류 중이다. 그래서 Core는 값 기록과 호출부 전환을 보류해야 한다. 이 PR은 Core의 적용 상태를 바꾸지 않는다.
+- 되돌리기: 호출부 입력을 되돌려 Variable 방식으로 복귀한다. 파라미터는 `prevent_destroy`라 삭제 apply는 막힌다. 삭제가 필요하면 Owner가 별도로 결정한다.

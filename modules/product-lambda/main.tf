@@ -9,8 +9,30 @@ locals {
   log_group     = "/aws/lambda/${var.name}"
   log_arn       = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
   api_exec      = one(aws_apigatewayv2_api.this[*].execution_arn)
-  pools         = 2 # connection pools per Lambda instance (fixed in code, see docs/product-lambda.md)
   secret_prefix = "ranikun/dev/${var.product}/"
+
+  # Names the module owns. The product root may not set them, whether or not they are generated for this stack.
+  reserved_env_names = [
+    "APP_PROTECTED_VALUE_REFS",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE",
+    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE",
+    "SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT",
+    "AWS_USE_DUALSTACK_ENDPOINT",
+  ]
+
+  # Generated environment (values only from inputs; never secret values). Pool size is an input. Minimum idle 0 and
+  # idle timeout 60 s ask Hikari to close unused connections; this is a setting, not a measured result. Lambda freezes
+  # an idle environment, so the timeout runs only while it is thawed. Effect on Aurora auto-pause is UNKNOWN until measured.
+  generated_env = merge(
+    length(var.protected_value_refs) > 0 ? { APP_PROTECTED_VALUE_REFS = jsonencode(var.protected_value_refs) } : {},
+    var.db_type == "postgresql" && var.db_pool_size != null ? {
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = tostring(var.db_pool_size)
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE      = "0"
+      SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT      = "60000"
+    } : {},
+    # Dual-stack endpoints for every SDK call. Reserved above, so a product value can never replace it.
+    var.ipv6_egress_enabled ? { AWS_USE_DUALSTACK_ENDPOINT = "true" } : {}
+  )
 
   assume_policy = jsonencode({
     Version = "2012-10-17"
@@ -33,14 +55,46 @@ locals {
     }]
   })
 
+  # SSM parameters named by protected_value_refs (the exact ARNs, no #key). Read with GetParameters on those ARNs only.
+  # Decrypt for the parameter's key (aws/ssm, account-specific, so key/* as in the platform precedent) only through SSM,
+  # and only for the listed parameter ARNs via the encryption context. Empty when no SSM reference exists.
+  ssm_param_arns = sort(distinct([for r in values(var.protected_value_refs) : r if strcontains(r, ":ssm:")]))
+  ssm_read_statement = {
+    Sid      = "ReadReferencedSsmParameters"
+    Effect   = "Allow"
+    Action   = ["ssm:GetParameters"]
+    Resource = local.ssm_param_arns
+  }
+  ssm_decrypt_statement = {
+    Sid      = "DecryptReferencedSsmParameterKey"
+    Effect   = "Allow"
+    Action   = ["kms:Decrypt"]
+    Resource = ["arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/*"]
+    Condition = {
+      StringEquals = {
+        "kms:ViaService"                      = "ssm.${var.aws_region}.amazonaws.com"
+        "kms:EncryptionContext:PARAMETER_ARN" = local.ssm_param_arns
+      }
+    }
+  }
+  ssm_statements = [for s in [local.ssm_read_statement, local.ssm_decrypt_statement] : s if length(local.ssm_param_arns) > 0]
+
+  # Read: GetSecretValue on the exact ARNs only. KMS: only when the secrets use a customer-managed key, Decrypt on
+  # that exact key and only through Secrets Manager. The AWS-managed key needs no grant.
   secrets_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
+    Statement = concat(length(var.secret_arns) == 0 ? [] : [{
       Sid      = "ReadOwnProductSecretsOnly"
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
       Resource = sort(tolist(var.secret_arns))
-    }]
+      }], var.secret_kms_key_arn == null ? [] : [{
+      Sid       = "DecryptSecretKeyViaSecretsManager"
+      Effect    = "Allow"
+      Action    = ["kms:Decrypt"]
+      Resource  = var.secret_kms_key_arn
+      Condition = { StringEquals = { "kms:ViaService" = "secretsmanager.${var.aws_region}.amazonaws.com" } }
+    }], local.ssm_statements)
   })
 
   dynamodb_policy = jsonencode({
@@ -97,16 +151,26 @@ resource "aws_iam_role_policy" "logs" {
 }
 
 resource "aws_iam_role_policy" "secrets" {
-  count  = local.on == 1 && length(var.secret_arns) > 0 ? 1 : 0
+  count  = local.on == 1 && (length(var.secret_arns) > 0 || length(local.ssm_param_arns) > 0) ? 1 : 0
   name   = "secrets"
   role   = aws_iam_role.this[0].id
   policy = local.secrets_policy
 
   lifecycle {
     precondition {
+      # SSM references: same account and region as this stack, and only under this product's path.
+      condition     = alltrue([for r in local.ssm_param_arns : split(":", r)[3] == var.aws_region && split(":", r)[4] == var.aws_account_id && startswith(split("parameter/", r)[1], local.secret_prefix)])
+      error_message = "Every SSM protected value must be in this stack's account and region and under ranikun/dev/${var.product}/ (values not shown)."
+    }
+    precondition {
       # A secret of another product (other prefix) must never be readable by this role.
       condition     = alltrue([for a in var.secret_arns : startswith(split(":secret:", a)[1], local.secret_prefix)])
       error_message = "Every secret name must start with ${local.secret_prefix} (this product's prefix only)."
+    }
+    precondition {
+      # The KMS key, when given, must be in this stack's region.
+      condition     = var.secret_kms_key_arn == null || (split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[3] == var.aws_region && split(":", coalesce(var.secret_kms_key_arn, "x:x:x:x:x:x"))[4] == var.aws_account_id)
+      error_message = "secret_kms_key_arn must be in this stack's region (${var.aws_region}) and account."
     }
     precondition {
       # ARN parts: arn:aws:secretsmanager:<region>:<account>:secret:<name>. Same account and region as this stack only.
@@ -162,7 +226,7 @@ resource "aws_lambda_function" "this" {
   }
 
   environment {
-    variables = var.environment
+    variables = merge(var.environment, local.generated_env)
   }
 
   dynamic "vpc_config" {
@@ -170,12 +234,15 @@ resource "aws_lambda_function" "this" {
     content {
       subnet_ids         = sort(tolist(var.vpc_subnet_ids))
       security_group_ids = sort(tolist(var.vpc_security_group_ids))
+      # null when off, so the default plan carries no new argument.
+      ipv6_allowed_for_dual_stack = var.ipv6_egress_enabled ? true : null
     }
   }
 
   tags = var.tags
 
-  depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs]
+  # Secrets/SSM policy before the function: the first init reads secrets only when that grant exists.
+  depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs, aws_iam_role_policy.secrets]
 
   lifecycle {
     precondition {
@@ -198,9 +265,29 @@ resource "aws_lambda_function" "this" {
       error_message = "Secret delivery is not ready. The handler has no resolved secret path yet: set secret_delivery_ready = true only after the Owner confirms how values reach the runtime."
     }
     precondition {
-      # PostgreSQL: 2 pools per instance x reserved concurrency must fit the approved connection budget.
-      condition     = var.db_type != "postgresql" || (local.pools * var.reserved_concurrency <= coalesce(var.db_connection_limit, 0))
-      error_message = "db_type postgresql needs db_connection_limit >= ${local.pools} x reserved_concurrency (${local.pools} pools per instance)."
+      # db_type none has no DB connection. A DB-shaped environment or protected name would mean an unchecked connection.
+      condition     = var.db_type != "none" || (alltrue([for k in keys(var.environment) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]) && alltrue([for k in keys(var.protected_value_refs) : !can(regex("datasource|hikari|jdbc|db|database|rds|postgres|sslmode|driver|url|host|port|password", lower(replace(replace(replace(k, ".", ""), "-", ""), "_", ""))))]))
+      error_message = "db_type none must not carry DB-shaped environment or protected names (the connection-count check would be skipped). Names are not shown."
+    }
+    precondition {
+      # Reserved names are rejected whether or not they would be generated for this stack.
+      condition     = length(setintersection(keys(var.environment), local.reserved_env_names)) == 0
+      error_message = "environment must not set module-owned names (protected-value refs, Hikari pool settings). Values are not shown."
+    }
+    precondition {
+      # Protected values: every ARN named in the location map must be one of the exact secret_arns (read grant).
+      condition     = alltrue([for r in values(var.protected_value_refs) : strcontains(r, ":ssm:") || contains(var.secret_arns, split("#", r)[0])])
+      error_message = "Every Secrets Manager protected_value_refs ARN must appear exactly in secret_arns (SSM references are checked on the policy)."
+    }
+    precondition {
+      # PostgreSQL: concurrent execution environments x pool size must fit the approved connection budget.
+      condition     = var.db_type != "postgresql" || (var.db_pool_size != null && var.reserved_concurrency * coalesce(var.db_pool_size, 0) <= coalesce(var.db_connection_limit, 0))
+      error_message = "db_type postgresql needs db_pool_size set and reserved_concurrency x db_pool_size <= db_connection_limit (Aurora budget)."
+    }
+    precondition {
+      # PostgreSQL needs the VPC path to Aurora: subnets, security groups and the Owner-approved ENI policy.
+      condition     = var.db_type != "postgresql" || (length(var.vpc_subnet_ids) > 0 && length(var.vpc_security_group_ids) > 0 && var.vpc_execution_policy_arn != null)
+      error_message = "db_type postgresql needs vpc_subnet_ids, vpc_security_group_ids and vpc_execution_policy_arn (Aurora is private)."
     }
     precondition {
       condition     = var.db_type != "postgresql" || length(var.secret_arns) > 0
@@ -213,6 +300,11 @@ resource "aws_lambda_function" "this" {
     precondition {
       condition     = length(var.vpc_subnet_ids) == 0 || (var.vpc_execution_policy_arn != null && length(var.vpc_security_group_ids) > 0)
       error_message = "VPC needs vpc_execution_policy_arn (Owner-approved ENI policy) and at least one security group."
+    }
+    precondition {
+      # IPv6 outbound only exists on a VPC function.
+      condition     = !var.ipv6_egress_enabled || length(var.vpc_subnet_ids) > 0
+      error_message = "ipv6_egress_enabled needs vpc_subnet_ids (IPv6 outbound applies only to VPC functions)."
     }
   }
 }

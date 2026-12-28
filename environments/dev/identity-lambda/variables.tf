@@ -118,6 +118,7 @@ variable "dev_ai_auth" {
     allowed_origins          = optional(list(string), [])
     same_site                = optional(string)
     sender                   = optional(string)
+    verification_mail        = optional(string)
     pending_window_seconds   = optional(number)
     code_ttl_seconds         = optional(number)
     max_attempts             = optional(number)
@@ -141,6 +142,11 @@ variable "dev_ai_auth" {
   validation {
     condition     = var.dev_ai_auth.sender == null ? true : contains(["dev", "ses"], var.dev_ai_auth.sender)
     error_message = "dev_ai_auth.sender must be dev or ses."
+  }
+  validation {
+    # null = no key sent, so the app default (text) applies. Any other value must be one of the three formats the app knows.
+    condition     = var.dev_ai_auth.verification_mail == null ? true : contains(["text", "html", "html-image"], var.dev_ai_auth.verification_mail)
+    error_message = "dev_ai_auth.verification_mail must be null, text, html or html-image."
   }
   validation {
     condition     = var.dev_ai_auth.same_site == null ? true : contains(["Lax", "Strict", "None"], var.dev_ai_auth.same_site)
@@ -272,6 +278,12 @@ variable "dev_ai_password_reset" {
 
 variable "disconnect_enabled" {
   description = "PLATFORM_IDENTITY_DISCONNECT_ENABLED. Off by default. Requires dev_ai_auth.enabled (checked in the Lambda precondition)."
+  type        = bool
+  default     = false
+}
+
+variable "document_hub_account_check_enabled" {
+  description = "Document hub account check (RPL-633): sends PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED=true and creates the document-hub alias. Off by default: no key, no alias. Needs dev_ai_auth.enabled and a platform-services build that contains the check."
   type        = bool
   default     = false
 }

@@ -81,7 +81,7 @@ data "aws_iam_policy_document" "publish" {
 data "aws_iam_policy_document" "deploy" {
   for_each = local.services
 
-  source_policy_documents = each.key == "carelog" ? [data.aws_iam_policy_document.deploy_migrate.json, data.aws_iam_policy_document.deploy_db_applied_sha.json] : []
+  source_policy_documents = each.key == "carelog" ? [data.aws_iam_policy_document.deploy_migrate.json, data.aws_iam_policy_document.deploy_db_applied_sha.json] : (var.db_applied_sha_ssm_enabled && contains(["core", "finance"], each.key) ? [data.aws_iam_policy_document.deploy_db_applied_sha_ssm[each.key].json] : [])
 
   statement {
     actions   = ["ecs:DescribeServices"]
@@ -205,6 +205,24 @@ data "aws_iam_policy_document" "deploy_db_applied_sha" {
   statement {
     actions   = ["ssm:GetParameter", "ssm:PutParameter"]
     resources = [local.db_applied_sha_parameter_arn]
+  }
+}
+
+# RPL-636: core and finance get GetParameter only (no PutParameter until a write step exists), each on its own parameter.
+# Added to the boundary only when db_applied_sha_ssm_enabled is true, so the default plan is unchanged.
+locals {
+  db_applied_sha_ssm_arn = {
+    core    = "arn:aws:ssm:${local.region}:${local.acct}:parameter/ranikun/dev/core/db-applied-sha"
+    finance = "arn:aws:ssm:${local.region}:${local.acct}:parameter/ranikun/dev/finance/db-applied-sha"
+  }
+}
+
+data "aws_iam_policy_document" "deploy_db_applied_sha_ssm" {
+  for_each = var.db_applied_sha_ssm_enabled ? toset(["core", "finance"]) : toset([])
+
+  statement {
+    actions   = ["ssm:GetParameter"]
+    resources = [local.db_applied_sha_ssm_arn[each.key]]
   }
 }
 

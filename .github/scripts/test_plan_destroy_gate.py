@@ -72,8 +72,8 @@ def run_has_changes(plan):
 
 
 def dev_files():
-    """Every workflow and action file that belongs to the DEV Terraform path, plus the ECS release workflow."""
-    paths = [CALLERS["shared"], CALLERS["platform"], APPLY, ACTION, WORKFLOWS / "dev-ecs-release.yml"]
+    """Every workflow and action file that belongs to the DEV Terraform path, plus the ECS and Lambda release workflows."""
+    paths = [CALLERS["shared"], CALLERS["platform"], APPLY, ACTION, WORKFLOWS / "dev-ecs-release.yml", WORKFLOWS / "dev-lambda-release.yml"]
     return {p.relative_to(REPO).as_posix(): read(p) for p in paths}
 
 
@@ -600,6 +600,8 @@ class RepositoryWideContractTest(unittest.TestCase):
                 ".github/actions/dev-terraform-plan/action.yml",
                 ".github/workflows/dev-terraform-apply.yml",
                 ".github/workflows/dev-ecs-release.yml",
+                # RPL-647: DEV Lambda release role. Off by default; the gate job stops before any OIDC request.
+                ".github/workflows/dev-lambda-release.yml",
                 # RPL-393: the GitHub settings state role. Each such job must be bound to dev-github-settings (next test).
                 ".github/workflows/dev-github-settings-plan.yml",
                 ".github/workflows/dev-github-settings-apply.yml",

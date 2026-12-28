@@ -39,7 +39,7 @@ variable "permissions_boundary_arn" {
 }
 
 variable "reserved_concurrency" {
-  description = "Owner cap. Must satisfy 2 x value <= db_connection_limit when db_type is postgresql."
+  description = "Owner cap. Must satisfy reserved_concurrency x db_pool_size <= db_connection_limit when db_type is postgresql."
   type        = number
 }
 
@@ -58,6 +58,24 @@ variable "secret_arns" {
   description = "Exact Finance secret ARNs (names under ranikun/dev/finance/). Read grant only."
   type        = set(string)
   default     = []
+}
+
+variable "db_pool_size" {
+  description = "Hikari max pool size per execution environment. Owner value. Must match the Finance app setting (UNKNOWN until checked). reserved_concurrency x this <= db_connection_limit."
+  type        = number
+  default     = null
+}
+
+variable "protected_value_refs" {
+  description = "Location map (Spring property name -> secret ARN or ARN#json-key). Locations only, never values. Each ARN must also be in secret_arns."
+  type        = map(string)
+  default     = {}
+}
+
+variable "secret_kms_key_arn" {
+  description = "Customer-managed KMS key for the Finance secrets, or null for the AWS-managed key."
+  type        = string
+  default     = null
 }
 
 variable "secret_delivery_ready" {
@@ -87,6 +105,12 @@ variable "vpc_security_group_ids" {
   default = []
 }
 
+variable "ipv6_egress_enabled" {
+  description = "Off by default. On: VPC IPv6 outbound and AWS_USE_DUALSTACK_ENDPOINT=true for this product (module switch, docs/product-lambda.md section 12). Needs vpc_subnet_ids and dual-stack subnets."
+  type        = bool
+  default     = false
+}
+
 variable "vpc_execution_policy_arn" {
   description = "Owner-approved managed ENI policy. Required when vpc_subnet_ids is set."
   type        = string
@@ -108,6 +132,21 @@ variable "alias_version" {
 variable "environment" {
   type    = map(string)
   default = {}
+  # DB connection contract: verify-full with the RDS CA path, as query parameters. Value is never shown in errors.
+  validation {
+    # Allowlist, not denylist. Address: jdbc:postgresql://<one host>[:port]/<db>?<query>, host and db names [A-Za-z0-9._-].
+    # Query items: only the six exact (case-sensitive) keys below, each at most once, values [A-Za-z0-9._/-].
+    # sslmode=verify-full and sslrootcert=/var/task/rds-ca.pem are required. Rejects encoding, spaces, ';', '#', repeats, unknown keys.
+    condition = !contains(keys(var.environment), "FINANCE_DB_URL") || (
+      can(regex("^jdbc:postgresql://[A-Za-z0-9._-]+(:[0-9]{1,5})?/[A-Za-z0-9._-]+\\?", lookup(var.environment, "FINANCE_DB_URL", ""))) &&
+      length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) == 2 &&
+      alltrue([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : can(regex("^(sslmode|sslrootcert|connectTimeout|socketTimeout|ApplicationName|currentSchema)=[A-Za-z0-9._/-]+$", p))]) &&
+      alltrue([for k in ["sslmode", "sslrootcert", "connectTimeout", "socketTimeout", "ApplicationName", "currentSchema"] : length([for p in split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]) : p if startswith(p, "${k}=")]) <= 1]) &&
+      contains(split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]), "sslmode=verify-full") &&
+      contains(split("&", split("?", lookup(var.environment, "FINANCE_DB_URL", ""))[length(split("?", lookup(var.environment, "FINANCE_DB_URL", ""))) - 1]), "sslrootcert=/var/task/rds-ca.pem")
+    )
+    error_message = "FINANCE_DB_URL must be jdbc:postgresql://<host>[:port]/<db>?<query> with one host. The query may use only sslmode, sslrootcert, connectTimeout, socketTimeout, ApplicationName, currentSchema (each at most once), with sslmode=verify-full and sslrootcert=/var/task/rds-ca.pem required. The value is not shown."
+  }
 }
 
 variable "log_retention_days" {

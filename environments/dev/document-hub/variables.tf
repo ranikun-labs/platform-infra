@@ -10,6 +10,12 @@ variable "document_hub_function_enabled" {
   default     = false
 }
 
+variable "identity_invoke_enabled" {
+  description = "Let the function role invoke the document-hub alias of the Identity Lambda (account check). Has no effect while the function is off. The boundary must allow the same alias."
+  type        = bool
+  default     = false
+}
+
 variable "aws_region" {
   type    = string
   default = "ap-northeast-2"
@@ -72,7 +78,7 @@ variable "lambda_s3_key" {
 }
 
 variable "lambda_source_code_hash" {
-  description = "Base64 SHA-256 of the zip, so a new build publishes a new version."
+  description = "Base64 SHA-256 of the zip. Used only at first creation: later changes are ignored (the release tool owns the code). Release with scripts/dev-lambda-release/release.sh, roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }
@@ -112,13 +118,13 @@ variable "snap_start_enabled" {
 }
 
 variable "web_alias_version" {
-  description = "Version of the web alias. Null follows the newest version; set an older number to roll back."
+  description = "Version of the web alias. Used only at first creation (null follows the newest version). Later changes are not applied: the release tool owns the alias. Roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }
 
 variable "mcp_alias_version" {
-  description = "Version of the mcp alias. Null follows the newest version; set an older number to roll back."
+  description = "Version of the mcp alias. Used only at first creation (null follows the newest version). Later changes are not applied: the release tool owns the alias. Roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }
@@ -185,4 +191,11 @@ variable "lambda_errors_threshold" {
     condition     = var.lambda_errors_threshold >= 1
     error_message = "lambda_errors_threshold must be at least 1."
   }
+}
+
+# ---- Extra alarms (RPL-633). Off by default: the alarms in alarms.tf are unchanged while this is false.
+variable "document_hub_extra_alarms_enabled" {
+  description = "Create the extra document hub alarms (table SystemErrors per hub operation, function Duration p95) in alarms.tf (RPL-633). Off by default."
+  type        = bool
+  default     = false
 }

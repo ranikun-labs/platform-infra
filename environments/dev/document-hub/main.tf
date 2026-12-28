@@ -1,17 +1,20 @@
 # DEV document hub (RPL-633): one DynamoDB table, and one Lambda with its own role. Its own state key, no change to any other root.
 #
-# Two switches, both off by default:
+# Three switches, all off by default:
 #   document_hub_enabled           false: this root creates nothing, whatever the other values are.
 #                                  true:  the table and its alarms.
 #   document_hub_function_enabled  true (with the first switch): also the role, function, aliases, log group and function alarms.
+#   identity_invoke_enabled        true (with the function): the role may call the Identity account check.
 #
 # The table comes first and stays. Stop the hub with reserved_concurrency = 0 or by turning the function switch off, not with the first
 # switch: once the table exists, turning the first switch off fails the plan (prevent_destroy) instead of deleting documents.
 # Turning the function switch off also deletes its log group.
 #
-# Not here, on purpose: public API routes, any invoke permission (gateway, MCP server), the token check call to Identity, and the
-# permissions boundary. Those are separate changes with their own approval.
+# Not here, on purpose: public API routes, the invoke permission of any caller (gateway, MCP server; the latter is in the
+# platform root), the Identity alias itself (identity-lambda root), and the permissions boundary (release-boundaries root).
 #
+# Code and alias versions belong to the release tool. First creation still needs lambda_s3_bucket, lambda_s3_key and
+# lambda_source_code_hash (base64 SHA-256 of the zip, see variables.tf). Later plans ignore changes to them.
 # modules/product-lambda is not used: it always creates an HTTP API and one alias, and its table grant has no delete.
 
 locals {
@@ -68,6 +71,17 @@ locals {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = ["${local.log_arn}:*"]
+    }]
+  })
+
+  # Account check only. The names are fixed in the identity-lambda root and in the boundary.
+  identity_invoke_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "IdentityAccountCheckInvoke"
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = ["arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:ranikun-platform-dev-identity:document-hub"]
     }]
   })
 }
@@ -144,6 +158,13 @@ resource "aws_iam_role_policy" "logs" {
   policy = local.logs_policy
 }
 
+resource "aws_iam_role_policy" "identity_invoke" {
+  count  = local.function_on == 1 && var.identity_invoke_enabled ? 1 : 0
+  name   = "invoke-identity-account-check"
+  role   = aws_iam_role.document_hub[0].id
+  policy = local.identity_invoke_policy
+}
+
 # ---- Function
 resource "aws_cloudwatch_log_group" "document_hub" {
   count             = local.function_on
@@ -186,6 +207,13 @@ resource "aws_lambda_function" "document_hub" {
       condition     = var.reserved_concurrency != null
       error_message = "reserved_concurrency is an Owner value with no default. Check the account's unreserved pool first."
     }
+
+    # Code belongs to the release tool (scripts/dev-lambda-release in platform-infra's release path), not to this root.
+    # Without this, the next plan after a release would point the function back at the code in the variables.
+    # Environment, role, and reserved concurrency stay managed here.
+    # A change to environment or memory here publishes a new version (publish = true), but no alias moves to it:
+    # the release tool moves web and mcp together at the next release. To stop the hub at once, set reserved_concurrency = 0.
+    ignore_changes = [s3_bucket, s3_key, source_code_hash]
   }
 
   depends_on = [
@@ -196,11 +224,17 @@ resource "aws_lambda_function" "document_hub" {
   ]
 }
 
-# The aliases separate callers (browser traffic, MCP server) and roll back on their own. Both use the same role, so what the mcp
+# The aliases separate callers (browser traffic, MCP server). The release tool moves and rolls back both together, never one alone. Both use the same role, so what the mcp
 # alias may do is decided by the application, and who may invoke it by the caller's own policy.
 resource "aws_lambda_alias" "document_hub" {
   for_each         = local.function_on == 1 ? local.aliases : {}
   name             = each.key
   function_name    = aws_lambda_function.document_hub[0].function_name
   function_version = coalesce(each.value, aws_lambda_function.document_hub[0].version)
+
+  # The release tool moves web and mcp between published versions. A plan must not move them back.
+  # Pinning a version through web_alias_version or mcp_alias_version is not applied after this change; use the release tool's rollback.
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }

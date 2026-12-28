@@ -2,8 +2,22 @@
 
 ## 목적
 - Core(platform-core identity)의 DEV DB에 마이그레이션을 적용하기 전에 현재 상태를 읽기 전용으로 확인한다.
-- 확인 내용: Flyway 이력(`identity.flyway_schema_history`)의 버전·성공 여부·checksum, 서버 버전, `lock_timeout`·`statement_timeout`, `identity.platform_accounts` 행 수 `count(*)`.
-- 결과는 CloudWatch 로그로만 남는다. 행 값·개인정보는 출력하지 않는다.
+- 기본 범위 `narrow` (Owner 승인 범위): Flyway 이력(`identity.flyway_schema_history`)의 `version`·`success`·`checksum`과 `identity.platform_accounts`의 상태별 개수(허용 밖 값은 `기타`)만 조회한다.
+- `wide` (명시 선택, 승인 범위 밖): `narrow`의 두 조회에 확장 조회를 더한다. 확장 조회는 설정 값, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·잠금 집계를 읽는다.
+- 출력하지 않는 것: pid, 사용자 이름, 접속 주소, 질의 원문, 행 값, 계정 식별 값.
+- 결과는 CloudWatch 로그로만 남는다.
+
+## 조회 범위 (RPL-548, `core_db_readonly_check_scope`)
+- Owner 승인: "적용된 Migration 이력과 계정 상태별 집계만 조회한다." DB 쓰기, Migration, 신규 권한 부여, AWS Apply는 이 승인에 없다.
+- `narrow` (기본값): 승인된 두 조회만 한다.
+  - `identity.flyway_schema_history`의 `version`, `success`, `checksum`, `installed_rank` 열 (최근 20행).
+  - `identity.platform_accounts`의 `status` 열을 상태별로 센다 (허용 밖 값은 `기타`). 행 값과 계정 식별 값은 읽지도 출력하지도 않는다.
+  - 그 밖의 카탈로그·활동 정보는 읽지 않는다: 설정 값(`SHOW`), 열·제약 존재(`pg_attribute`·`pg_constraint`), `shared_signup`, 세션(`pg_stat_activity`), 잠금(`pg_locks`), 총 행 수(`platform_accounts_count`).
+  - 권한 게이트(아래 3단계)는 두 범위 모두에서 그대로 실행한다. 게이트는 점검이 아니라 안전장치이므로 줄이지 않는다.
+- `wide`: `narrow`에 더해 설정 값, 총 행 수, 열·제약·`shared_signup` 존재 여부, 현재 DB의 세션·열린 트랜잭션 집계(`pg_stat_activity`), 잠금 집계(`pg_locks`)를 읽는다. RPL-548 이전 점검의 출력 항목을 모두 포함한다. 별도 Owner 승인이 필요한 범위다.
+- 잘못된 값(`narrow`·`wide` 외)은 plan 단계에서 거부한다.
+- 점검 자체를 켜는 `core_db_readonly_check_enabled`의 기본값 `false`는 바뀌지 않는다. 꺼져 있으면 두 범위 모두 리소스 0개다.
+- 두 범위의 SQL은 같은 게이트 뒤에 붙는다. `wide` SQL은 `narrow` SQL에 확장 블록을 덧붙인 것이라 `narrow`가 항상 앞부분이다.
 
 ## 이번 변경으로 생기는 것
 - 기본값(`core_db_readonly_check_enabled = false`)에서는 리소스 0개이다. 비밀번호 저장소(SSM)는 Terraform이 만들지도 읽지도 않는다. 병합만으로는 AWS 리소스가 생기지 않는다.
@@ -11,7 +25,7 @@
 - Terraform 코드와 mock 테스트만 추가한다. 이 변경으로 plan/apply를 실행하지 않았다.
 
 ## 리소스 (enabled = true 일 때)
-예상 Plan (create 8개, 기존 리소스 변경 0 가정):
+예상 Plan (create 9개, 기존 리소스 변경 0 가정):
 
 | 주소 | action |
 |---|---|
@@ -56,7 +70,10 @@
    - `identity` 테이블에 INSERT, UPDATE, DELETE, TRUNCATE 권한이 있다 (`has_table_privilege`), 또는 컬럼 INSERT·UPDATE 권한이 있다 (`has_any_column_privilege`).
    - 세션 사용자가 `identity` 스키마 또는 `identity` 테이블의 소유자다 (`nspowner`, `relowner`). 소유자는 자기 권한을 REVOKE해도 다시 GRANT할 수 있으므로 직접 소유를 막는다.
    - 멤버십이 0개이므로 도달 가능한 Role이 없다. Role 도달성(`pg_has_role`)과 ACL 순회는 쓰지 않는다. PUBLIC에 부여된 쓰기 권한은 `has_*_privilege`가 이미 포함한다.
-4. **점검 문장** (게이트 통과 후): `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다. 서버 버전, 설정 값, Flyway 이력(최근 20행), `platform_accounts` 행 수 1개만 출력한다. `COMMIT`으로 끝난다.
+4. **점검 문장** (게이트 통과 후, 범위에 따라 다름):
+   - 두 범위 공통: `SET LOCAL`로 `lock_timeout` 3초, `statement_timeout` 30초를 건다 (이미 있던 값, RPL-548에서 바꾸지 않음). Flyway 이력(최근 20행)과 상태별 개수를 출력한다. `COMMIT`으로 끝난다.
+   - `wide`에만 추가: 서버 버전·설정 값 출력, `platform_accounts` 총 행 수, 열·제약·`shared_signup` 존재 여부(카탈로그만), 현재 DB 세션·잠금 집계.
+   - 질의 원문·사용자 이름·접속 주소·pid·계정 식별 값은 출력하지 않는다.
 
 ### 게이트 반례 재현 (실제 PostgreSQL 16)
 - 스크립트: `environments/dev/release/platform/tests/core-db-gate-repro.sh`. 임시 PostgreSQL 16 클러스터를 띄우고 `.tf`의 실제 세션 SQL을 읽어 사용자 이름만 바꿔 실행한다. CI에 연결하지 않는다 (수동 실행).
@@ -84,14 +101,21 @@
    ALTER ROLE core_readonly SET default_transaction_read_only = on;
    GRANT CONNECT ON DATABASE <db_name> TO core_readonly;
    GRANT USAGE ON SCHEMA identity TO core_readonly;
-   GRANT SELECT ON identity.flyway_schema_history, identity.platform_accounts TO core_readonly;
+   GRANT SELECT (version, success, checksum, installed_rank) ON identity.flyway_schema_history TO core_readonly;
+   GRANT SELECT (status) ON identity.platform_accounts TO core_readonly;
    ```
    - 쓰기·DDL·다른 스키마 권한이 없어야 한다. 게이트가 이를 다시 확인한다. 적용 후 `\dn+`, `\dp identity.*`로 확인한다 (NOT_RUN).
-2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 8개 리소스만 생긴다. SSM 파라미터는 1단계에서 이미 있어야 한다.
+2. **release/platform Plan·Owner Apply**: `core_db_readonly_check_enabled = true`와 입력값으로 plan을 만들고 Owner가 apply한다 (Owner Apply Gate). 위 9개 리소스만 생긴다. SSM 파라미터는 1단계에서 이미 있어야 한다.
 3. **shared 루트에서 DB 인바운드 연결**: DB 보안그룹의 인바운드는 `environments/dev/shared`의 `database_ingress_security_group_ids` 맵이 소유한다. 2단계에서 나온 점검 SG ID(`core_db_readonly_check_security_group_id`)를 그 맵에 추가하는 별도 변경을 Owner가 승인한다. 이 루트는 DB 인바운드를 만들지 않는다.
 4. **별도 Owner 승인 후 RunTask**: 위 세 단계가 끝난 뒤에만 수동으로 점검 태스크를 실행한다.
 
 점검 후 비활성으로 되돌릴지는 Owner가 정한다. 유지 시 비용은 로그 저장뿐이다.
+- 되돌리기 순서 (Owner 승인 후 Core DB 관리자가 DB를 바꾼다):
+  1. 점검 사용자의 권한을 회수한다: 대상 DB에서 `REVOKE SELECT (version, success, checksum, installed_rank) ON identity.flyway_schema_history FROM core_readonly;`, `REVOKE SELECT (status) ON identity.platform_accounts FROM core_readonly;`, `REVOKE USAGE ON SCHEMA identity FROM core_readonly;`, `REVOKE CONNECT ON DATABASE <db_name> FROM core_readonly;`. 또는 대상 DB에서 `DROP OWNED BY core_readonly;`로 한 번에 정리한다 (권한이 남아 있으면 `DROP ROLE`이 거부된다).
+  2. 점검 사용자를 `LOGIN` 제거 또는 `DROP ROLE core_readonly;`로 없앤다. 다른 DB에 권한이 있으면 그 DB에서도 1번을 먼저 한다.
+  3. shared 루트의 DB 인바운드 규칙을 제거한다 (별도 Owner 승인).
+  4. `core_db_readonly_check_enabled = false`로 plan과 Owner apply한다. 9개 리소스가 삭제된다 (로그 그룹 삭제 시 로그도 함께 지워진다).
+  5. 태스크 정의 개정본은 `skip_destroy = true` 때문에 남는다. 등록 해제는 수동 작업이며 Owner가 정한다.
 
 ## 네트워크 (공인 IP 서브넷 + 전용 보안그룹, 인바운드 0)
 - 기존 서비스와 같은 방식이다. 태스크는 **공인 IP 서브넷**에서 `assignPublicIp=ENABLED`로 실행한다. 서브넷 ID는 RunTask 때 넘긴다 (입력 `subnet_ids`, 값은 운영 레포 변수).
@@ -110,12 +134,12 @@
   aws ecs run-task --cluster <DEV_CLUSTER> --task-definition dev-core-db-readonly-check --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[<PUBLIC_SUBNET_IDS>],securityGroups=[<CORE_DB_CHECK_SG>],assignPublicIp=ENABLED}"
   ```
-- 결과: `aws logs tail /ecs/dev-core-db-readonly-check --since 30m`. 종료 코드가 0인지 `describe-tasks`로 확인한다.
+- 결과: RunTask 출력의 태스크 ARN 마지막 값을 `<TASK_ID>`로 두고 `aws logs get-log-events --log-group-name /ecs/dev-core-db-readonly-check --log-stream-name psql/core-db-readonly-check/<TASK_ID>`로 읽는다 (`awslogs-stream-prefix`=`psql`, 컨테이너 이름=`core-db-readonly-check`). 종료 코드가 0인지 `describe-tasks`로 확인한다.
 - 실행자 권한 초안 (이 PR은 적용하지 않음, Owner 검토 필요):
   - `ecs:RunTask` (task definition `dev-core-db-readonly-check:*`, cluster ARN, `ecs:cluster` 조건)
   - `ecs:DescribeTasks` (`task/<cluster>/*`, `ecs:cluster` 조건)
   - `iam:PassRole` (`dev-core-db-readonly-check-execution` 역할 ARN, `iam:PassedToService = ecs-tasks.amazonaws.com`)
-  - 로그 읽기(`logs:GetLogEvents`, `/ecs/dev-core-db-readonly-check`)는 별도 검토한다.
+  - `logs:GetLogEvents` (`/ecs/dev-core-db-readonly-check` 로그 그룹의 스트림, `get-log-events` 사용). `aws logs tail`은 `logs:FilterLogEvents`가 필요해서 쓰지 않는다.
 
 ## 실패·중단 조건 (하나라도 해당하면 중단하고 보고)
 - 태스크 시작 실패 (시크릿 접근 거부, KMS 거부, 이미지 pull 실패): 실행 역할·시크릿 이름·KMS 키 권한·서브넷 경로를 확인한다. 같은 방식으로 재시도하지 않는다.
@@ -140,6 +164,14 @@
 - 실행 비용: Fargate 과금 (초 단위). 256 CPU / 512 MiB 기준 us-east-1 목록 가격으로 약 0.0000034 USD/초, 60초 1회 실행 시 약 0.0002 USD 수준 (추정). 리전·플랫폼별 단가는 UNKNOWN.
 - 이미지 pull·데이터 전송 비용: 공인 IP 경로 기준 (단가 UNKNOWN).
 
+## 필요한 DB 권한 (RPL-548)
+- 게이트가 읽는 카탈로그: `pg_roles`, `pg_auth_members`, `pg_namespace`, `pg_class`, `has_schema_privilege`·`has_database_privilege`·`has_table_privilege`·`has_any_column_privilege`. 권한 부여가 필요 없다.
+- `narrow`가 읽는 열: flyway `version`, `success`, `checksum`, `installed_rank`(`ORDER BY`에 쓰임), `platform_accounts.status`. 이 열들에만 `SELECT`를 준다 (Apply 순서 1단계 예시의 열 단위 `GRANT`). 이 PR은 권한을 만들지 않는다. 사용자 생성과 `GRANT`는 Owner 승인 후 Core DB 관리자가 한다.
+- 신규 부여는 점검 사용자 1개에 대한 CONNECT, `identity` 스키마 USAGE, 위 열들의 SELECT다 (테이블 전체 SELECT가 아니다). `pg_monitor`·`pg_read_all_stats`는 주지 않는다 (게이트가 실패한다).
+- `pg_stat_activity`와 `pg_locks`는 모든 역할이 읽는다. `pg_monitor`·`pg_read_all_stats`는 요구하지 않는다. 역할 멤버십이라 게이트(멤버십 0개)가 실패하므로 부여하면 안 된다.
+- 다른 역할 세션의 `state`, `xact_start`, `backend_type`은 권한이 없으면 NULL로 가려진다. `usename`과 `datname`은 보인다. 이 점을 이용해 가려진 세션을 `unreadable_sessions`로 센다.
+- `shared_signup`과 `version`·`dev_ai_access`·CHECK는 카탈로그(`pg_attribute`·`pg_constraint`·`pg_class`)만 읽는다. SELECT 권한이 필요 없다.
+
 ## 알려진 한계 (PR Known limitations)
 - 실행 role boundary 없음: 실행 역할의 permissions boundary는 기본 null이다 (UNKNOWN). 실행 역할 정책은 시크릿 1개 읽기와 이 점검 로그 쓰기만 허용한다.
 - 점검 전용 boundary 분리를 제안한다 (Owner 결정): enabled 시 필수로 두고 `carelog` migrate 방식을 따른다. 비용은 0이다 (IAM 정책). `release-boundaries`를 관리자 로컬 apply로 만들어야 한다.
@@ -151,11 +183,19 @@
 - CA 번들은 실행 때마다 받으며 고정 해시가 없다. 이미지의 CA 존재는 UNKNOWN이다.
 - KMS 사용 여부는 UNKNOWN이다. KMS 문장의 내용은 mock으로 검증할 수 없었다 (구문만 validate 통과).
 - 게이트는 `pg_auth_members`로 멤버십 0개를 요구하므로 Role 이름(`rds_superuser`)에 의존하지 않는다.
+- 다른 역할의 세션은 상태·트랜잭션 시작 시각이 가려진다. 그 수는 `unreadable_sessions`로 따로 출력하고, 보이는 세션이 없을 때 최댓값 자리에 `확인 불가`로 출력한다. 0과 같은 뜻이 아니다.
+- `pg_locks`의 `virtualxid`에는 데이터베이스 정보가 없어 클러스터 전체 값이다. 트랜잭션이 있는 백엔드마다 1개를 잡으므로 실행 중인 문장과 자동 청소(autovacuum) 작업도 포함될 수 있다. 열린 트랜잭션 수와 같지 않고 상한값이다. 경과 시간은 알 수 없다. 이 환경에서 autovacuum 실행은 관찰하지 않았다 (UNKNOWN).
+- 좁은 범위(`narrow`)는 총 행 수(`platform_accounts_count`)를 출력하지 않는다. 상태별 개수의 합으로 대체한다.
+- 좁은 범위도 게이트가 카탈로그를 읽는다. 게이트를 줄이면 안전이 약해지므로 이 읽기는 남긴다 (권한 게이트 유지).
+- 잠금 대기(`waiting`)가 0보다 큰 경우는 이 시험에서 재현하지 않았다 (NOT_RUN).
+- 열린 트랜잭션 집계는 점검 순간의 스냅샷이다. 60초 기준은 고정값이다.
 
 ## 검증 (이 PR)
-- `terraform fmt -check -recursive`: 통과.
-- `terraform init -backend=false`, `terraform validate`: 통과.
-- `terraform test` (mock provider, AWS 호출 없음): 18 passed (contract 4 + check 14). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
-- 게이트 반례 재현 (실제 PostgreSQL 16.15, 로컬 임시 클러스터): 위 결과 8개 시나리오 모두 기대와 일치 (mismatches 0). 이 PR은 게이트 SQL을 바꾸지 않아 재실행하지 않았다 (NOT_RUN, 이전 PR #81 결과 유지).
+- 이전 PR 기록 (RPL-548 이전 HEAD, 이 문단의 숫자는 현재 HEAD 결과가 아님): `terraform fmt -check -recursive` 통과, `terraform init -backend=false`·`terraform validate` 통과, `terraform test` 18 passed (contract 4 + check 14). 게이트·READ ONLY 트랜잭션은 SQL 문자열과 순서를 확인한다 (실행은 아님).
+- RPL-548 (현재 HEAD): `readonly_report_queries` 시험 추가 (문자열, 현재 DB 한정, pg_locks, 권한 없음, 출력 금지 항목, HCL 안전 문자). 이 환경에는 terraform 바이너리가 없어 fmt·validate·test는 이 HEAD에서 NOT_RUN이다. 현재 HEAD의 CI 결과는 PR 체크에서 확인한다.
+- 반례 재현 (실제 PostgreSQL 16, 로컬 임시 클러스터, `tests/core-db-gate-repro.sh`, RPL-548 HEAD에서 실행): 게이트 시나리오 8개, 상태 3개(V1만·V4-V6·CHECK 없이 허용 밖 값), 다른 역할만 트랜잭션을 연 상태(P1), 다른 역할이 `platform_accounts`를 읽고 연 상태(P2, `AccessShareLock` 1개 확인), 같은 역할 세션 보임·60초 경과(P3 두 시점) 모두 기대와 일치 (15개 확인, mismatches 0). 같은 스크립트를 수정 전 SQL(HEAD 기준)에 넣으면 상태 3개와 P1·P2·P3 항목이 실패한다 (출력 헤더 이름이 달라 실패함. 수정 전 값 자체는 실행으로 확인하지 않았고, SQL 분석상 다른 역할 세션은 0과 없음으로 보인다). 게이트 DO 블록은 바꾸지 않았다.
 - 인바운드 0과 서비스·스케줄 0은 정적 확인이다. 파일에 `aws_vpc_security_group_ingress_rule`, `aws_security_group_rule`, `aws_ecs_service`, `aws_scheduler_schedule`, EventBridge 리소스가 없다.
+- RPL-548 범위 분리 (이 HEAD): `narrow`가 기본이고 `wide`는 명시 선택이다. tftest에 기본값 단언, narrow의 승인 두 조회만 있음 단언, wide의 기존 조회 유지와 `pid IS DISTINCT FROM pg_backend_pid()` 4곳 단언, 잘못된 범위 거부, 기본 꺼짐에서 wide여도 리소스 0개 단언을 추가했다.
+- `terraform fmt`·`validate`·`test`: 이 환경에 terraform 바이너리가 없어 NOT_RUN이다 (설치하지 않음). CI 체크에서 확인한다.
+- `tests/core-db-gate-repro.sh` (로컬 PostgreSQL 16, 임시 클러스터, RPL-548 이 HEAD): 게이트 8개 시나리오 기대와 일치, narrow 출력이 승인 두 조회 결과만 보여줌, wide 상태·세션·잠금 시나리오 전부 일치 (mismatches 0).
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.

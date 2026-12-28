@@ -54,6 +54,10 @@ variables {
   secret_arns               = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"]
   secret_delivery_ready     = true
   route_path_prefix         = "/finance/"
+  db_pool_size              = 2
+  vpc_subnet_ids            = ["subnet-0aaa1111"]
+  vpc_security_group_ids    = ["sg-0bbb2222"]
+  vpc_execution_policy_arn  = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
   route_keys                = ["GET /finance/journals/{journalId}", "POST /finance/journals/{journalId}/delete"]
   gateway_role_arn          = "arn:aws:iam::111122223333:role/ranikun-platform-dev-gateway"
 }
@@ -103,8 +107,8 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "SnapStart must be off by default."
   }
   assert {
-    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
-    error_message = "Default must be non-VPC (no vpc_config)."
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 1 && contains(aws_lambda_function.this[0].vpc_config[0].subnet_ids, "subnet-0aaa1111")
+    error_message = "PostgreSQL stack must attach the VPC subnets (Aurora is private)."
   }
   assert {
     condition     = aws_lambda_alias.live[0].name == "live" && length(aws_lambda_permission.api) == 2 && alltrue([for p in aws_lambda_permission.api : p.qualifier == "live"])
@@ -131,8 +135,8 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "The execution role must carry the existing dev-boundary."
   }
   assert {
-    condition     = length(aws_iam_role_policy.dynamodb) == 0 && length(aws_iam_role_policy_attachment.vpc) == 0
-    error_message = "DynamoDB grants and the VPC managed policy stay off unless configured."
+    condition     = length(aws_iam_role_policy.dynamodb) == 0 && length(aws_iam_role_policy_attachment.vpc) == 1
+    error_message = "No DynamoDB grant without a table ARN; the VPC managed policy is attached once, from vpc_execution_policy_arn."
   }
   assert {
     condition     = strcontains(output.gateway_invoke_policy_json, "execute-api:Invoke") && strcontains(output.gateway_invoke_policy_json, "arn:aws:execute-api:ap-northeast-2:111122223333:abc123/$default/GET/finance/journals/*\"") && strcontains(output.gateway_invoke_policy_json, "/$default/POST/finance/journals/*/delete\"") && !strcontains(output.gateway_invoke_policy_json, "{journalId}") && !strcontains(output.gateway_invoke_policy_json, "\"*\"")
@@ -178,9 +182,8 @@ run "vpc_without_owner_policy_is_rejected" {
   command = plan
 
   variables {
-    enabled                = true
-    vpc_subnet_ids         = ["subnet-0aaa1111"]
-    vpc_security_group_ids = ["sg-0bbb2222"]
+    enabled                  = true
+    vpc_execution_policy_arn = null
   }
 
   expect_failures = [aws_lambda_function.this]
@@ -206,10 +209,22 @@ run "environment_name_not_on_allowlist_is_rejected" {
   variables {
     enabled                  = true
     environment_allowed_keys = ["FINANCE_DB_URL"]
-    environment              = { ENCRYPTION_KEY = "x" }
+    environment              = { FINANCE_UNLISTED_SETTING = "x" }
   }
 
   expect_failures = [aws_lambda_function.this]
+}
+
+run "encryption_key_name_is_rejected_by_name_check" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_URL"]
+    environment              = { ENCRYPTION_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
 }
 
 run "database_url_with_credentials_is_rejected_when_not_allowlisted" {
@@ -533,4 +548,725 @@ run "pwd_param_is_rejected" {
   }
 
   expect_failures = [var.environment]
+}
+
+# RPL-643 secret and Aurora wiring. Protected values are locations (ARN or ARN#key), never values.
+run "protected_refs_and_pool_reach_the_environment" {
+  command = apply
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf#password"
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE == "2" && aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE == "0" && aws_lambda_function.this[0].environment[0].variables.SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT == "60000"
+    error_message = "Pool size comes from db_pool_size; minimum idle is 0 so an idle instance holds no connection."
+  }
+  assert {
+    condition     = jsondecode(aws_lambda_function.this[0].environment[0].variables.APP_PROTECTED_VALUE_REFS)["spring.datasource.password"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf#password"
+    error_message = "APP_PROTECTED_VALUE_REFS must carry the location map exactly."
+  }
+}
+
+run "kms_decrypt_only_on_the_exact_key_via_secrets_manager" {
+  command = apply
+
+  variables {
+    enabled            = true
+    secret_kms_key_arn = "arn:aws:kms:ap-northeast-2:111122223333:key/1a2b3c4d-1111-2222-3333-444455556666"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.secrets[0].policy, "kms:Decrypt") && strcontains(aws_iam_role_policy.secrets[0].policy, "key/1a2b3c4d-1111-2222-3333-444455556666") && strcontains(aws_iam_role_policy.secrets[0].policy, "kms:ViaService") && strcontains(aws_iam_role_policy.secrets[0].policy, "secretsmanager.ap-northeast-2.amazonaws.com")
+    error_message = "KMS grant must be Decrypt on the exact key, conditioned on Secrets Manager in this region."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "\"*\"") && !strcontains(aws_iam_role_policy.secrets[0].policy, "\"Resource\":\"*\"")
+    error_message = "Secrets and KMS policy must not contain a wildcard resource."
+  }
+}
+
+run "kms_key_in_other_region_is_rejected" {
+  command = plan
+
+  variables {
+    enabled            = true
+    secret_kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/1a2b3c4d-1111-2222-3333-444455556666"
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "kms_alias_is_rejected" {
+  command = plan
+
+  variables {
+    enabled            = true
+    secret_kms_key_arn = "arn:aws:kms:ap-northeast-2:111122223333:alias/finance-secrets"
+  }
+
+  expect_failures = [var.secret_kms_key_arn]
+}
+
+run "pool_over_budget_is_rejected" {
+  command = plan
+
+  variables {
+    enabled              = true
+    reserved_concurrency = 10
+    db_pool_size         = 3
+    db_connection_limit  = 20
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "pool_size_out_of_range_is_rejected" {
+  command = plan
+
+  variables {
+    enabled      = true
+    db_pool_size = 11
+  }
+
+  expect_failures = [var.db_pool_size]
+}
+
+run "postgresql_without_pool_size_is_rejected" {
+  command = plan
+
+  variables {
+    enabled      = true
+    db_pool_size = null
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "postgresql_without_vpc_is_rejected" {
+  command = plan
+
+  variables {
+    enabled        = true
+    vpc_subnet_ids = []
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "protected_ref_not_in_secret_arns_is_rejected" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf#password"
+    }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "protected_ref_with_other_product_prefix_is_rejected" {
+  command = plan
+
+  variables {
+    enabled     = true
+    secret_arns = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf"]
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/carelog/db-AbCdEf#password"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "protected_ref_with_wildcard_is_rejected" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/*"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_ref_with_dot_dot_is_rejected" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/../carelog/db-AbCdEf#password"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_ref_property_name_is_rejected" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "Bad Key!" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "generated_name_in_environment_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["APP_PROTECTED_VALUE_REFS"]
+    environment              = { APP_PROTECTED_VALUE_REFS = "x" }
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf#password"
+    }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: reserved environment names are rejected even when no protected refs are set (red before fix).
+run "reserved_name_without_refs_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["APP_PROTECTED_VALUE_REFS"]
+    environment              = { APP_PROTECTED_VALUE_REFS = "x" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: pool names are reserved for every db_type, not only postgresql.
+run "reserved_pool_name_on_non_postgresql_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    environment_allowed_keys = ["SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE"]
+    environment              = { SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = "5" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Review round 1: DynamoDB path has no VPC and no Hikari settings.
+run "dynamodb_path_is_non_vpc_without_hikari_env" {
+  command = apply
+
+  variables {
+    enabled                  = true
+    db_type                  = "dynamodb"
+    db_pool_size             = null
+    dynamodb_table_arns      = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/finance-dev-ledger"]
+    vpc_subnet_ids           = []
+    vpc_security_group_ids   = []
+    vpc_execution_policy_arn = null
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
+    error_message = "DynamoDB path must not attach a VPC."
+  }
+  assert {
+    condition     = length(try(aws_lambda_function.this[0].environment[0].variables, {})) == 0
+    error_message = "DynamoDB path must not generate Hikari or protected-value environment names."
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.dynamodb) == 1
+    error_message = "DynamoDB path must grant table access once."
+  }
+}
+
+# Review round 1: no database path is non-VPC and generates no environment names.
+run "none_path_is_non_vpc_and_generates_nothing" {
+  command = apply
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    db_pool_size             = null
+    vpc_subnet_ids           = []
+    vpc_security_group_ids   = []
+    vpc_execution_policy_arn = null
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.this[0].vpc_config) == 0
+    error_message = "No-database path must not attach a VPC."
+  }
+  assert {
+    condition     = length(try(aws_lambda_function.this[0].environment[0].variables, {})) == 0
+    error_message = "No-database path must generate no environment names."
+  }
+}
+
+# Round 2: credential-like names must be refused as plain environment even when on the allowlist.
+run "gateway_secret_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["GATEWAY_INTERNAL_SECRET"]
+    environment              = { GATEWAY_INTERNAL_SECRET = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "trusted_context_secret_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET"]
+    environment              = { FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "jwt_key_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["JWT_KEY"]
+    environment              = { JWT_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "jwt_signing_key_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["JWT_SIGNING_KEY"]
+    environment              = { JWT_SIGNING_KEY = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "db_password_name_as_plain_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["FINANCE_DB_PASSWORD"]
+    environment              = { FINANCE_DB_PASSWORD = "x" }
+  }
+
+  expect_failures = [var.environment]
+}
+
+# RPL-636: SSM protected-value references. Accepted forms get one exact read grant; the rest are refused.
+run "ssm_reference_grants_only_the_named_parameter" {
+  command = apply
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-password"
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"]) == 1 && toset([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Resource) == toset(["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/db-password"])
+    error_message = "The SSM read grant must name exactly the referenced parameter ARN."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Action == toset(["ssm:GetParameters"]) || [for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"][0].Action == ["ssm:GetParameters"]
+    error_message = "The SSM grant must be ssm:GetParameters only."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "PutParameter") && !strcontains(aws_iam_role_policy.secrets[0].policy, "DeleteParameter") && !strcontains(aws_iam_role_policy.secrets[0].policy, "GetParametersByPath") && !strcontains(aws_iam_role_policy.secrets[0].policy, "\"ssm:GetParameter\"") && !strcontains(aws_iam_role_policy.secrets[0].policy, "parameter/ranikun/dev/finance/*")
+    error_message = "No Put, Delete, GetParametersByPath, singular GetParameter, or path wildcard may appear in the policy."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.secrets[0].policy, "kms:EncryptionContext:PARAMETER_ARN") && strcontains(aws_iam_role_policy.secrets[0].policy, "ssm.ap-northeast-2.amazonaws.com")
+    error_message = "KMS decrypt for the SSM key must be limited to SSM in this region and to the parameter's encryption context."
+  }
+}
+
+run "mixed_references_keep_both_grants" {
+  command = apply
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf#password"
+      "app.feature.flag"           = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadOwnProductSecretsOnly"]) == 1 && length([for s in jsondecode(aws_iam_role_policy.secrets[0].policy).Statement : s if s.Sid == "ReadReferencedSsmParameters"]) == 1
+    error_message = "A mixed reference set must keep the Secrets Manager read grant and add the SSM grant."
+  }
+}
+
+run "ssm_only_references_create_the_policy_without_secret_arns" {
+  command = apply
+
+  variables {
+    enabled     = true
+    db_type     = "none"
+    secret_arns = []
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.secrets) == 1 && !strcontains(aws_iam_role_policy.secrets[0].policy, "secretsmanager:GetSecretValue")
+    error_message = "SSM-only references must create the policy and must not grant any Secrets Manager read."
+  }
+}
+
+run "no_ssm_reference_keeps_the_policy_free_of_ssm" {
+  command = apply
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.secrets[0].policy, "ssm:") && !strcontains(aws_iam_role_policy.secrets[0].policy, "PARAMETER_ARN")
+    error_message = "Without SSM references the secrets policy must contain no SSM statement."
+  }
+}
+
+run "reject_ssm_other_product_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/carelog/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_environment_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/prod/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_account" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_other_region" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:us-east-1:111122223333:parameter/ranikun/dev/finance/flag"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+run "reject_ssm_wildcard" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/*"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_json_key_suffix" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag#key"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_dot_dot" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/../carelog/flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_double_slash" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance//flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_question_mark" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/finance/flag?x"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "reject_ssm_unprefixed_path" {
+  command = plan
+
+  variables {
+    enabled = true
+    protected_value_refs = {
+      "app.feature.flag" = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/other/flag"
+    }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+# ---- Review fix (RPL-636 #149, before-enable): connection-changing protected names are rejected. Password attributes pass.
+run "protected_name_datasource_url_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.url" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_hikari_variant_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.DataSource.hikari_maximum-pool-size" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_driver_variant_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.driver-class-name" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_name_username_is_rejected" {
+  command = plan
+
+  variables {
+    protected_value_refs = { "spring.datasource.username" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [var.protected_value_refs]
+}
+
+run "protected_password_name_is_accepted" {
+  command = plan
+
+  variables {
+    enabled              = true
+    protected_value_refs = { "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.APP_PROTECTED_VALUE_REFS != null
+    error_message = "A password attribute name must stay allowed."
+  }
+}
+
+# ---- Review fix: db_type none must not carry DB-shaped environment names or DB-shaped protected names.
+run "db_type_none_with_datasource_env_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    db_type                  = "none"
+    db_pool_size             = null
+    environment_allowed_keys = ["SPRING_DATASOURCE_URL"]
+    environment              = { SPRING_DATASOURCE_URL = "jdbc:postgresql://db.example.internal:5432/app?sslmode=verify-full" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "db_type_none_with_password_ref_is_rejected" {
+  command = plan
+
+  variables {
+    enabled              = true
+    db_type              = "none"
+    db_pool_size         = null
+    protected_value_refs = { "spring.datasource.password" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:ranikun/dev/finance/db-AbCdEf" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# ---- Review fix: KMS key must be in this account (region was already checked).
+run "secret_kms_key_in_other_account_is_rejected" {
+  command = plan
+
+  variables {
+    enabled            = true
+    secret_kms_key_arn = "arn:aws:kms:ap-northeast-2:999999999999:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  expect_failures = [aws_iam_role_policy.secrets]
+}
+
+# ---- Review fix: pool size must be a whole number.
+run "db_pool_size_fraction_is_rejected" {
+  command = plan
+
+  variables {
+    enabled      = true
+    db_pool_size = 2.5
+  }
+
+  expect_failures = [var.db_pool_size]
+}
+
+# RPL-636 IPv6 outbound switch (default off). Default-off run asserts no new argument and no new environment name.
+run "ipv6_default_off_adds_nothing" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].vpc_config[0].ipv6_allowed_for_dual_stack != true
+    error_message = "Default off must not set ipv6_allowed_for_dual_stack."
+  }
+
+  assert {
+    condition     = lookup(aws_lambda_function.this[0].environment[0].variables, "AWS_USE_DUALSTACK_ENDPOINT", null) == null
+    error_message = "Default off must not set AWS_USE_DUALSTACK_ENDPOINT."
+  }
+}
+
+# Both settings together: the VPC argument and the SDK dual-stack name appear as a pair.
+run "ipv6_on_sets_vpc_argument_and_dualstack_env" {
+  command = plan
+
+  variables {
+    enabled             = true
+    ipv6_egress_enabled = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].vpc_config[0].ipv6_allowed_for_dual_stack == true
+    error_message = "ipv6_egress_enabled must set vpc_config.ipv6_allowed_for_dual_stack = true."
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].environment[0].variables.AWS_USE_DUALSTACK_ENDPOINT == "true"
+    error_message = "ipv6_egress_enabled must set AWS_USE_DUALSTACK_ENDPOINT = \"true\"."
+  }
+}
+
+# No VPC subnets: IPv6 outbound is refused (only VPC functions have it).
+run "ipv6_on_without_vpc_is_rejected" {
+  command = plan
+
+  variables {
+    enabled             = true
+    ipv6_egress_enabled = true
+    db_type             = "none"
+    vpc_subnet_ids      = []
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# A product value cannot replace the module-owned dual-stack name, even with the switch on.
+run "ipv6_env_name_override_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    ipv6_egress_enabled      = true
+    environment_allowed_keys = ["AWS_USE_DUALSTACK_ENDPOINT"]
+    environment              = { AWS_USE_DUALSTACK_ENDPOINT = "false" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+# Default off also rejects a product value of the same name (reserved name, not a silent override).
+run "ipv6_env_name_without_switch_is_rejected" {
+  command = plan
+
+  variables {
+    enabled                  = true
+    environment_allowed_keys = ["AWS_USE_DUALSTACK_ENDPOINT"]
+    environment              = { AWS_USE_DUALSTACK_ENDPOINT = "true" }
+  }
+
+  expect_failures = [aws_lambda_function.this]
 }
