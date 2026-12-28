@@ -433,3 +433,23 @@ run "writes_space_rejected" {
 
   expect_failures = [var.environment]
 }
+
+run "writes_null_rejected" {
+  command = plan
+
+  variables {
+    environment = merge(var.environment, { PLATFORM_DOCUMENT_HUB_WRITES = null })
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "numeric_null_rejected" {
+  command = plan
+
+  variables {
+    environment = merge(var.environment, { PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE = null })
+  }
+
+  expect_failures = [var.environment]
+}
