@@ -130,3 +130,44 @@ run "ssm_parameter_in_another_account_is_refused_by_precondition" {
 
   expect_failures = [aws_iam_role_policy.execution]
 }
+
+# RPL-636: path segments "." and ".." and a trailing "/" are refused; a plain nested name of this stack's path passes.
+run "tunnel_token_accepts_nested_ssm_name_of_this_stack" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/tunnel/token-v2.a"
+    }
+  }
+}
+
+run "tunnel_token_rejects_ssm_dot_dot_segment" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/../shared/tunnel-token"
+    }
+  }
+
+  expect_failures = [var.cloudflared]
+}
+
+run "tunnel_token_rejects_ssm_trailing_slash" {
+  command = plan
+
+  variables {
+    cloudflared = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/cloudflared@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/cloudflared"
+      token_secret_arn   = "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/gateway/tunnel-token/"
+    }
+  }
+
+  expect_failures = [var.cloudflared]
+}

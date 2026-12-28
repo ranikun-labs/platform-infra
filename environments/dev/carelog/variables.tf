@@ -82,7 +82,7 @@ variable "carelog_core_auth" {
       can(regex("^arn:aws:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9._/-]+$", var.carelog_core_auth.https_enrollment.ecr_repository_arn)) &&
       (
         can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", var.carelog_core_auth.https_enrollment.server_bundle_secret_arn)) ||
-        can(regex("^arn:aws:ssm:${var.region}:${var.aws_account_id}:parameter/ranikun/dev/(shared|carelog)/[A-Za-z0-9_./-]+$", var.carelog_core_auth.https_enrollment.server_bundle_secret_arn))
+        can(regex("^arn:aws:ssm:${var.region}:${var.aws_account_id}:parameter/ranikun/dev/(shared|carelog)/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*/)*[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$", var.carelog_core_auth.https_enrollment.server_bundle_secret_arn))
       )
     )
     error_message = "https_enrollment needs an ECR repository ARN and a Secrets Manager secret ARN (no JSON-key suffix) or an SSM parameter under ranikun/dev/(shared|carelog)/ in this region and account."
