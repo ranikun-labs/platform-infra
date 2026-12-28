@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sys
 import unittest
@@ -275,6 +276,191 @@ class WakeHandlerTest(unittest.TestCase):
         resp = wake.handler(event({"service": "carelog"}), None)
         self.assertEqual(resp["statusCode"], 500)
         self.assertEqual(self.ecs.updates, [])
+
+
+# Key source switch (RPL-636 step 6). Default is Secrets Manager; SSM Parameter Store SecureString is opt-in.
+# Each request reads exactly one store. A failed read never falls back to the other store.
+
+SSM_NAME = "/ranikun/dev/ecs-wake/hmac"
+PROBE = "probe-value-must-not-leak-9f3a"
+
+
+class FakeSsm:
+    def __init__(self, value=SECRET.decode(), error=None):
+        self.value = value
+        self.error = error
+        self.calls = []
+
+    def get_parameter(self, Name, WithDecryption):
+        assert WithDecryption is True
+        self.calls.append(Name)
+        if self.error is not None:
+            raise self.error
+        return {"Parameter": {"Value": self.value}}
+
+
+class SsmSourceTest(unittest.TestCase):
+    def setUp(self):
+        self._old_env = dict(os.environ)
+        os.environ.update(ENV)
+        os.environ.pop("WAKE_HMAC_SOURCE", None)
+        os.environ.pop("WAKE_SSM_PARAMETER_NAME", None)
+        self.clock = NOW
+        wake._now = lambda: self.clock
+        wake._keys = None
+        wake._keys_fetched_at = 0
+        self.secrets = FakeSecrets()
+        wake._secrets = self.secrets
+        self.ssm = FakeSsm()
+        wake._ssm = self.ssm
+        self.ecs = FakeEcs({GATEWAY: 0, CORE: 0, CARELOG: 0, FINANCE: 0})
+        wake._ecs = self.ecs
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+        wake._ecs = None
+        wake._secrets = None
+        wake._ssm = None
+        wake._keys = None
+        wake._keys_fetched_at = 0
+
+    def use_ssm(self, name=SSM_NAME):
+        os.environ["WAKE_HMAC_SOURCE"] = "ssm"
+        os.environ["WAKE_SSM_PARAMETER_NAME"] = name
+
+    def captured_logs(self):
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record))
+
+        handler = Capture()
+        handler.setFormatter(logging.Formatter())
+        root = logging.getLogger()
+        root.addHandler(handler)
+        self.addCleanup(root.removeHandler, handler)
+        return records
+
+    def test_default_source_reads_secrets_manager_and_never_ssm(self):
+        resp = wake.handler(event({"service": "carelog"}), None)
+        self.assertEqual(resp["statusCode"], 202)
+        self.assertEqual(self.secrets.calls, 1)
+        self.assertEqual(self.ssm.calls, [])
+
+    def test_ssm_source_reads_only_the_exact_parameter_and_wakes(self):
+        self.use_ssm()
+        resp = wake.handler(event({"service": "finance"}), None)
+        self.assertEqual(resp["statusCode"], 202)
+        self.assertEqual(self.ssm.calls, [SSM_NAME])
+        self.assertEqual(self.secrets.calls, 0)
+        self.assertEqual(self.ecs.updates, [GATEWAY, CORE, FINANCE])
+
+    def test_ssm_source_rejects_bad_signature_with_no_fallback(self):
+        self.use_ssm()
+        resp = wake.handler(event({"service": "carelog"}, sig="0" * 64), None)
+        self.assertEqual(resp["statusCode"], 401)
+        self.assertEqual(self.secrets.calls, 0)
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_ssm_rotation_json_accepts_both_keys(self):
+        self.use_ssm()
+        self.ssm.value = json.dumps({"current": NEW_KEY.decode(), "previous": OLD_KEY.decode()})
+        body = json.dumps({"service": "finance"}).encode()
+        for key in (NEW_KEY, OLD_KEY):
+            with self.subTest(key=key):
+                wake._keys = None
+                ev = event(None, sig=sign(body, NOW, secret=key), body_bytes=body)
+                self.assertEqual(wake.handler(ev, None)["statusCode"], 202)
+
+    def test_ssm_read_failure_fails_closed_without_secrets_manager_fallback(self):
+        self.use_ssm()
+        self.ssm.error = RuntimeError("ssm unavailable")
+        resp = wake.handler(event({"service": "carelog"}), None)
+        self.assertEqual(resp["statusCode"], 500)
+        self.assertEqual(self.secrets.calls, 0)
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_ssm_empty_or_malformed_value_fails_closed(self):
+        self.use_ssm()
+        for raw in ["", "{}", '{"current": ""}', '{"previous": ""}', '{"current": 5}', '{not json']:
+            with self.subTest(raw=raw):
+                wake._keys = None
+                self.ssm.value = raw
+                resp = wake.handler(event({"service": "carelog"}), None)
+                self.assertEqual(resp["statusCode"], 500)
+        self.assertEqual(self.secrets.calls, 0)
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_ssm_secret_is_cached_within_ttl(self):
+        self.use_ssm()
+        wake.handler(event({"service": "carelog"}), None)
+        self.clock += wake.SECRET_TTL_SECONDS - 1
+        wake.handler(event({"service": "finance"}, ts=self.clock), None)
+        self.assertEqual(len(self.ssm.calls), 1)
+
+    def test_unknown_source_value_fails_closed_before_any_read(self):
+        for src in ["", "SSM", "ssm ", "file", "both"]:
+            with self.subTest(source=src):
+                os.environ["WAKE_HMAC_SOURCE"] = src
+                wake._keys = None
+                resp = wake.handler(event({"service": "carelog"}), None)
+                self.assertEqual(resp["statusCode"], 500)
+        self.assertEqual(self.ssm.calls, [])
+        self.assertEqual(self.secrets.calls, 0)
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_parameter_name_outside_exact_service_path_fails_closed(self):
+        bad_names = [
+            "/ranikun/dev/ecs-wake/*",
+            "/ranikun/dev/ecs-wake/?",
+            "/ranikun/dev/ecs-wake/",
+            "/ranikun/dev/carelog/hmac",
+            "/ranikun/prod/ecs-wake/hmac",
+            "ranikun/dev/ecs-wake/hmac",
+            "",
+        ]
+        for name in bad_names:
+            with self.subTest(name=name):
+                self.use_ssm(name)
+                wake._keys = None
+                resp = wake.handler(event({"service": "carelog"}), None)
+                self.assertEqual(resp["statusCode"], 500)
+        self.assertEqual(self.ssm.calls, [])
+        self.assertEqual(self.ecs.updates, [])
+
+    def test_secret_value_never_reaches_logs_or_response(self):
+        logs = self.captured_logs()
+        self.use_ssm()
+        # Malformed value that contains the probe: fails closed.
+        self.ssm.value = '{"current": "' + PROBE
+        resp = wake.handler(event({"service": "carelog"}), None)
+        self.assertEqual(resp["statusCode"], 500)
+        self.assertNotIn(PROBE, resp["body"])
+        # Valid key that does not match the signature: rejected, the key is never echoed.
+        wake._keys = None
+        self.ssm.value = PROBE
+        resp = wake.handler(event({"service": "carelog"}, sig="0" * 64), None)
+        self.assertEqual(resp["statusCode"], 401)
+        self.assertNotIn(PROBE, resp["body"])
+        # SSM call error that carries the probe text: the error text must not be logged.
+        wake._keys = None
+        self.ssm.error = RuntimeError("boom " + PROBE)
+        self.assertEqual(wake.handler(event({"service": "carelog"}), None)["statusCode"], 500)
+        self.assertTrue(logs, "failure paths must still log something")
+        self.assertFalse(any(PROBE in line for line in logs), "secret value leaked into logs")
+
+    def test_terraform_root_never_creates_or_reads_the_ssm_value(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        for name in os.listdir(root):
+            if not name.endswith(".tf"):
+                continue
+            with open(os.path.join(root, name), encoding="utf-8") as fh:
+                text = fh.read()
+            with self.subTest(file=name):
+                self.assertNotIn('resource "aws_ssm_parameter"', text)
+                self.assertNotIn('data "aws_ssm_parameter"', text)
 
 
 if __name__ == "__main__":
