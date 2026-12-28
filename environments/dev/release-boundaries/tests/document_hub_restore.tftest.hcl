@@ -86,7 +86,7 @@ run "exact_boundary" {
           Action   = ["dynamodb:Scan"]
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
           Condition = {
-            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
             Null                        = { "dynamodb:Attributes" = "false" }
           }
         },
@@ -102,7 +102,7 @@ run "exact_boundary" {
           Action   = ["dynamodb:Scan"]
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
-            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion", "status"] }
             Null                        = { "dynamodb:Attributes" = "false" }
           }
         },
@@ -113,7 +113,7 @@ run "exact_boundary" {
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
-            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount", "version"] }
             Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
           }
         },
