@@ -81,11 +81,17 @@ resolve_product() {
     devai-oauth) ROUTE_DOMAIN="oauth.devai.ranikunlabs.com" ;;
     devai-mcp) ROUTE_DOMAIN="mcp.devai.ranikunlabs.com" ;;
   esac
+  # OAuth and MCP packages come from oh-my-ai scripts/deploy/build-lambda-zip.sh. Its output is required (verify_manifest).
+  BUILDER_MANIFEST="no"
+  case "${1:-}" in
+    devai-oauth|devai-mcp) BUILDER_MANIFEST="yes" ;;
+  esac
   # New products (2026-12-28 review M3): migration regex and db_or_format_change must be given explicitly.
   NEW_PRODUCT="no"
   if [[ "${ROUTE_REQUIRED:-no}" == "yes" ]]; then NEW_PRODUCT="yes"; fi
   # Read-only public checks after the switch. Format per entry:
   #   METHOD|URL|expected HTTP code|body regex (empty = not checked)|Origin header (empty = none)|JSON body (empty = none)
+  #   |fake bearer token (optional; a made-up text, never a real token)
   # Only addresses found in the code (docs/dev-lambda-release.md 12절). Only a transient result is retried, at most 2 times.
   PUBLIC_CHECKS=()
   case "${1:-}" in
@@ -94,8 +100,13 @@ resolve_product() {
       PUBLIC_CHECKS=("GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|\"issuer\"||")
       ;;
     devai-mcp)
-      # server/src/request-guard.mjs: POST /mcp without a token is denied with 401 before the app runs.
-      PUBLIC_CHECKS=('POST|https://mcp.devai.ranikunlabs.com/mcp|401|||{"jsonrpc":"2.0","id":1,"method":"ping"}')
+      # oh-my-ai server/src/lambda.mjs:100-124 (dev e37e7001): no token = 401 without a store read; an unknown access token =
+      # 401 after one read of the token table (oauth/verify-access.mjs:45-49), 503 when the store cannot be read. Nothing is
+      # written: the failure counter is instance memory. -32001 is the app's own error code, so a 401 made by API Gateway fails.
+      PUBLIC_CHECKS=(
+        'POST|https://mcp.devai.ranikunlabs.com/mcp|401|"code":-32001||{"jsonrpc":"2.0","id":1,"method":"ping"}'
+        'POST|https://mcp.devai.ranikunlabs.com/mcp|401|"code":-32001||{"jsonrpc":"2.0","id":1,"method":"ping"}|fake-token-for-release-check'
+      )
       ;;
     identity)
       # Without a token this route answers 401 {"error":"UNAUTHENTICATED"} before the controller runs (platform-services
@@ -282,6 +293,25 @@ verify_zip() {
   (( unzipped <= limit )) || die "uncompressed size exceeds the limit of 250 MiB (nothing uploaded)"
   info "zip check ok: SHA-256 matches, uncompressed $unzipped bytes"
 }
+
+# verify_manifest PATH ZIP SHA256 COMMIT: the saved standard output of oh-my-ai scripts/deploy/build-lambda-zip.sh.
+# The builder can leave a zip behind when a later check fails, so the zip alone proves nothing. It prints these four lines
+# only after every check passed, as its last step: a complete manifest is the evidence of exit code 0.
+verify_manifest() {
+  local path="$1" zip="$2" sha="$3" commit="$4" stop="(nothing uploaded)" key
+  [[ -n "$path" && -f "$path" && ! -L "$path" ]] \
+    || die "$PRODUCT: the builder manifest is missing; the zip is not proven to have passed the builder's checks $stop"
+  for key in head_sha package_zip package_sha256 package_bytes; do
+    [[ "$(grep -c "^$key=" "$path")" == "1" ]] || die "builder manifest: $key must appear exactly once; the build did not finish $stop"
+  done
+  grep -qxF "head_sha=$commit" "$path" || die "builder manifest: head_sha is not test_sha $stop"
+  grep -qxF "package_sha256=$sha" "$path" || die "builder manifest: package_sha256 is not the digest of this zip $stop"
+  grep -qxF "package_bytes=$(stat -c %s "$zip")" "$path" || die "builder manifest: package_bytes is not the size of this zip $stop"
+  info "builder manifest ok: source commit, digest and size match"
+}
+
+# Printed with every success, so a green run is not read as more than it is.
+CHECK_LIMIT="These checks do not prove that a login succeeds or that a revoked token is refused."
 
 # Reads one alias (argument) into ALIAS_VERSION and ALIAS_REV. Returns 1 on failure, makes no change.
 alias_read() {
@@ -547,13 +577,14 @@ public_checks() {
     info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed address in the code)"
     return 0
   fi
-  local item method url code body_re origin data got try answer total=0 pass=0 silent=0
+  local item method url code body_re origin data bearer got try answer total=0 pass=0 silent=0
   local -a args
   for item in "${PUBLIC_CHECKS[@]}"; do
-    IFS='|' read -r method url code body_re origin data <<<"$item"
+    IFS='|' read -r method url code body_re origin data bearer <<<"$item"
     total=$((total + 1))
     args=(-sS --max-time 35 -o "$WORK/pc-body" -w '%{http_code}' -X "$method")
     if [[ -n "$origin" ]]; then args+=(-H "Origin: $origin"); fi
+    if [[ -n "$bearer" ]]; then args+=(-H "Authorization: Bearer $bearer"); fi
     if [[ -n "$data" ]]; then args+=(-H 'Content-Type: application/json' --data "$data"); fi
     for try in 1 2 3; do
       : >"$WORK/pc-body"

@@ -788,8 +788,20 @@ class ReleaseScriptTest(unittest.TestCase):
         env = self.no_db_change_env()
         self.set_tips([env["TEST_SHA"]])
         base.update(env)
+        # Saved output of the oh-my-ai builder. Only the OAuth and MCP packages come from it.
+        if product in ("devai-oauth", "devai-mcp"):
+            base["MANIFEST_PATH"] = self.write_manifest(self.manifest_lines(env["TEST_SHA"]))
         base.update(extra)
         return base
+
+    def manifest_lines(self, commit):
+        return [f"head_sha={commit}", "package_zip=/work/release.zip", f"package_sha256={self.sha}",
+                f"package_bytes={self.zip_path.stat().st_size}"]
+
+    def write_manifest(self, lines):
+        path = self.tmp / "manifest.txt"
+        path.write_text("".join(line + "\n" for line in lines))
+        return str(path)
 
     @staticmethod
     def lambda_uri(function, qualifier=":live", account=ACCOUNT, region=REGION):
@@ -834,7 +846,8 @@ class ReleaseScriptTest(unittest.TestCase):
         self.log.unlink(missing_ok=True)
         (self.tmp / "curl.log").unlink(missing_ok=True)
         (self.tmp / "curl-state").unlink(missing_ok=True)
-        defaults = {"FAKE_CURL_CODE": "401", "FAKE_CURL_BODY": '{"error":"UNAUTHENTICATED"}', "GITHUB_OUTPUT": str(out)}
+        body = '{"error":"UNAUTHENTICATED"}' if product == "identity" else self.MCP_401
+        defaults = {"FAKE_CURL_CODE": "401", "FAKE_CURL_BODY": body, "GITHUB_OUTPUT": str(out)}
         defaults.update(extra)
         proc = self.run_script("release.sh", full, **self.product_env(product, caller, **defaults))
         return proc, (out.read_text().strip() if out.exists() else "")
@@ -882,7 +895,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertNotIn("route_integration_id", text)
 
     def test_route_domain_is_fixed_per_product(self):
-        for product, domain, body in (("identity", "api", '{"error":"UNAUTHENTICATED"}'), ("devai-mcp", "mcp", ""),
+        for product, domain, body in (("identity", "api", '{"error":"UNAUTHENTICATED"}'), ("devai-mcp", "mcp", self.MCP_401),
                                       ("devai-oauth", "oauth", '{"issuer":"x"}')):
             with self.subTest(product=product):
                 proc, state = self.run_product(product, FAKE_CURL_BODY=body,
@@ -1159,6 +1172,55 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(len(updates), 2)
         self.assertIn("--function-version 5", updates[1])
         self.assertIn("https://mcp.devai.ranikunlabs.com/mcp", self.curl_calls()[0])
+
+    MCP_401 = '{"jsonrpc":"2.0","error":{"code":-32001,"message":"x"},"id":null}'  # oh-my-ai server/src/lambda.mjs rpcError
+
+    def test_mcp_check_sends_no_token_then_a_fake_token(self):
+        proc, state = self.run_product("devai-mcp")
+        self.assertEqual(state, "deploy_state=deployed", proc.stdout + proc.stderr)
+        first, second = self.curl_calls()
+        self.assertNotIn("Authorization", first)
+        self.assertIn("Authorization: Bearer fake-token-for-release-check", second)
+        self.assertIn("do not prove that a login succeeds or that a revoked token is refused", proc.stdout)
+
+    def test_mcp_wrong_answer_to_the_fake_token_or_a_gateway_401_reverts(self):
+        good = {"code": "401", "body": self.MCP_401}
+        cases = {"fake token accepted": [good, {"code": "200", "body": "{}"}],
+                 "store unreadable": [good] + [{"code": "503", "body": '{"error":"StorageUnavailable"}'}] * 3,
+                 "gateway 401": [{"code": "401", "body": '{"message":"Unauthorized"}'}]}
+        for name, seq in cases.items():
+            with self.subTest(case=name):
+                proc, state = self.run_product("devai-mcp", {"lambda get-alias": self.ALIAS_BACK_TO_5},
+                                               FAKE_CURL_SEQ=json.dumps(seq))
+                self.assertEqual(state, "deploy_state=reverted", proc.stdout + proc.stderr)
+
+    # ---- builder manifest (oh-my-ai scripts/deploy/build-lambda-zip.sh): the zip alone does not prove a finished build
+
+    def test_builder_manifest_is_required_and_must_match(self):
+        commit = self.no_db_change_env()["TEST_SHA"]
+        good = self.manifest_lines(commit)
+        cases = {
+            "empty (builder failed)": ([], "head_sha must appear exactly once"),
+            "cut short": (good[:3], "package_bytes must appear exactly once"),
+            "two builds": (good + good, "head_sha must appear exactly once"),
+            "other commit": ([f"head_sha={'c' * 40}"] + good[1:], "head_sha is not test_sha"),
+            "other digest": (good[:2] + [f"package_sha256={'d' * 64}", good[3]], "package_sha256 is not the digest"),
+            "other size": (good[:3] + ["package_bytes=1"], "package_bytes is not the size"),
+        }
+        for product in ("devai-oauth", "devai-mcp"):
+            for name, (lines, message) in cases.items():
+                with self.subTest(product=product, case=name):
+                    path = self.tmp / "case-manifest.txt"
+                    path.write_text("".join(line + "\n" for line in lines))
+                    proc, state = self.run_product(product, MANIFEST_PATH=str(path))
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn(message, proc.stderr)
+                    self.assertEqual((self.calls(), state), ([], ""))
+            with self.subTest(product=product, case="missing"):
+                proc, state = self.run_product(product, MANIFEST_PATH="")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("builder manifest is missing", proc.stderr)
+                self.assertEqual((self.calls(), state), ([], ""))
 
     def test_public_check_passes_on_401(self):
         proc, _ = self.run_product("devai-mcp")

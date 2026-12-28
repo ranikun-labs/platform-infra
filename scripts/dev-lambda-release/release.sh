@@ -40,6 +40,9 @@ RELEASE_CONFIRM_CONFIG_DIFF="${RELEASE_CONFIRM_CONFIG_DIFF:-false}"
 [[ "$RELEASE_CONFIRM_CONFIG_DIFF" == "true" || "$RELEASE_CONFIRM_CONFIG_DIFF" == "false" ]] \
   || die "release_confirm_config_diff must be true or false"
 verify_zip "$ZIP_PATH" "$EXPECTED_SHA256"
+if [[ "$BUILDER_MANIFEST" == "yes" || -n "${MANIFEST_PATH:-}" ]]; then
+  verify_manifest "${MANIFEST_PATH:-}" "$ZIP_PATH" "$EXPECTED_SHA256" "$TEST_SHA"
+fi
 B64="$(hex_to_b64 "$EXPECTED_SHA256")"
 install_exit_handler
 make_work_dir
@@ -182,6 +185,7 @@ if (( NEW_VERSION == PREV_VERSION )); then
     record_state failed_manual_required
     exit 2
   fi
+  info "$CHECK_LIMIT"
   record_state already_deployed
   exit 0
 fi
@@ -308,12 +312,14 @@ if [[ "$PUBLIC_RESULT" != "passed" ]]; then
   fail_after_switch "public check failed (the answer was not the expected one, see above)"
 fi
 info "RELEASED: $(alias_subject) -> $NEW_VERSION (previous $PREV_VERSION); public check: $PUBLIC_RESULT"
+info "$CHECK_LIMIT"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
     echo "### $PRODUCT: released to version $NEW_VERSION"
     echo "- commit: \`$TEST_SHA\`, package sha256: \`$EXPECTED_SHA256\`"
     echo "- live alias: $RELEASE_ALIASES -> $NEW_VERSION (previous $PREV_VERSION)"
     echo "- public check: $PUBLIC_RESULT"
+    echo "- $CHECK_LIMIT"
   } >>"$GITHUB_STEP_SUMMARY"
 fi
 record_state deployed
