@@ -32,3 +32,6 @@ m20_revoke_retry_schedule_active  = true
 # Apply release-boundaries first (README "DEVAI grant operator role").
 devai_grant_operator_enabled             = true
 devai_grant_operator_identity_table_name = "dev-platform-identity"
+# RPL-636: the Gateway execution role may also read one SSM parameter (gateway-internal). Boolean only: the boundary and
+# parameter ARNs are built in Terraform. The old secret stays readable and the container still reads it. Not a secret.
+gateway_execution_ssm_enabled = true
