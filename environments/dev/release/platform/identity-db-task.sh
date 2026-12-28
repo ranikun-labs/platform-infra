@@ -1,62 +1,81 @@
-# DEV Identity DB V4~V6 one-shot task (RPL-548). Runs inside the ECS task as: sh -c "<this file>".
-# action = check: read-only verdict only. action = migrate: the same verdict first, then Flyway migrate to V6 and the
-# same verdict again. Success is printed only when every step passed (VERDICT=PASS is the last line of a passing run).
-# Inputs (environment, set by identity-db-task.tf; the password comes from an ECS secret as IDENTITY_DB_PASSWORD):
-#   IDENTITY_DB_ACTION, IDENTITY_EXPECTED_VERSION (3..6), IDENTITY_EXPECTED_OWNER (migrate account), IDENTITY_DB_USER,
-#   IDENTITY_RUNTIME_USER (the app runtime account; equal to the migrate account in DEV; a different one stops migrate),
-#   IDENTITY_MIGRATION_SHA (40-hex platform-services commit), IDENTITY_MIGRATION_SHA256 ("V1__x.sql:<sha256>,...").
-#   PGHOST PGPORT PGDATABASE PGSSLMODE PGSSLROOTCERT PGCONNECT_TIMEOUT PGOPTIONS RDS_CA_URL are set by the task definition.
-#   IDENTITY_DB_WORKDIR (default /tmp) and IDENTITY_DB_RETRY_SLEEP (default 15) exist for the script tests only.
-# Never printed: host, user name, password, SQL row values. Only fixed labels, counts, versions and checksums are printed.
+# DEV Identity DB V4~V6 one-shot task (RPL-548). Runs as one stage per container: sh -c "<this file>" with IDENTITY_STAGE.
+# Stages (the task definition in identity-db-task.tf chains them):
+#   check : one container. Read-only verdict for IDENTITY_EXPECTED_VERSION (3..6). VERDICT=PASS only if it passes.
+#   pre   : migrate step 1 (psql image). Verdict for 3..5, runtime-vs-owner check, fetch V1..V6 from the pinned commit into the
+#           shared work volume and check each sha256. Writes nothing else into the work volume. Prints no VERDICT=PASS.
+#   post  : migrate step 3 (psql image, starts only after the Flyway container succeeded). Re-checks the files, then the
+#           verdict for version 6. VERDICT=PASS is printed only here, and only when this stage passes.
+# Between pre and post, the official Flyway container runs "migrate" with the same work volume mounted read-only.
+# Inputs (environment, set by identity-db-task.tf; credentials come from ECS secrets, never from plain environment):
+#   IDENTITY_STAGE, IDENTITY_EXPECTED_VERSION, IDENTITY_DB_USER, IDENTITY_DB_PASSWORD, IDENTITY_EXPECTED_OWNER (migrate
+#   account), IDENTITY_RUNTIME_USER (app account), IDENTITY_MIGRATION_SHA (40-hex platform-services commit),
+#   IDENTITY_MIGRATION_SHA256 ("V1__x.sql:<sha256>,..."), IDENTITY_RDS_CA_SHA256 (sha256 of the RDS CA bundle, required input),
+#   IDENTITY_DB_WORKDIR (shared work volume; /tmp for check), IDENTITY_DB_SCRATCH (SQL scratch, /tmp; never the work volume),
+#   PGHOST PGPORT PGDATABASE PGSSLMODE PGCONNECT_TIMEOUT PGOPTIONS RDS_CA_URL are set by the task definition.
+#   IDENTITY_DB_RETRY_SLEEP (default 15) exists for the script tests only.
+# What is printed: stage names, fixed labels, counts, versions, checksums, and "STOP: <reason>" lines.
+# What is NOT printed by this script: the password and SQL row values. The host and the user names can still appear in
+# psql or Flyway error and log lines (the database driver and Flyway print the connection target); do not paste such
+# logs into a PR without masking them.
 # Not done here: GRANT. A missing runtime privilege stops the run with "권한 부여 필요" (grant is an Owner decision).
 
 WORK="${IDENTITY_DB_WORKDIR:-/tmp}"
+SCRATCH="${IDENTITY_DB_SCRATCH:-/tmp}"
+STAGE="${IDENTITY_STAGE:-}"
 STATE=FAIL
-trap 'if [ "$STATE" = PASS ]; then echo "VERDICT=PASS"; else echo "VERDICT=FAIL"; fi' EXIT
+FINAL=0
+trap 'if [ "$STATE" != PASS ]; then echo "VERDICT=FAIL"; elif [ "$FINAL" = 1 ]; then echo "VERDICT=PASS"; fi' EXIT
 set -eu
 
 die() { echo "STOP: $*"; exit 1; }
 
 # --- input checks (the task definition validates these too; the script fails closed on its own) ---
-case "${IDENTITY_DB_ACTION:-}" in check|migrate) ;; *) die "action must be check or migrate" ;; esac
+case "$STAGE" in check|pre|post) ;; *) die "stage must be check, pre or post" ;; esac
 case "${IDENTITY_EXPECTED_VERSION:-}" in 3|4|5|6) ;; *) die "expected version must be 3..6" ;; esac
-if [ "$IDENTITY_DB_ACTION" = migrate ] && [ "$IDENTITY_EXPECTED_VERSION" = 6 ]; then
+if [ "$STAGE" = pre ] && [ "$IDENTITY_EXPECTED_VERSION" = 6 ]; then
   die "migrate needs the version before the run (3..5); 6 means nothing to apply"
 fi
-[ -n "${IDENTITY_DB_USER:-}" ] || die "db user is missing"
+if [ "$STAGE" = post ] && [ "$IDENTITY_EXPECTED_VERSION" != 6 ]; then
+  die "post stage verifies version 6"
+fi
+[ -n "${IDENTITY_DB_USER:-}" ] || die "login account is missing"
 [ -n "${IDENTITY_DB_PASSWORD:-}" ] || die "password is missing"
 [ -n "${IDENTITY_EXPECTED_OWNER:-}" ] || die "migrate account is missing"
 [ -n "${IDENTITY_RUNTIME_USER:-}" ] || die "runtime account is missing"
-# DEV: runtime and migrate accounts are the same account (confirmed). The CLI does not run reconcile, so no grant is revoked.
-# A different runtime account needs a grant decision first: stop before any change (migrate only; check stays read-only).
-if [ "$IDENTITY_DB_ACTION" = migrate ] && [ "$IDENTITY_RUNTIME_USER" != "$IDENTITY_EXPECTED_OWNER" ]; then
+[ -n "${PGHOST:-}" ] || die "host is missing"
+case "${IDENTITY_RDS_CA_SHA256:-}" in *[!0-9a-f]*|"") die "RDS CA sha256 must be a lowercase 64-hex input" ;; esac
+[ "${#IDENTITY_RDS_CA_SHA256}" -eq 64 ] || die "RDS CA sha256 must be 64 hex characters"
+# DEV: runtime and migrate accounts are the same account (confirmed). A different runtime account needs a grant decision
+# first: pre stops before any change. Only the pre stage enforces it; check and post stay read-only.
+if [ "$STAGE" = pre ] && [ "$IDENTITY_RUNTIME_USER" != "$IDENTITY_EXPECTED_OWNER" ]; then
   die "runtime account differs from the migrate account: grant decision needed before migrate (nothing changed)"
 fi
-[ -n "${PGHOST:-}" ] || die "host is missing"
 
 for tool in psql wget sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || die "required tool missing: $tool"
 done
-if [ "$IDENTITY_DB_ACTION" = migrate ]; then
-  command -v flyway >/dev/null 2>&1 || die "required tool missing: flyway"
+if [ "$STAGE" = pre ]; then
   case "$IDENTITY_MIGRATION_SHA" in *[!0-9a-f]*|"") die "migration commit must be a lowercase 40-hex SHA" ;; esac
   [ "${#IDENTITY_MIGRATION_SHA}" -eq 40 ] || die "migration commit must be 40 hex characters"
 fi
 
-# The password is passed to psql and flyway through the environment only, never as an argument, and the input is dropped.
+# The password reaches psql through the environment only, never as an argument. The login input is dropped after export.
 export PGUSER="$IDENTITY_DB_USER"
 export PGPASSWORD="$IDENTITY_DB_PASSWORD"
-export FLYWAY_PASSWORD="$IDENTITY_DB_PASSWORD"
-export FLYWAY_USER="$IDENTITY_DB_USER"
 unset IDENTITY_DB_PASSWORD
 
-# --- RDS CA bundle (fail closed) ---
-wget -q -O "$WORK/rds-ca.pem" "$RDS_CA_URL" || die "RDS CA bundle download failed"
-[ -s "$WORK/rds-ca.pem" ] || die "RDS CA bundle is empty"
-export PGSSLROOTCERT="$WORK/rds-ca.pem"
+# --- RDS CA bundle: downloaded in check and pre (fail closed), read-only reuse in post. Always pinned by sha256. ---
+CA="$WORK/rds-ca.pem"
+if [ "$STAGE" != post ]; then
+  wget -q -O "$CA" "$RDS_CA_URL" || die "RDS CA bundle download failed"
+fi
+[ -s "$CA" ] || die "RDS CA bundle is missing or empty"
+ca_got="$(sha256sum "$CA" | cut -d' ' -f1)"
+[ "$ca_got" = "$IDENTITY_RDS_CA_SHA256" ] || die "RDS CA bundle sha256 does not match the input (nothing changed)"
+export PGSSLROOTCERT="$CA"
 
-# --- one psql call. Only exit code 2 (no connection, Aurora waking up) is retried: 3 tries, 60s connect timeout each,
-# and a 900s overall cap so the task never holds a DB connection for long. Any SQL error (exit 3) is final.
+# --- one psql call. Only exit code 2 (no connection, Aurora waking up) is retried: 3 tries with a 60s connect timeout each.
+# DEADLINE caps the retries of this one container at 900s. Any SQL error (exit 3) is final.
 DEADLINE=$(( $(date +%s) + 900 ))
 SLEEP_SECONDS="${IDENTITY_DB_RETRY_SLEEP:-15}"
 run_psql() {
@@ -76,7 +95,7 @@ run_psql() {
 # the migrate account owns or is a member of the owner role, no other session locks the target tables". From V6 on it also
 # requires the runtime account's schema USAGE and each shared_signup privilege (SELECT, INSERT, UPDATE, DELETE) separately.
 # Flyway checksums are the line-based CRC32 values pinned in platform-services HistoryProfile.canonicalIdentityMigrations.
-cat > "$WORK/identity-check.sql" <<'SQL'
+cat > "$SCRATCH/identity-check.sql" <<'SQL'
 \set ON_ERROR_STOP on
 START TRANSACTION READ ONLY;
 SET LOCAL lock_timeout = '3s';
@@ -166,56 +185,68 @@ COMMIT;
 SQL
 
 verdict_check() {
-  # $1 = expected version. A non-zero psql exit (including the DO block raise) makes the whole task fail.
-  run_psql -f "$WORK/identity-check.sql" -v expected_version="$1" -v expected_owner="$IDENTITY_EXPECTED_OWNER" -v runtime_user="$IDENTITY_RUNTIME_USER"
+  # $1 = expected version. A non-zero psql exit (including the DO block raise) fails the stage.
+  run_psql -f "$SCRATCH/identity-check.sql" -v expected_version="$1" -v expected_owner="$IDENTITY_EXPECTED_OWNER" -v runtime_user="$IDENTITY_RUNTIME_USER"
 }
 
-echo "STEP action=$IDENTITY_DB_ACTION expected_version=$IDENTITY_EXPECTED_VERSION schema=identity"
-verdict_check "$IDENTITY_EXPECTED_VERSION" || die "read-only verdict did not match the expected version (no change made; see the psql message above)"
+# Checks each file of the set against the pinned sha256 values. Any mismatch, missing file or wrong count stops the stage.
+verify_migration_files() {
+  dir="$1"
+  list="$SCRATCH/identity-migration-list.txt"
+  printf '%s\n' "$IDENTITY_MIGRATION_SHA256" | tr ',' '\n' > "$list"
+  count=0
+  while IFS=: read -r name want; do
+    case "$name" in V[1-6]__*.sql) ;; *) die "unexpected migration name" ;; esac
+    case "$name" in */*) die "unexpected migration path" ;; esac
+    case "$want" in *[!0-9a-f]*|"") die "sha256 must be lowercase hex" ;; esac
+    [ "${#want}" -eq 64 ] || die "sha256 must be 64 hex characters"
+    [ -s "$dir/$name" ] || die "migration file missing: $name"
+    got="$(sha256sum "$dir/$name" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || die "migration file sha256 mismatch (nothing applied)"
+    count=$((count + 1))
+  done < "$list"
+  [ "$count" -eq 6 ] || die "exactly six migration files are required"
+}
 
-if [ "$IDENTITY_DB_ACTION" = check ]; then
-  echo "STEP check passed"
-  STATE=PASS
-  exit 0
-fi
+# pre only: fetch the exact V1..V6 files from the pinned commit into the work volume, then verify them.
+download_migration_files() {
+  dir="$WORK/migrations"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  list="$SCRATCH/identity-migration-list.txt"
+  printf '%s\n' "$IDENTITY_MIGRATION_SHA256" | tr ',' '\n' > "$list"
+  while IFS=: read -r name want; do
+    case "$name" in V[1-6]__*.sql) ;; *) die "unexpected migration name" ;; esac
+    case "$name" in */*) die "unexpected migration path" ;; esac
+    wget -q -O "$dir/$name" "https://raw.githubusercontent.com/ranikun-labs/platform-services/$IDENTITY_MIGRATION_SHA/platform-core/identity/src/main/resources/db/migration/$name" || die "migration file download failed"
+  done < "$list"
+  verify_migration_files "$dir"
+}
 
-# --- migrate: fetch the exact V1..V6 files from the pinned commit and verify each sha256 before Flyway sees them ---
-MIG_DIR="$WORK/identity-migration"
-rm -rf "$MIG_DIR"
-mkdir -p "$MIG_DIR"
-printf '%s\n' "$IDENTITY_MIGRATION_SHA256" | tr ',' '\n' > "$WORK/identity-migration-list.txt"
-count=0
-while IFS=: read -r name want; do
-  case "$name" in V[1-6]__*.sql) ;; *) die "unexpected migration name" ;; esac
-  case "$name" in */*) die "unexpected migration path" ;; esac
-  case "$want" in *[!0-9a-f]*|"") die "sha256 must be lowercase hex" ;; esac
-  [ "${#want}" -eq 64 ] || die "sha256 must be 64 hex characters"
-  wget -q -O "$MIG_DIR/$name" "https://raw.githubusercontent.com/ranikun-labs/platform-services/$IDENTITY_MIGRATION_SHA/platform-core/identity/src/main/resources/db/migration/$name" || die "migration file download failed"
-  got="$(sha256sum "$MIG_DIR/$name" | cut -d' ' -f1)"
-  [ "$got" = "$want" ] || die "migration file sha256 mismatch (nothing applied)"
-  count=$((count + 1))
-done < "$WORK/identity-migration-list.txt"
-[ "$count" -eq 6 ] || die "exactly six migration files are required"
-echo "STEP migration files verified count=$count commit=$IDENTITY_MIGRATION_SHA"
-
-# Flyway: no clean, no baseline, no create-schema, no out-of-order, target 6, lock_timeout 3s on every connection.
-export FLYWAY_URL="jdbc:postgresql://$PGHOST:${PGPORT:-5432}/$PGDATABASE?sslmode=verify-full&sslrootcert=$PGSSLROOTCERT"
-export FLYWAY_SCHEMAS=identity
-export FLYWAY_LOCATIONS="filesystem:$MIG_DIR"
-export FLYWAY_TARGET=6
-export FLYWAY_CLEAN_DISABLED=true
-export FLYWAY_CREATE_SCHEMAS=false
-export FLYWAY_BASELINE_ON_MIGRATE=false
-export FLYWAY_OUT_OF_ORDER=false
-export FLYWAY_VALIDATE_ON_MIGRATE=true
-export FLYWAY_CONNECT_RETRIES=6
-export FLYWAY_CONNECT_RETRIES_INTERVAL=10
-export FLYWAY_INIT_SQL="SET lock_timeout = '3s';"
-
-flyway migrate || die "flyway migrate failed (check the history rows before any retry)"
-
-# Verify after apply: versions 1..6 success with pinned checksums, objects of V4..V6, owner and runtime privileges.
-verdict_check 6 || die "post-apply verdict failed (versions, objects, or 권한 부여 필요 must be reviewed; nothing is retried)"
-echo "STEP migrate applied and verified: versions 1..6"
-STATE=PASS
+case "$STAGE" in
+  check)
+    echo "STEP stage=check expected_version=$IDENTITY_EXPECTED_VERSION schema=identity"
+    verdict_check "$IDENTITY_EXPECTED_VERSION" || die "read-only verdict did not match the expected version (no change made; see the psql message above)"
+    echo "STEP check passed"
+    STATE=PASS
+    FINAL=1
+    ;;
+  pre)
+    echo "STEP stage=pre expected_version=$IDENTITY_EXPECTED_VERSION schema=identity"
+    verdict_check "$IDENTITY_EXPECTED_VERSION" || die "read-only verdict did not match the expected version (no change made; see the psql message above)"
+    download_migration_files
+    echo "STEP stage=pre passed: migration files verified count=6 commit=$IDENTITY_MIGRATION_SHA"
+    STATE=PASS
+    FINAL=0
+    ;;
+  post)
+    # Runs only after the Flyway container succeeded (dependsOn SUCCESS). The work volume is mounted read-only here.
+    verify_migration_files "$WORK/migrations"
+    echo "STEP stage=post: migration files re-verified count=6"
+    verdict_check 6 || die "post-apply verdict failed (versions, objects, or 권한 부여 필요 must be reviewed; nothing is retried)"
+    echo "STEP stage=post passed: versions 1..6"
+    STATE=PASS
+    FINAL=1
+    ;;
+esac
 exit 0
