@@ -141,6 +141,32 @@ variable "environment" {
     condition     = alltrue([for v in values(var.environment) : !can(regex("://[^/\\s@]*:[^/\\s@]+@", v))])
     error_message = "An environment value contains URL credentials. The value is not shown."
   }
+
+  # Document hub limits and write switch (RPL-633). Required only while document_hub_enabled is true. The values are checked
+  # against the same ceilings the server uses (platform-services DocumentHubUnitSettings). Error messages name settings, never values.
+  validation {
+    condition     = !var.document_hub_enabled || length(sort(tolist(setsubtract(toset(["PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES", "PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES", "PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS", "PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES", "PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY", "PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY", "PLATFORM_DOCUMENT_HUB_WRITES"]), toset(keys(var.environment)))))) == 0
+    error_message = "Document hub is on, but these required settings are missing: ${join(", ", sort(tolist(setsubtract(toset(["PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES", "PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES", "PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS", "PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES", "PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY", "PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE", "PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY", "PLATFORM_DOCUMENT_HUB_WRITES"]), toset(keys(var.environment))))))}. Values are not shown."
+  }
+
+  validation {
+    condition     = !var.document_hub_enabled || length([for n, c in { PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES = 10485760, PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES = 30, PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS = 200, PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES = 102400, PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE = 60, PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE = 20, PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY = 500, PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE = 10, PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY = 100 } : n if contains(keys(var.environment), n) && !try(can(regex("^[1-9][0-9]{0,11}$", var.environment[n])) && tonumber(var.environment[n]) <= c, false)]) == 0
+    error_message = "Document hub numbers must be whole numbers from 1 up to the approved ceiling (no sign, space, leading zero or decimal). Check these settings, values are not shown: ${join(", ", [for n, c in { PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES = 10485760, PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES = 30, PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS = 200, PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES = 102400, PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE = 60, PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE = 20, PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY = 500, PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE = 10, PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY = 100 } : n if contains(keys(var.environment), n) && !try(can(regex("^[1-9][0-9]{0,11}$", var.environment[n])) && tonumber(var.environment[n]) <= c, false)])}"
+  }
+
+  validation {
+    condition = !var.document_hub_enabled || alltrue([
+      try(tonumber(var.environment["PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES"]) <= tonumber(var.environment["PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES"]), true),
+      try(tonumber(var.environment["PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY"]) >= tonumber(var.environment["PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE"]), true),
+      try(tonumber(var.environment["PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY"]) >= tonumber(var.environment["PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE"]), true),
+    ])
+    error_message = "Document hub relations are wrong: content bytes per document must not exceed the account storage bytes, and each per-day limit must not be below its per-minute limit. Values are not shown."
+  }
+
+  validation {
+    condition     = !var.document_hub_enabled || try(contains(["enabled", "paused"], var.environment["PLATFORM_DOCUMENT_HUB_WRITES"]), false)
+    error_message = "PLATFORM_DOCUMENT_HUB_WRITES must be exactly enabled or paused (lowercase, no spaces). The value is not shown."
+  }
 }
 
 variable "log_retention_days" {

@@ -1,0 +1,121 @@
+# One policy document per product for the DEV Lambda release (RPL-647). Used by BOTH the release role (environments/dev/release-iam)
+# and its permissions boundary (environments/dev/release-boundaries), so the boundary and the role can never drift apart.
+# Action list = what scripts/dev-lambda-release/*.sh calls (checked by environments/dev/release-iam/tests).
+# Read-only version-number reads (GetFunction, GetFunctionConfiguration) also cover the function's own ":*" qualifiers.
+# Writes (UpdateFunctionCode, PublishVersion, UpdateAlias, PutObject) use exact resources only. No delete action.
+
+locals {
+  # Function and aliases from scripts/dev-lambda-release/lib.sh resolve_product. route_domain = the public domain the script checks.
+  products = {
+    identity = {
+      function     = "ranikun-platform-dev-identity"
+      aliases      = ["live"]
+      route_domain = "api.devai.ranikunlabs.com"
+    }
+    devai-oauth = {
+      function     = "dev-platform-oauth"
+      aliases      = ["live"]
+      route_domain = "oauth.devai.ranikunlabs.com"
+    }
+    devai-mcp = {
+      function     = "dev-platform-mcp-resource"
+      aliases      = ["live"]
+      route_domain = "mcp.devai.ranikunlabs.com"
+    }
+    document-hub = {
+      function     = "dev-platform-document-hub"
+      aliases      = ["web", "mcp"]
+      route_domain = null
+    }
+  }
+
+  p          = local.products[var.product]
+  fn_arn     = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.p.function}"
+  alias_arns = [for a in local.p.aliases : "${local.fn_arn}:${a}"]
+  bucket_arn = "arn:aws:s3:::${var.bucket_name}"
+  prefix_arn = "${local.bucket_arn}/dev-lambda/${var.product}/*"
+
+  # The route check runs for the three products that have a public domain. Its API ID comes from a variable and is checked by format.
+  route_on = local.p.route_domain != null && var.api_id != ""
+  api_arn  = "arn:aws:apigateway:${var.aws_region}::/apis/${var.api_id}"
+
+  statements = concat(
+    [
+      {
+        Sid      = "LambdaReadVersionsAndState"
+        Effect   = "Allow"
+        Action   = ["lambda:GetFunction", "lambda:GetFunctionConfiguration"]
+        Resource = [local.fn_arn, "${local.fn_arn}:*"]
+      },
+      {
+        Sid      = "LambdaUpdateCodeAndPublish"
+        Effect   = "Allow"
+        Action   = ["lambda:UpdateFunctionCode", "lambda:PublishVersion"]
+        Resource = [local.fn_arn]
+      },
+      {
+        # Only this product's release aliases. identity's document-hub alias is never listed (12.7).
+        Sid      = "LambdaMoveOwnAliases"
+        Effect   = "Allow"
+        Action   = ["lambda:GetAlias", "lambda:UpdateAlias"]
+        Resource = local.alias_arns
+      },
+      {
+        Sid      = "ArtifactWriteOwnPrefix"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = [local.prefix_arn]
+      },
+      {
+        Sid      = "ArtifactReadOwnPrefix"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [local.prefix_arn]
+      },
+      {
+        # head-object on a missing key needs ListBucket to answer 404 instead of 403. Listing is limited to this prefix.
+        Sid      = "ArtifactListOwnPrefix"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [local.bucket_arn]
+        # StringLikeIfExists: a HeadObject request carries no s3:prefix. With a plain StringLike the missing key would answer 403,
+        # not 404, and the first upload would fail. The trade-off: a list call WITHOUT a prefix (not made by the scripts) can list
+        # key names of the bucket (hash names of other products). Reading content stays on the own prefix (GetObject resource).
+        Condition = { StringLikeIfExists = { "s3:prefix" = ["dev-lambda/${var.product}/*"] } }
+      },
+    ],
+    local.route_on ? [
+      {
+        # apigatewayv2 get-api-mappings (domain), get-routes (API), get-integration (exact integration IDs only).
+        Sid    = "PublicRouteCheckRead"
+        Effect = "Allow"
+        Action = ["apigateway:GET"]
+        Resource = concat(
+          ["arn:aws:apigateway:${var.aws_region}::/domainnames/${local.p.route_domain}/apimappings", "${local.api_arn}/routes"],
+          [for i in var.integration_ids : "${local.api_arn}/integrations/${i}"],
+        )
+      },
+      {
+        # The route check refuses a function URL without a qualifier. Read only, on this function.
+        Sid      = "FunctionUrlConfigRead"
+        Effect   = "Allow"
+        Action   = ["lambda:GetFunctionUrlConfig"]
+        Resource = [local.fn_arn]
+      },
+    ] : [],
+    var.ssm_parameter_arn == null ? [] : [
+      {
+        # DB applied-SHA parameter, only when the release input names it. Read without decryption: must be a plain String parameter.
+        Sid      = "DbAppliedShaRead"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = [var.ssm_parameter_arn]
+      },
+    ],
+  )
+
+  policy_json = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.statements
+  })
+}

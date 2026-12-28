@@ -107,6 +107,7 @@ resource "aws_cloudwatch_metric_alarm" "extra_table_system_errors" {
     }
   }
 
+  # 빈 값은 0으로 센다(CloudWatch metric math 문서). 기간 내내 지표가 없는 동작이 섞인 경우는 켜기 전에 DEV에서 확인.
   metric_query {
     id          = "total"
     label       = "SystemErrors (hub operations)"

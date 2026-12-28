@@ -12,6 +12,19 @@ variables {
   lambda_source_code_hash  = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
   reserved_concurrency     = 5
   alarm_topic_arns         = ["arn:aws:sns:ap-northeast-2:111122223333:dev-devai-alerts"]
+  # Approved hub settings (RPL-633). Required by the plan once document_hub_enabled is true. Full set: limits_env.tftest.hcl.
+  environment = {
+    PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES     = "10485760"
+    PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES        = "30"
+    PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS         = "200"
+    PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES     = "102400"
+    PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE      = "60"
+    PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE = "20"
+    PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY    = "500"
+    PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE = "10"
+    PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY    = "100"
+    PLATFORM_DOCUMENT_HUB_WRITES                = "enabled"
+  }
 }
 
 run "default_creates_nothing" {
@@ -67,7 +80,7 @@ run "table_only" {
     error_message = "Table must be on demand with both ceilings."
   }
   assert {
-    condition     = aws_dynamodb_table.document_hub[0].deletion_protection_enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].attribute_name == "ttl"
+    condition     = aws_dynamodb_table.document_hub[0].deletion_protection_enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].enabled && aws_dynamodb_table.document_hub[0].point_in_time_recovery[0].recovery_period_in_days == 35 && aws_dynamodb_table.document_hub[0].ttl[0].enabled && aws_dynamodb_table.document_hub[0].ttl[0].attribute_name == "ttl"
     error_message = "Table needs deletion protection, point-in-time recovery and TTL on ttl."
   }
   assert {

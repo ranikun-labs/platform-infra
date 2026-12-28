@@ -119,7 +119,7 @@ if aws s3api head-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --query 'Metad
 else
   grep -qE '404|Not Found|NoSuchKey' "$ERR" \
     || die "S3 head-object failed for a reason other than not-found (not retried)"
-  WRITE_STARTED=1
+  UPLOAD_STARTED=1
   aws s3api put-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --body "$ZIP_PATH" \
     --metadata "sha256=$EXPECTED_SHA256" --checksum-algorithm SHA256 --checksum-sha256 "$B64" \
     --output json >/dev/null 2>"$ERR" || die "S3 upload failed (not retried)"
@@ -160,7 +160,7 @@ info "published version: $NEW_VERSION"
 public_checks_or_stop() {
   public_checks
   [[ "$PUBLIC_RESULT" == "none" || "$PUBLIC_RESULT" == "unverified" ]] || return 0
-  local why="the public check got no answer"
+  local why="the public check got no usable answer (no answer or rate limited)"
   if [[ "$PUBLIC_RESULT" == "none" ]]; then why="no public check is defined for $PRODUCT"; fi
   echo "FAIL: NOT VERIFIED: $(alias_subject) -> $1 (previous $PREV_VERSION); $why. This is not a success. Nothing was reverted." >&2
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

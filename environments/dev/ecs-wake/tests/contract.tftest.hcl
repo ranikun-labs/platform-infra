@@ -85,10 +85,10 @@ run "enabled_contract" {
     error_message = "The wake role must carry the exact dev-boundary policy ARN."
   }
 
-  # IAM: exact resources. Four services, one secret, one log group. No wildcard anywhere.
+  # IAM: exact resources. Four services, one secret, one log group. No wildcard anywhere (any form, not only "*").
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : !contains(s.resources, "*")])
-    error_message = "No wake policy statement may use a wildcard resource."
+    condition     = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
+    error_message = "No wake policy statement may use a wildcard resource (any form). The only wildcard allowed is the own log group's stream suffix (:*)."
   }
   assert {
     condition = length([for s in data.aws_iam_policy_document.wake[0].statement : s if s.sid == "DescribeWakeServices" && toset(s.actions) == toset(["ecs:DescribeServices"]) && toset(s.resources) == toset([
@@ -170,4 +170,80 @@ run "rejects_non_shared_cluster" {
   }
 
   expect_failures = [var.cluster_arn]
+}
+
+# Key source switch (RPL-636 step 6). Default stays on Secrets Manager with no new env or grants.
+run "default_source_is_secrets_manager_only" {
+  command = apply
+
+  variables {
+    ecs_wake_enabled         = true
+    permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-ecs-wake-lambda"
+  }
+
+  assert {
+    condition     = !contains(keys(aws_lambda_function.wake[0].environment[0].variables), "WAKE_HMAC_SOURCE") && !contains(keys(aws_lambda_function.wake[0].environment[0].variables), "WAKE_SSM_PARAMETER_NAME") && aws_lambda_function.wake[0].environment[0].variables.WAKE_SECRET_ID == "ranikun/dev/ecs-wake/hmac"
+    error_message = "Default plan must not add SSM env keys; the Lambda keeps WAKE_SECRET_ID as before."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.wake[0].statement : s if s.sid == "ReadHmacSecretOnly"]) == 1 && length([for s in data.aws_iam_policy_document.wake[0].statement : s if startswith(s.sid, "ReadWakeSsm") || startswith(s.sid, "DecryptWakeSsm")]) == 0
+    error_message = "Default plan must keep the Secrets Manager read and must not grant any SSM read or decrypt."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.wake[0].statement) == 4
+    error_message = "Default plan must keep the four existing wake statements."
+  }
+}
+
+run "ssm_source_reads_one_exact_parameter" {
+  command = apply
+
+  variables {
+    ecs_wake_enabled         = true
+    hmac_secret_source       = "ssm"
+    permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-ecs-wake-lambda"
+  }
+
+  assert {
+    condition     = aws_lambda_function.wake[0].environment[0].variables.WAKE_HMAC_SOURCE == "ssm" && aws_lambda_function.wake[0].environment[0].variables.WAKE_SSM_PARAMETER_NAME == "/ranikun/dev/ecs-wake/hmac" && !contains(keys(aws_lambda_function.wake[0].environment[0].variables), "WAKE_SECRET_ID")
+    error_message = "SSM source must set the exact parameter name and only that store."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.wake[0].statement : s if s.sid == "ReadWakeSsmParameterOnly" && toset(s.actions) == toset(["ssm:GetParameter"]) && toset(s.resources) == toset(["arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/ecs-wake/hmac"])]) == 1
+    error_message = "SSM read must be GetParameter on the one exact parameter ARN."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.wake[0].statement : s if s.sid == "DecryptWakeSsmKeyViaSsm" && toset(s.actions) == toset(["kms:Decrypt"]) && length([for c in s.condition : c.variable if c.variable == "kms:ViaService" && contains(c.values, "ssm.ap-northeast-2.amazonaws.com")]) == 1 && length([for c in s.condition : c.variable if c.variable == "kms:EncryptionContext:PARAMETER_ARN" && contains(c.values, "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/ecs-wake/hmac")]) == 1]) == 1
+    error_message = "KMS decrypt for SSM must be limited by ViaService=ssm and the exact parameter ARN in the encryption context."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.wake[0].statement : s if s.sid == "ReadHmacSecretOnly"]) == 0
+    error_message = "SSM source must drop the Secrets Manager read grant (one store per source)."
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.wake[0].statement) == 5
+    error_message = "SSM source policy must hold the four base statements plus the SSM read and decrypt."
+  }
+  # Every wildcard is rejected (any form). The one exception is the KMS grant, which must be exactly key/* and
+  # carry both conditions: ViaService=ssm and the encryption context PARAMETER_ARN.
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "DecryptWakeSsmKeyViaSsm" ? (toset(s.resources) == toset(["arn:aws:kms:ap-northeast-2:111122223333:key/*"]) && length(s.condition) == 2) : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
+    error_message = "Only the SSM KMS decrypt (key/* with ViaService and PARAMETER_ARN conditions) and the own log group stream suffix may carry a wildcard. Every other statement must have no wildcard."
+  }
+  # The Secrets Manager secret is kept on purpose: switching the source never deletes it.
+  assert {
+    condition     = length(aws_secretsmanager_secret.wake) == 1 && aws_secretsmanager_secret.wake[0].name == "ranikun/dev/ecs-wake/hmac"
+    error_message = "Switching to SSM must keep the existing Secrets Manager secret resource (deletion needs a separate Owner approval)."
+  }
+}
+
+run "rejects_unknown_key_source" {
+  command = plan
+
+  variables {
+    ecs_wake_enabled   = true
+    hmac_secret_source = "file"
+  }
+
+  expect_failures = [var.hmac_secret_source]
 }

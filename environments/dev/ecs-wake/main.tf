@@ -1,12 +1,17 @@
 # DEV wake Lambda: the Worker calls it when the upstream is unavailable, and it sets desiredCount=1 for the
 # gateway, core and one product service. No ALB. Nothing is created while ecs_wake_enabled is false.
 #
-# Auth: HMAC-SHA256 over "<X-Wake-Timestamp>.<raw body>" with the secret in Secrets Manager (value set out-of-band).
+# Auth: HMAC-SHA256 over "<X-Wake-Timestamp>.<raw body>" with the key set out-of-band. The key lives in Secrets Manager
+# (default) or, with hmac_secret_source = "ssm", in one SSM SecureString at /ranikun/dev/ecs-wake/hmac. Only the
+# selected store is read; a failed read rejects the request, never falls back.
 # Skew window 60 seconds. The function URL is auth NONE by design, so the HMAC check is the only gate; reserved
 # concurrency 2 caps abuse and cost.
 #
-# Permissions: ecs:DescribeServices and ecs:UpdateService on exactly four service ARNs, one GetSecretValue on the
-# one secret, and log writes to the one log group. An exact dev-boundary policy ARN is optional (DEV lean setup: null attaches none).
+# Permissions: ecs:DescribeServices and ecs:UpdateService on exactly four service ARNs, log writes to the one log
+# group, and one key read: GetSecretValue on the one secret (secretsmanager), or GetParameter on the one parameter
+# plus kms:Decrypt on the SSM key scoped by ViaService and encryption context (ssm). Only one key read is granted.
+# An exact dev-boundary policy ARN is optional (DEV lean setup: null attaches none). A boundary must also allow
+# ssm:GetParameter and kms:Decrypt when the ssm source is used (see README).
 
 locals {
   on   = var.ecs_wake_enabled ? 1 : 0
@@ -24,6 +29,12 @@ locals {
   secret_name = "ranikun/dev/ecs-wake/hmac"
   log_group   = "/aws/lambda/${local.name}"
   log_arn     = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${local.log_group}"
+
+  # SSM source (RPL-636). One fixed name, not a variable: a changed name is a reviewed diff. Terraform never
+  # creates or reads the value; the Owner writes it out-of-band as a SecureString.
+  use_ssm           = var.hmac_secret_source == "ssm"
+  ssm_parameter     = "/ranikun/dev/ecs-wake/hmac"
+  ssm_parameter_arn = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.ssm_parameter}"
 }
 
 data "archive_file" "wake" {
@@ -83,10 +94,44 @@ data "aws_iam_policy_document" "wake" {
     actions   = ["ecs:UpdateService"]
     resources = local.service_arns
   }
-  statement {
-    sid       = "ReadHmacSecretOnly"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [one(aws_secretsmanager_secret.wake[*].arn)]
+  # Exactly one key store per deploy. Default (secretsmanager) keeps this statement; ssm drops it.
+  dynamic "statement" {
+    for_each = local.use_ssm ? [] : [1]
+    content {
+      sid       = "ReadHmacSecretOnly"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [one(aws_secretsmanager_secret.wake[*].arn)]
+    }
+  }
+  # ssm: GetParameter on the one exact parameter ARN. WithDecryption needs kms:Decrypt on the key that
+  # encrypts the SecureString (aws/ssm by default). The key ARN is not known here (no alias lookup, so no
+  # plan-time KMS read), so the grant uses key/* and is limited by ViaService=ssm and the encryption context
+  # PARAMETER_ARN = this parameter only. This matches the product-lambda precedent (PR 158).
+  dynamic "statement" {
+    for_each = local.use_ssm ? [1] : []
+    content {
+      sid       = "ReadWakeSsmParameterOnly"
+      actions   = ["ssm:GetParameter"]
+      resources = [local.ssm_parameter_arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.use_ssm ? [1] : []
+    content {
+      sid       = "DecryptWakeSsmKeyViaSsm"
+      actions   = ["kms:Decrypt"]
+      resources = ["arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["ssm.${var.aws_region}.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:PARAMETER_ARN"
+        values   = [local.ssm_parameter_arn]
+      }
+    }
   }
 }
 
@@ -109,13 +154,19 @@ resource "aws_lambda_function" "wake" {
   memory_size                    = 128
   reserved_concurrent_executions = 2
 
+  # Default env is unchanged except that the handler code changed. The SSM keys appear only with the ssm switch,
+  # and WAKE_SECRET_ID is dropped then, so the handler has one store to read.
   environment {
-    variables = {
-      WAKE_CLUSTER   = "dev-shared"
+    variables = merge({
+      WAKE_CLUSTER = "dev-shared"
+      WAKE_ALWAYS  = jsonencode(values(local.always))
+      WAKE_TARGETS = jsonencode(local.targets)
+      }, local.use_ssm ? {
+      WAKE_HMAC_SOURCE        = "ssm"
+      WAKE_SSM_PARAMETER_NAME = local.ssm_parameter
+      } : {
       WAKE_SECRET_ID = local.secret_name
-      WAKE_ALWAYS    = jsonencode(values(local.always))
-      WAKE_TARGETS   = jsonencode(local.targets)
-    }
+    })
   }
 
   depends_on = [aws_iam_role_policy.wake, aws_cloudwatch_log_group.wake]

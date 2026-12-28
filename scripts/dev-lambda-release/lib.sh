@@ -97,7 +97,13 @@ resolve_product() {
   case "${1:-}" in
     devai-oauth)
       # server/oauth/lambda-entry.mjs: oidc-provider serves AS metadata at this path.
-      PUBLIC_CHECKS=("GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|\"issuer\"||")
+      # server/oauth/disconnect-flow.mjs:50-57 (oh-my-ai dev e37e7001): a start without parameters is refused with 400 before
+      # the store is touched. NEVER add clientId or disconnectKey here: a valid request writes a record. 503 = the feature is
+      # off or not configured (lambda-entry.mjs:206), which is a failed check. No Origin header: any Origin gets 403.
+      PUBLIC_CHECKS=(
+        'GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|"issuer"||'
+        'GET|https://oauth.devai.ranikunlabs.com/disconnect/start|400|"error":"invalid_request"||'
+      )
       ;;
     devai-mcp)
       # oh-my-ai server/src/lambda.mjs:100-124 (dev e37e7001): no token = 401 without a store read; an unknown access token =
@@ -250,12 +256,16 @@ record_state() {
 
 # Exit handling (review m1). From the first write on, a run that ends without a recorded state (any die, a failed
 # command, a cancelled job) records failed_manual_required. The exit code of the run is kept.
+# The S3 upload is not such a write: the function and the alias are untouched. It only leaves the message below.
 WRITE_STARTED=0
+UPLOAD_STARTED=0
 STATE_RECORDED=0
 on_exit() {
   if [[ "$WRITE_STARTED" == "1" && "$STATE_RECORDED" != "1" ]]; then
     echo "FAIL: stopped after a write was started; a person must check the state (failed_manual_required)" >&2
     record_state failed_manual_required
+  elif [[ "$UPLOAD_STARTED" == "1" && "$WRITE_STARTED" != "1" ]]; then
+    echo "::notice title=Only the package was uploaded::the function and the alias were not changed by this run; the zip may remain in S3 at $KEY"
   fi
   if [[ -n "${WORK:-}" ]]; then rm -rf "$WORK"; fi
 }
@@ -568,7 +578,9 @@ route_check() {
 
 # public_checks: requests after the switch that change no product data. Prints codes only, never bodies.
 # PUBLIC_RESULT: passed = every check got the expected answer. failed = an answer came and it is not the expected one.
-# unverified = no answer at all (network error or timeout). none = no check is defined. Only passed is a success.
+# unverified = no answer at all (network error or timeout), or still rate limited (429). none = no check is defined.
+# Only passed is a success. A 429 says nothing about the new version, so it never causes a revert by itself. A 5xx seen
+# earlier in the same check does: 503 then 429 stays failed. One failed check makes the whole result failed.
 # Transient results (no answer, 429, 502, 503, 504) are retried at most 2 times. --max-time is above the API's 30 s limit,
 # so a hanging function shows up as an HTTP 5xx answer (failed) and not as a missing answer.
 public_checks() {
@@ -577,7 +589,7 @@ public_checks() {
     info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed address in the code)"
     return 0
   fi
-  local item method url code body_re origin data bearer got try answer total=0 pass=0 silent=0
+  local item method url code body_re origin data bearer got try answer server_error total=0 pass=0 silent=0
   local -a args
   for item in "${PUBLIC_CHECKS[@]}"; do
     IFS='|' read -r method url code body_re origin data bearer <<<"$item"
@@ -586,16 +598,21 @@ public_checks() {
     if [[ -n "$origin" ]]; then args+=(-H "Origin: $origin"); fi
     if [[ -n "$bearer" ]]; then args+=(-H "Authorization: Bearer $bearer"); fi
     if [[ -n "$data" ]]; then args+=(-H 'Content-Type: application/json' --data "$data"); fi
+    server_error=0
     for try in 1 2 3; do
       : >"$WORK/pc-body"
       got="$(curl "${args[@]}" "$url" 2>/dev/null)" || got="000"
       [[ "$got" =~ ^[1-9][0-9][0-9]$ ]] || got="000"
+      if [[ "$got" == 5* ]]; then server_error=1; fi
       if (( try == 3 )) || [[ ! "$got" =~ ^(000|429|502|503|504)$ ]]; then break; fi
       sleep "${PUBLIC_CHECK_RETRY_DELAY:-3}"
     done
     answer="unexpected answer"
     if [[ "$got" == "000" ]]; then
       answer="no answer"
+      silent=$((silent + 1))
+    elif [[ "$got" == "429" ]] && (( server_error == 0 )); then
+      answer="rate limited, not confirmed"
       silent=$((silent + 1))
     elif [[ "$got" == "$code" ]] && { [[ -z "$body_re" ]] || grep -qE -- "$body_re" "$WORK/pc-body"; }; then
       answer="as expected"

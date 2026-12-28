@@ -27,15 +27,24 @@ CloudWatch 경보는 모두 14개다. 값은 실측이 아니라 시작값이다
 
 ## 비용
 
-공식 요금표(서울, 2026-12-22 확인) 기준이다.
+AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가격 목록과 요금 안내 페이지를 읽어 확인했다(가격 목록 게시일 2026-12-17). 계정의 실제 청구액은 이 문서에 없다.
 
-- 표준 경보는 1개에 월 0.10달러, 계정 전체에서 10개까지 무료다. 14개면 월 0.40~1.40달러다. 계정의 다른 경보가 무료분을 얼마나 쓰는지에 따라 달라진다.
-- 예산 알림은 무료다(자동 조치를 붙이지 않는다).
-- SNS 메일은 월 1,000건까지 무료, 이후 10만 건에 2달러다.
+| 항목 | 서울 단가 | 무료 한도 | 이 루트가 더하는 월 비용 |
+|---|---|---|---|
+| 표준 경보 | 경보 1개당 월 0.10달러 | 계정 전체 경보 중 10개 무료 | 신규 14개: 무료분을 모두 남길 때 0.40달러, 무료분을 쓰지 않을 때 1.40달러 |
+| 예산(알림만) | 무료 | 조치형 예산만 과금(이 루트는 조치를 붙이지 않는다) | 0달러 |
+| SNS 이메일 | 10만 건당 2달러 | 월 1,000건 무료 | 경보가 드물면 0달러 |
+| SNS 주제·정책·요청 | 요청은 월 100만 건까지 무료 | 무료 | 0달러 |
+| 기본 지표(Lambda, API Gateway, SES) | 무료 | 해당 없음 | 0달러 |
+
+- 실제 청구 값은 계정의 기존 경보 개수에 따라 0.40~1.40달러 사이에서 정해진다. 기존 경보 수는 이 저장소에서 확인하지 못했다.
+- 같은 주제를 쓰는 되돌리기 재시도 경보 4개는 이 루트 밖(`platform` 루트)에 있다. 이 루트와 합치면 경보 18개이고, 무료분 10개를 빼면 월 0.80~1.80달러다. 재시도 경보의 사용자 지표 3개(`DevAi/OAuthRevokeRetry` 네임스페이스)는 서울 기준 지표당 월 0.30달러이며, 이 루트가 새로 만드는 비용은 아니다.
+- 문서 허브 경보(`environments/dev/document-hub`)는 dev에 코드가 이미 있다. 기본 6개이고, 추가 스위치 `document_hub_extra_alarms_enabled`까지 켜면 8개다. 이 표의 비용에는 넣지 않았다. 이 루트 밖의 경보이고, 켜지기 전에는 생기지 않는다.
+- 문서 허브 루트는 `scripts/dev-terraform`이 지원하지 않는다(지원 루트: shared, platform, carelog, finance, identity-lambda, devai-alarms, operator-audit). 그래서 이 도구로는 아직 적용할 수 없다.
 
 ## 별도 루트에 둔 이유
 
-`platform` 루트는 `dev` 병합마다 자동 plan이 돌고, 그 루트에는 SNS를 두지 않는다는 시험이 있다.
+`platform` 루트는 `dev` 병합마다 자동 plan이 돌고, 그 루트 README는 SNS를 두지 않는다고 적는다(이를 막는 자동 시험은 없다).
 별도 루트는 병합의 영향이 없고, 경보를 잘못 바꿔도 서비스 자원을 건드리지 않는다.
 대신 자동 적용이 없어 운영자가 `scripts/dev-terraform`으로 직접 적용한다.
 
@@ -44,33 +53,55 @@ CloudWatch 경보는 모두 14개다. 값은 실측이 아니라 시작값이다
 실제 적용은 Owner의 별도 승인이 필요하다.
 
 1. `platform` 루트의 세 도메인 API와 세 Lambda가 이미 있는지 확인한다. API가 없으면 plan이 멈춘다. Lambda 이름은 plan이 확인하지 않는다.
-2. 적용할 역할에 이 루트의 state 키(`dev/devai-alarms/terraform.tfstate`)와 잠금 파일, CloudWatch 경보, SNS 주제, Budgets, API Gateway 조회 권한이 있는지 확인한다. 없으면 멈추고 운영 세션에 요청한다.
-3. 저장소 밖에서 값을 정한다. 아래 금액은 예시다. 최근 월 비용을 보고 정한다.
+   - 멈춤: API가 없거나 이름이 둘 이상 잡히면 `platform` 루트를 먼저 맞춘다. Lambda 이름은 콘솔에서 따로 본다.
+2. 적용할 역할에 이 루트의 state 키(`dev/devai-alarms/terraform.tfstate`)와 잠금 파일, CloudWatch 경보, SNS 주제, Budgets, API Gateway 조회 권한이 있는지 확인한다.
+   - 멈춤: 권한이 없으면 멈추고 운영 세션에 요청한다.
+3. 저장소 밖에서 값을 정한다. 아래 금액은 예시다. 최근 월 비용을 보고 정한다. 금액이 없으면 `monthly_budget_usd` 검사에서 plan이 멈춘다(켤 수 없다).
+   - 멈춤: 금액을 정하지 못했으면 켜지 않는다.
+   - 필요한 환경 변수 이름: `TF_VAR_aws_region`, `TF_VAR_name_prefix`(`platform` 루트와 같은 값), `TF_VAR_devai_alarms_enabled=true`, `TF_VAR_monthly_budget_usd`(금액). 계정 ID와 역할 등 나머지 설정은 [DEV Terraform 운영 문서](../dev-terraform-operator.md)를 따른다.
+   - plan 실행: `scripts/dev-terraform plan devai-alarms /private/path/alarms.tfplan`. plan 파일을 보는 방법(`show`)도 같은 운영 문서에 있다.
+
+4. plan 원본을 본다. 생성 17개(경보 14, 주제 1, 주제 정책 1, 예산 1), 변경 0, 삭제 0이고, 이메일 구독(`aws_sns_topic_subscription`)이 0개여야 한다.
+   - 멈춤: 숫자가 다르거나, 삭제·교체가 있거나, 출력에 메일 주소가 보이면 적용하지 않는다. 원인을 Owner에게 보고한다.
+5. Owner 승인을 받는다. 승인 대상은 4단계에서 본 plan 파일과 출력된 SHA-256이다.
+   - 멈춤: 승인이 없거나 해시가 다르거나, Terraform이 plan이 오래됐다고 거부하면 새 plan을 만들어 1~4단계를 다시 한다.
+6. 승인된 해시로 적용한다. 방법은 [DEV Terraform 운영 문서](../dev-terraform-operator.md)를 따른다.
+   - 멈춤: 적용이 실패하면 재시도하지 않는다. 콘솔에서 생긴 자원을 확인하고 Owner에게 보고한다.
+7. SNS 콘솔에서 `dev-devai-alerts` 주제에 이메일 구독을 직접 만든다. 주소는 저장소·Terraform·Jira·로그 어디에도 적지 않는다.
+   - 멈춤: 주제가 없으면 6단계가 실패한 것이므로 여기서 멈춘다.
+8. 받은 확인 메일의 링크를 누른다. 확인 전에는 아무 메일도 오지 않는다.
+   - 멈춤: 확인 메일이 오지 않으면 스팸함과 구독 상태(대기 중)를 본다. 그래도 없으면 여기서 멈춘다.
+9. 시험 알림을 한 번 보낸다. 상태만 잠깐 바꾸며 서비스에는 영향이 없다. 값을 `--region`으로 명시한다.
 
    ```bash
-   export TF_VAR_aws_region=ap-northeast-2
-   export TF_VAR_name_prefix='platform 루트와 같은 값'
-   export TF_VAR_devai_alarms_enabled=true
-   export TF_VAR_monthly_budget_usd=30
-   scripts/dev-terraform plan devai-alarms /private/path/alarms.tfplan
+   aws cloudwatch set-alarm-state --region ap-northeast-2 --alarm-name dev-devai-api-mcp-5xx --state-value ALARM --state-reason 'notification test'
    ```
 
-4. plan이 생성 17개(경보 14, 주제 1, 주제 정책 1, 예산 1), 변경 0, 삭제 0인지 확인한다.
-5. 승인된 해시로 적용한다. 방법은 [DEV Terraform 운영 문서](../dev-terraform-operator.md)를 따른다.
-6. SNS 콘솔에서 `dev-devai-alerts` 주제에 이메일 구독을 직접 만들고, 받은 확인 메일의 링크를 누른다. 확인 전에는 아무 메일도 오지 않는다.
-7. 시험 알림을 한 번 보낸다. 상태만 잠깐 바꾸며 서비스에는 영향이 없다.
-
-   ```bash
-   aws cloudwatch set-alarm-state --alarm-name dev-devai-api-mcp-5xx --state-value ALARM --state-reason 'notification test'
-   ```
-
-8. 정상 요청을 몇 건 보낸 뒤 CloudWatch에서 각 API의 `Count`와 각 함수의 `Invocations`에 데이터가 보이는지 확인한다. 보이지 않으면 이름이 틀린 것이고 경보는 울리지 않는다.
+   - 멈춤: 메일이 오지 않으면 경보의 조치 대상이 주제 ARN인지 콘솔에서 본다. `alarm_notifications_enabled=false`로 적용했다면 메일이 오지 않는 것이 정상이므로 켠 뒤 다시 한다.
+   - 이 시험은 경보 메일 경로만 확인한다. 예산 알림 경로(월 예산 메일)는 확인하지 않는다. 예산 메일은 실제 비용 기준이라 이 시험으로 검증할 수 없고, 별도로 확인하지 않았다(UNKNOWN).
+10. 정상 요청을 몇 건 보낸 뒤 CloudWatch에서 각 API의 `Count`와 각 함수의 `Invocations`에 데이터가 보이는지 확인한다. 보이지 않으면 이름이 틀린 것이고 경보는 울리지 않는다.
+    - 멈춤: 데이터가 없으면 경보를 믿지 않는다. 이름을 고치려면 코드 변경 PR을 거친다.
+11. 되돌리기: 소리만 끄려면 `alarm_notifications_enabled=false`로 plan·apply 하고, 메일을 멈추려면 구독을 지운다. 완전히 없애는 것은 아래 "끄는 방법"을 따르며 Owner 승인이 필요하다.
+    - 순서 주의: 주제를 지우기 전에 먼저 `platform` 루트의 `m20_revoke_retry_alarm_notify=false`를 적용하고, 문서 허브 `alarm_topic_arns`를 빈 목록으로 맞춘다. 순서가 틀리면 주제를 가리키던 경보 조치가 조용히 끊긴다.
 
 ### 메일 주소를 Terraform에 넣지 않는 이유
 
 `alert_email`을 쓰면 구독까지 자동으로 만들지만, 주소가 state와 저장된 plan에 평문으로 남는다.
 그래서 기본은 콘솔에서 직접 구독하는 것이다. 어느 쪽이든 실제 주소를 저장소, PR, Jira에 적지 않는다.
 한 번 `alert_email`로 적용한 주소는 값을 지운 뒤에도 state의 이전 버전에 남을 수 있다.
+
+## 되돌리기 재시도 경보 4개 잇기 (별도 순서)
+
+`platform` 루트의 되돌리기 재시도 경보 4개(`dev-devai-oauth-revoke-retry-*`)는 `m20_revoke_retry_alarm_notify` 기본값 false라서 상태만 바뀌고 메일은 가지 않는다. 이 루트의 주제가 적용된 뒤에 잇는다. 순서를 바꾸지 않는다.
+
+1. 이 루트를 위 순서대로 적용한다. 주제와 주제 정책이 생긴다.
+2. `dev-pinned.tfvars`에 `m20_revoke_retry_alarm_notify = true`를 넣는 변경을 별도 PR로 낸다. 코드상 바뀌는 것은 경보 4개의 조치 대상뿐이다(생성·삭제 0이어야 한다. 실제 plan은 아직 확인하지 않았다).
+3. 병합 뒤 `platform` plan을 확인하고 Owner가 `dev-infra-apply`를 승인한다.
+4. 콘솔 또는 `aws cloudwatch describe-alarms --region ap-northeast-2 --alarm-names`로 4개 경보의 조치 대상이 `dev-devai-alerts` 주제인지, `ActionsEnabled`가 true인지, `StateValue`가 무엇인지 확인한다. 이미 `ALARM`이면 상태가 바뀌지 않으므로 그 경보는 메일이 오지 않는다. 이때는 원인을 직접 본다. 필요하면 한 개만 골라 시험 알림을 보낸다.
+
+- 멈춤: 주제가 없는 상태에서 2단계 PR을 병합하지 않는다. 주제가 없을 때 AWS가 경보 조치 설정을 어떻게 응답하는지 이 저장소에서 확인하지 못했다(UNKNOWN). 그래서 순서로 막는다.
+- 문서 허브 루트(`environments/dev/document-hub`)는 같은 주제를 `alarm_topic_arns` 변수로 받는다. 기본값은 빈 목록이라 이 값을 넣어야 수신자가 생긴다. 이 루트의 경보 이름은 `dev-devai-` 접두사를 쓰므로 주제 정책을 통과한다.
+- 이 루트는 `scripts/dev-terraform`으로 적용할 수 없다(지원 루트 목록에 없다). 그래서 이 주제 연결은 이 도구로 할 수 없고, 문서 허브 루트를 지원하는 별도 승인 절차가 생긴 뒤에 한다.
 
 ## 울리면 할 일
 
@@ -88,7 +119,7 @@ CloudWatch 경보는 모두 14개다. 값은 실측이 아니라 시작값이다
 
 - 잠깐 조용히: `TF_VAR_alarm_notifications_enabled=false`로 plan·apply 한다. 경보는 남고 메일만 멈춘다. 예산 메일은 계속 온다.
 - 바로 멈추기: SNS 콘솔에서 구독을 지운다. 예산 메일도 함께 멈춘다. `alert_email`로 만든 구독이면 다음 적용 때 다시 생긴다.
-- 완전히 없애기: `devai_alarms_enabled=false`로 plan 하면 삭제 차단 검사에 걸린다. 정상이다. Owner 승인을 받아 삭제할 주소를 하나씩 `--allow-delete-address`로 넘긴다.
+- 완전히 없애기: `devai_alarms_enabled=false`로 plan 하면 삭제 차단 검사에 걸린다. 정상이다. 먼저 위 "되돌리기 재시도 경보 4개 잇기"의 순서대로 `m20_revoke_retry_alarm_notify=false`를 적용하고 문서 허브 `alarm_topic_arns`를 비운다. 그다음 Owner 승인을 받아 삭제할 주소를 하나씩 넘긴다. 형식은 `scripts/dev-terraform plan devai-alarms <plan> --allow-delete-address '<정확한 주소>' --approval-ref <Jira 키>`이고, 승인 참조(Jira 키 또는 결정 ID)는 필수다.
 
 켠 뒤에는 plan마다 위 변수를 똑같이 넣는다. 빠뜨리면 전부 삭제하는 plan이 되고, 삭제 차단 검사가 막는다.
 

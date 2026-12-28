@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -267,6 +268,53 @@ class HubReleaseTest(unittest.TestCase):
         self.assertNotIn("$LATEST", " ".join(self.calls()))
         self.assertEqual(out.read_text().strip(), "deploy_state=deployed_unverified")
         self.assertNotIn("SECRET-BODY-DO-NOT-PRINT", proc.stdout + proc.stderr)
+
+    def test_rate_limit_keeps_both_aliases_and_a_real_error_reverts_both(self):
+        # The hub has no public check yet, so 429 cannot occur today. A copy of the scripts gets one made-up check, to prove
+        # that the shared rule holds for two aliases before an address is added. curl is a stub: no request is sent.
+        copy = self.tmp / "scripts"
+        shutil.copytree(SCRIPTS, copy)
+        lib = (copy / "lib.sh").read_text()
+        self.assertEqual(lib.count("\npublic_checks() {\n"), 1)
+        lib = lib.replace(
+            "\npublic_checks() {\n", "\npublic_checks() {\n  PUBLIC_CHECKS=('GET|https://hub.example.invalid/|200|||')\n")
+        # The copy is outside the repository: point its commit check (covered by the gate tests) at this checkout.
+        lib, n = re.subn(r"(?m)^LAMBDA_ROOT=.*$", f"LAMBDA_ROOT='{REPO}'", lib)
+        self.assertEqual(n, 1)
+        (copy / "lib.sh").write_text(lib)
+        codes = self.tmp / "codes"
+        (self.bin / "curl").write_text(
+            f"#!/usr/bin/env bash\nhead -n1 '{codes}'\nsed -i 1d '{codes}'\n")
+        _exec(self.bin / "curl")
+        out = self.tmp / "gh_output"
+        for answers, state, updates in (("429 429 429", "deployed_unverified", 2), ("503 429 429", "reverted", 4),
+                                        ("429 500", "reverted", 4), ("429 200", "deployed", 2)):
+            with self.subTest(answers=answers):
+                for path in (out, self.log):
+                    path.unlink(missing_ok=True)
+                codes.write_text(answers.replace(" ", "\n") + "\n")
+                script = self.happy_script()
+                for name, at_new in (("web", 3), ("mcp", 2)):  # reads at version 6 before the revert
+                    if state == "reverted":
+                        script[f"lambda get-alias n={name} query=[FunctionVersion,RevisionId]"] = (
+                            [_resp(out="5\tREV1")] * 2 + [_resp(out="6\tREV2")] * at_new + [_resp(out="5\tREV3")])
+                    script[f"lambda get-function-configuration q={name} query=State"] = [_resp(out="Active")]
+                script["lambda get-function-configuration q=6 query=Description"] = [_resp(out="commit=x")]
+                cfg = [_resp(out=json.dumps({"Environment": {"Variables": {"A": "b"}}, "MemorySize": 256}))]
+                script["lambda get-function-configuration"] = cfg
+                self.script_file.write_text(json.dumps(script))
+                self.state.unlink(missing_ok=True)
+                self.gh_state.unlink(missing_ok=True)
+                proc = subprocess.run(["bash", str(copy / "release.sh")], capture_output=True, text=True, timeout=60,
+                                      env=self.env(GITHUB_OUTPUT=str(out), PUBLIC_CHECK_RETRY_DELAY="0"))
+                self.assertTrue(out.exists(), proc.stdout + proc.stderr)
+                self.assertEqual(out.read_text().strip(), f"deploy_state={state}", proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, 0 if state == "deployed" else 1)
+                moved = self.calls_of("lambda update-alias")
+                self.assertEqual(len(moved), updates)
+                for name in ("web", "mcp"):
+                    versions = [c for c in moved if f"--name {name} " in c]
+                    self.assertIn("--function-version 5" if state == "reverted" else "--function-version 6", versions[-1])
 
     def test_second_alias_failure_reverts_the_first_and_is_a_failure(self):
         script = self.happy_script()

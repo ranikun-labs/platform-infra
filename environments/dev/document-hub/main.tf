@@ -114,9 +114,10 @@ resource "aws_dynamodb_table" "document_hub" {
     attribute_name = "ttl"
     enabled        = true
   }
-  # Default window is 35 days: a deleted document stays recoverable for that long.
+  # 35 days of backup, stated instead of left to the provider default. The deletion-mark contract (40 days) assumes this window.
   point_in_time_recovery {
-    enabled = true
+    enabled                 = true
+    recovery_period_in_days = 35
   }
 
   lifecycle {

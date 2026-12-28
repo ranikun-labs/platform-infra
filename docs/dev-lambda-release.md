@@ -74,7 +74,7 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 - 대상 버전이 존재하고 `Active`일 때만 alias `live`만 바꾼다. 코드는 바꾸지 않는다.
 - 이미 그 버전이면 아무 것도 바꾸지 않고 `deploy_state=already_at_target`을 기록해 끝낸다.
 - 전환 뒤에는 alias 버전과 상태를 다시 확인한다. 공개 API의 경로와 공개 응답은 확인하지 않는다.
-- 쓰기 시작 뒤 실패하면 `deploy_state=failed_manual_required`를 남긴다(exit 1 또는 2).
+- 함수 코드 갱신이나 별칭 변경을 시작한 뒤 실패하면 `deploy_state=failed_manual_required`를 남긴다(exit 1 또는 2).
 
 ## 5. 권한과 자원(켜기 전에 사람이 만든다. 이번 변경은 만들지 않았다)
 
@@ -198,7 +198,7 @@ resource "aws_lambda_alias" "live" {
 
 ### 8.1 문서 허브(RPL-633)의 소유권 충돌 (추천 A를 이 변경으로 적용해 해결)
 
-`environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경으로 `ignore_changes`를 두어 Terraform이 별칭 버전과 함수 코드를 되돌리지 않게 했다(Owner 결정 대상이었던 추천 A).
+`environments/dev/document-hub/main.tf`에서 확인했다. 이 변경 전에는 Terraform이 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리했고, 함수 코드도 `s3_key`·`source_code_hash`로 관리했다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 했다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경으로 `ignore_changes`를 두어 Terraform이 별칭 버전과 함수 코드를 되돌리지 않게 했다(Owner 결정 대상이었던 추천 A).
 
 - 주석: `main.tf`의 별칭 주석은 "두 별칭이 각자 되돌아간다"에서 "릴리스 도구가 두 별칭을 함께 옮기고 함께 되돌린다"로 고쳤다. 도구는 두 별칭을 함께 옮기고 함께 되돌린다.
 
@@ -325,10 +325,10 @@ jobs:
 | `already_at_target` | 되돌리기 대상이 이미 현재 버전이다 | 되돌리기 성공(변경 없음) | 0 |
 | `superseded` | dev의 새 커밋이 테스트한 커밋의 후손이다. 이 실행은 별칭을 옮기지 않았다 | 건너뜀(배포 안 됨) | 0 |
 | `blocked_db_migration` | DB 마이그레이션이 적용되지 않았을 수 있다. 쓰기 전에 멈췄다 | 실패 | 1 |
-| `deployed_unverified` | 별칭은 새 버전을 가리키지만 공개 확인이 정의되지 않았거나 응답을 받지 못했다. 되돌리지 않았다 | 실패(사람 확인 필요) | 1 |
+| `deployed_unverified` | 별칭은 새 버전을 가리키지만 공개 확인이 정의되지 않았거나, 응답을 받지 못했거나, 요청 제한(429)이 풀리지 않았다. 되돌리지 않았다 | 실패(사람 확인 필요) | 1 |
 | `reverted` | 확인 실패 뒤 이전 버전으로 자동 되돌렸다 | 실패 | 1 |
-| `failed_manual_required` | 쓰기를 시작한 뒤 멈췄다. 자동으로 되돌리지 않았거나, 되돌리기가 실패했거나, 중간 단계에서 실패·취소됐다. 사람이 함수·별칭·버전을 확인한다 | 실패(사람 확인 필요) | 1 또는 2, 취소는 130·143 |
-| (빈 값) | 스위치 꺼짐 또는 쓰기 전 거절(별칭 없음, 경로 불일치, 설정 차이, 필수 입력 없음, 후손 아님 등) | 배포 안 됨 | 0(스위치 꺼짐) 또는 1 |
+| `failed_manual_required` | 함수 코드 갱신이나 별칭 변경을 시작한 뒤 멈췄다. 자동으로 되돌리지 않았거나, 되돌리기가 실패했거나, 중간 단계에서 실패·취소됐다. 사람이 함수·별칭·버전을 확인한다 | 실패(사람 확인 필요) | 1 또는 2, 취소는 130·143 |
+| (빈 값) | 스위치 꺼짐 또는 쓰기 전 거절(별칭 없음, 경로 불일치, 설정 차이, 필수 입력 없음, 후손 아님 등). S3 업로드만 하고 멈춘 경우도 여기다. 함수와 별칭은 그대로이고, 남았을 수 있는 S3 키를 로그 알림에 적는다 | 배포 안 됨 | 0(스위치 꺼짐) 또는 1 |
 
 `deployed`와 `already_deployed`만 배포 성공이다. 실행기 자체가 강제로 사라지면(예: 러너 중단) 상태를 남기지 못해 빈 값일 수 있다. 실행이 실패인데 상태가 비어 있으면 로그에서 어디까지 갔는지 확인한다.
 
@@ -337,7 +337,7 @@ jobs:
 | 제품 | 함수 | 호출 저장소 | 별칭 | 고정된 공개 도메인 | 공개 확인 | 현재 |
 |---|---|---|---|---|---|---|
 | identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | `api.devai.ranikunlabs.com` | 토큰 없는 `POST /api/v1/auth/dev-ai/consent/token`이 401과 `UNAUTHENTICATED` | 켜지 않음. 12.4절 순서 필요 |
-| devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | `oauth.devai.ranikunlabs.com` | `GET /.well-known/oauth-authorization-server`가 200과 `issuer` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | `oauth.devai.ranikunlabs.com` | `GET /.well-known/oauth-authorization-server`가 200과 `issuer`, 파라미터 없는 `GET /disconnect/start`가 400과 `invalid_request` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
 | devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | `mcp.devai.ranikunlabs.com` | `POST /mcp`가 토큰 없이 401, 가짜 access token으로 401(둘 다 앱 오류 코드 `-32001`) | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
 | finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음 | 배포해도 `deployed_unverified`(실패)로 끝난다. 의도된 동작이다. 근거 있는 확인 주소를 `lib.sh`에 추가하면 성공할 수 있다 |
 
@@ -354,15 +354,18 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 공개 확인 규칙:
 
 - 정해진 답일 때만 통과한다. 다른 답이면 실패이고, 되돌려도 안전하다고 증명된 경우에만 자동으로 되돌린다(12.10절).
-- 무응답, 429, 502, 503, 504만 최대 2번 다시 시도한다. 끝까지 무응답이면 `deployed_unverified`, 끝까지 5xx·429면 실패다.
+- 무응답, 429, 502, 503, 504만 최대 2번 다시 시도한다. 끝까지 무응답이거나 429면 `deployed_unverified`이고 되돌리지 않는다. 끝까지 5xx면 실패다.
+- 섞여 나온 경우: 같은 확인에서 5xx가 한 번이라도 나온 뒤 429로 끝나면 실패다. 429 뒤에 다른 오류로 끝나도 실패다. 확인이 두 개면 하나라도 실패일 때 전체가 실패다. 5xx 뒤 무응답으로 끝나면 `deployed_unverified`다.
 - 근거: identity는 platform-services `DevAiConsentBearerFilter.java:107`(401 `UNAUTHENTICATED`), OAuth는 `server/oauth/lambda-entry.mjs`, MCP는 `server/src/lambda.mjs:100-124`와 `server/oauth/verify-access.mjs:45-49`(oh-my-ai dev `e37e7001`).
 - identity 확인이 쓰는 데이터는 IP 요청 제한 횟수뿐이다(`DevAiConsentHttpConfiguration.java:89-95`, `DynamoDevAiIpRateLimiter.java:66`). 토큰이 없으면 계정 조회 전에 거부하고(`DevAiAccessCheck.java:73-74`) 컨트롤러까지 가지 않는다(`DevAiConsentBearerFilter.java:105-111`).
 - **이 확인은 로그인 성공이나, 해제한 토큰이 거부되는 것을 증명하지 않는다.** 같은 뜻의 영어 문장이 배포 성공 로그와 요약에도 나온다.
 - 한계: 모든 확인은 옛 코드도 같은 답을 낸다. "새 버전이 응답했다"를 증명하지 않는다. 새 버전이라는 근거는 별칭 버전, 코드 해시, 경로 확인을 합친 것이다.
 - MCP의 가짜 토큰 확인은 토큰 테이블을 한 번 읽는다. 쓰는 데이터는 없다(실패 횟수는 함수 메모리에만 있다). 저장소를 읽지 못하면 503이라 실패로 끝난다.
-- 넣지 않은 확인과 이유(oh-my-ai dev `e37e7001`):
-  - 가짜 refresh token 거부: `POST /token`은 등록된 `client_id`가 있어야 refresh token까지 검사한다. 이 값은 배포 환경 변수(`OAUTH_CLIENT_ID`)이고 코드에 없다. 처음부터 없던 토큰의 응답과 쓰기 여부도 코드에서 끝까지 확인하지 못했다.
-  - 로그인 없는 연결 해제 시작 거부: `GET /disconnect/start`는 로그인을 요구하지 않는다. 형식이 맞으면 기록을 하나 쓰고 303으로 답한다(`server/oauth/disconnect-flow.mjs:50-88`). 거부되지 않고 데이터를 쓰므로 넣지 않는다.
+- OAuth의 `GET /disconnect/start`는 파라미터 없이 보내고 400과 `"error":"invalid_request"`만 통과로 본다.
+  - 파라미터 검사가 저장보다 먼저라 쓰는 데이터가 없다(`server/oauth/disconnect-flow.mjs:50-57`, 저장은 그 뒤다). 유효한 파라미터를 넣으면 기록이 생기므로 넣지 않는다.
+  - Origin 헤더도 보내지 않는다. 있으면 403이다(`server/oauth/lambda-entry.mjs:180-187`).
+  - 503은 연결 해제 기능이 꺼졌거나 설정이 없다는 뜻이라 확인 실패다. 이 기능이 꺼져 있으면 OAuth 배포는 성공할 수 없다.
+- 가짜 refresh token 거부는 배포 뒤에 확인하지 않는다. 데이터를 쓰지 않는다는 근거가 없다. **배포 전 oh-my-ai CI로만 본다.**
 - 한계: identity 확인은 앱 설정 `platform.identity.dev-ai.consent-confirm.enabled=true`일 때만 정해진 답을 낸다. 꺼져 있으면 배포가 실패로 끝난다.
 
 ### 12.4 로그인 서버(identity) 첫 배포: 수동 관찰 후 자동

@@ -109,6 +109,33 @@ class DevTerraformScriptTest(unittest.TestCase):
         plan_line = [line for line in self.log.read_text().splitlines() if " plan " in f" {line} "][-1]
         self.assertIn("environments/dev/operator-audit", plan_line)
 
+    def test_document_hub_is_an_allowed_root_and_plans_and_applies(self):
+        plan = self.plans / "document-hub.tfplan"
+        result = self.run_script("plan", "document-hub", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan_line = [line for line in self.log.read_text().splitlines() if " plan " in f" {line} "][-1]
+        self.assertIn("environments/dev/document-hub", plan_line)
+        self.assertNotIn("-var-file=", plan_line)
+        digest = hashlib.sha256(b"fake-plan-bytes").hexdigest()
+        apply = self.run_script("apply", "document-hub", str(plan), digest)
+        self.assertEqual(apply.returncode, 0, apply.stderr)
+        self.assertTrue(self.applied())
+
+    def test_release_boundaries_stays_rejected_as_a_trust_root(self):
+        # docs/decisions/0003 section 7: release-boundaries is a trust root with its own CI path, not a local-tool root.
+        result = self.run_script("plan", "release-boundaries", str(self.plans / "rb.tfplan"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Usage:", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_similar_root_names_are_rejected_before_any_terraform_call(self):
+        for root in ("document-hub2", "document_hub", "document-hub-x", "document-hub/..", "document-hub/", "Document-Hub"):
+            with self.subTest(root=root):
+                result = self.run_script("plan", root, str(self.plans / "x.tfplan"))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", result.stderr)
+                self.assertFalse(self.log.exists())
+
     def test_unknown_root_is_rejected_before_any_terraform_call(self):
         for root in ("identity", "identity-lambda/..", "github-terraform-apply"):
             with self.subTest(root=root):
