@@ -1,81 +1,113 @@
-# DEV Lambda 릴리스 보관소와 배포 역할 (RPL-647)
+# DEV Lambda 릴리스 보관소, 권한 상한, 배포 역할 (RPL-647)
 
-Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하려면 ZIP을 올릴 S3 보관소와 제품마다 배포 역할이 먼저 있어야 한다. 이 실행서는 그 둘을 Terraform으로 만드는 루트 `environments/dev/release-iam`의 적용 절차다.
+Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하려면 ZIP을 올릴 S3 보관소, 제품마다 권한 상한(boundary), 배포 역할이 필요하다. 이 실행서는 세 가지를 만드는 두 루트의 적용 절차다.
+
+- `environments/dev/release-boundaries`: 제품별 상한 `/dev-boundary/dev-lambda-release-<제품>`(기존 상한과 같은 신뢰 루트에 둔다)
+- `environments/dev/release-iam`: 보관소와 제품별 배포 역할 `dev-lambda-release-<제품>`
+- 두 루트의 정책 문서는 `modules/dev-lambda-release-policy` 하나에서 만든다. 상한과 역할이 어긋날 수 없다.
 
 - 기본은 꺼짐이다. 이 변경을 병합해도 AWS 자원은 0개다.
 - 이 변경은 AWS를 호출하지 않았다. plan·apply는 하지 않았다. 아래 "예상 수"는 시험 기준이며 실제 plan 결과가 아니다.
-- CI의 plan·apply 대상이 아니다. 관리자가 로컬에서 적용한다(`release-boundaries`와 같은 방식).
-- 배포 도구 PR 172(`docs/dev-lambda-release.md`)는 보완 중이다. 함수 이름, 제품 키, environment 이름이 바뀌면 이 루트의 `locals.products`와 시험을 함께 고친다.
+- CI의 plan·apply 대상이 아니다. 관리자가 로컬에서 적용한다(`release-boundaries`와 같은 방식). CI 검증 목록에는 `release-iam`이 추가됐다.
+- 근거: 배포 스크립트 `scripts/dev-lambda-release/{lib,release,rollback}.sh`(dev 병합본)가 부르는 AWS 동작 목록. 시험 `environments/dev/release-iam/tests/release_iam.tftest.hcl`의 `script_contract_*`가 스크립트와 역할을 대조한다.
 
-## 1. 자원과 예상 수
+## 1. 적용 순서 (상한 먼저)
 
-| 켜는 것 | 생성 | 변경 | 삭제 |
+1. 상한: `environments/dev/release-boundaries`에서 `lambda_release_boundaries_enabled`에 제품을 넣고, `release_route_targets`와 `release_ssm_parameter_arns`는 역할 루트와 같은 값으로 넣는다. 관리자 로컬 apply.
+2. 보관소: `environments/dev/release-iam`에서 `artifact_bucket_enabled = true`, `release_roles_enabled = []`. plan이 보관소 6개 추가만 보이는지 확인하고 적용한다.
+3. 문서 허브 첫 ZIP을 올린다(4절). 함수가 생성되기 전에 올려야 한다.
+4. 문서 허브 함수 루트(`environments/dev/document-hub`)에 버킷 이름과 키를 넘겨 함수를 만든다. 그 루트의 기존 절차다.
+5. 역할: `release_roles_enabled`에 제품을 한 번에 하나씩 추가한다. 추천 순서는 document-hub → identity → devai-oauth → devai-mcp. 각 역할은 같은 이름의 상한이 이미 있어야 한다(상한 없이 apply하면 IAM이 실패한다).
+6. `terraform output release_role_arns`로 ARN을 확인하고 그 제품 호출 저장소에 변수를 넣는다(7절).
+
+## 2. 예상 자원 수 (시험 기준, plan 아님)
+
+| 켜는 것 | 상한(boundaries) | 보관소(iam) | 역할(iam) | 합계 |
+|---|---|---|---|---|
+| 보관소만 | 0 | 6 | 0 | 6 |
+| identity 하나(상한 + 역할) | 1 | 6 | 2 (역할, 인라인 정책) | 9 (보관소 포함) |
+| 제품 4개 전부 | 4 | 6 | 8 | 18 |
+
+- 상한 1개 = `aws_iam_policy` 1개. 역할 1개 = `aws_iam_role` + `aws_iam_role_policy`.
+- 삭제와 변경은 0이어야 한다. plan에서 0이 아니면 멈춘다.
+
+## 3. 적용 전 채울 값 (사람이 정한다)
+
+| 값 | 루트 | 내용 | 확인 |
 |---|---|---|---|
-| 보관소만 (`artifact_bucket_enabled = true`) | 6 (버킷, 공개 차단, 소유권, 암호화, 버저닝, 정책) | 0 | 0 |
-| 제품 역할 1개 (`release_roles_enabled`에 추가) | 2 (역할, 인라인 정책) | 0 | 0 |
-| 제품 4개 전부 | 14 (보관소 6 + 역할 8) | 0 | 0 |
+| `aws_account_id` | 둘 다 | DEV 계정 12자리 | 코드에 쓰지 않는다. 실행할 때만 넘긴다 |
+| `aws_region` | 둘 다 | DEV 리전 | Lambda와 같은 리전 |
+| `job_workflow_ref` | iam | `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 40자리 SHA>` | 비우면 역할을 켤 수 없다. 와일드카드·브랜치는 거절된다 |
+| `route_targets` / `release_route_targets` | 둘 다, 같은 값 | identity, devai-oauth, devai-mcp별 API ID(`api_id`)와 정확한 integration ID 목록 | 비우면 그 제품 역할을 켤 수 없다. 와일드카드·경로는 거절된다. 라우트가 바뀌면 목록도 바꾼다 |
+| `ssm_parameter_arns` / `release_ssm_parameter_arns` | 둘 다, 같은 값 | DB 적용 SHA를 읽을 때만, 정확한 파라미터 ARN 하나 | 기본은 비움(6절 SSM 항목) |
 
-plan에서 삭제나 변경이 0이 아니면 멈춘다. 이 루트는 기존 자원을 참조하지 않는다.
-
-## 2. 적용 전 채울 값 (사람이 정한다)
-
-| 값 | 내용 | 확인 |
-|---|---|---|
-| `aws_account_id` | DEV 계정 12자리 | 코드에 쓰지 않는다. 실행할 때만 넘긴다 |
-| `aws_region` | DEV 리전 | Lambda 함수와 같은 리전 |
-| `job_workflow_ref` | `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 40자리 커밋 SHA>` | 비워 두면 역할은 켤 수 없다. 와일드카드·브랜치 이름은 거절된다 |
-| `permissions_boundary_arn` | `/dev-boundary/` 아래 기존 경계의 정확한 ARN | 역할을 켜려면 필요하다. 경계는 이 변경에서 만들지 않았다. 관리자 경로로 먼저 만든다 |
-
-경계 내용이 5.1절 권한을 막지 않는지는 확인하지 않았다(NOT_RUN).
-
-## 3. 적용 순서
-
-1. 보관소만 켠다: `artifact_bucket_enabled = true`, `release_roles_enabled = []`. plan이 6개 추가만 보이는지 확인하고 적용한다.
-2. 문서 허브 첫 ZIP을 올린다(아래 4절). 함수가 생성되기 전에 올려야 한다.
-3. 문서 허브 함수 루트(`environments/dev/document-hub`)에 버킷 이름과 키를 넘겨 함수를 만든다. 이 단계는 그 루트의 기존 절차다.
-4. 제품 역할을 하나씩 켠다. 한 번에 한 제품만 `release_roles_enabled`에 추가한다. 순서 추천: document-hub → identity → devai-oauth → devai-mcp.
-5. 각 역할을 켠 뒤 `terraform output release_role_arns`로 ARN을 확인하고, 그 제품 호출 저장소에 변수를 넣는다(6절).
-
-## 4. 문서 허브 첫 ZIP 올리는 방법
+## 4. 첫 ZIP 올리는 방법 (문서 허브)
 
 첫 ZIP은 함수가 없어서 배포 도구로 올릴 수 없다. 추천은 **A**다.
 
 - A (추천): 승인된 운영자가 기존 DEV 운영 권한으로 1회 올린다. 새 역할을 만들지 않는다.
-  - 빌드 출력의 `package_sha256`과 로컬 ZIP의 SHA-256이 같은지 먼저 확인한다.
-  - 키는 `dev-lambda/document-hub/<package_sha256>.zip`으로 한다.
-  - 올린 뒤 버전 ID를 기록하고, 다시 내려받아 해시를 확인한다.
-  - Terraform의 `lambda_source_code_hash`는 base64 값이다. 16진수 해시를 base64로 바꿔 넣는다.
+  - 키는 배포 스크립트 규칙과 같게 `dev-lambda/document-hub/<테스트 커밋 SHA>/<package_sha256>.zip`으로 한다.
+  - 올리기 전에 빌드 출력의 `package_sha256`과 로컬 ZIP의 SHA-256이 같은지 확인한다.
+  - 올린 뒤 버전 ID를 기록하고 다시 내려받아 해시를 확인한다.
+  - 문서 허브 루트의 `lambda_s3_key`에 이 키를, `lambda_source_code_hash`에는 같은 SHA-256을 base64로 바꾼 값을 넣는다.
   - 운영자가 이 접두사에 쓸 권한이 있는지는 확인하지 않았다(UNKNOWN).
-- B (기각): 배포 역할로 올린다. 배포 역할은 호출 저장소 워크플로에서만 쓰고, 첫 올림을 위한 별도 워크플로가 필요해진다.
+- B (기각): 배포 역할로 올린다. 첫 올림을 위한 별도 워크플로가 필요해진다.
 
 ## 5. 멈출 조건
 
 - plan에 삭제나 기존 자원 변경이 보인다.
 - `allowed_account_ids` 오류가 난다(계정 번호가 맞지 않음).
-- 역할 켜기 전 조건 오류(`precondition`)가 난다. 보관소가 꺼져 있거나, `job_workflow_ref`나 경계가 비었다.
+- 역할 켜기 전 조건 오류(`precondition`)가 난다: 보관소가 꺼져 있거나, `job_workflow_ref`가 비었거나, 라우트 제품의 API ID·integration 목록이 비었다.
+- 상한이 아직 없는데 역할을 apply하려 한다(IAM 오류). 상한을 먼저 만든다.
 - 보관소의 공개 차단 4개 중 하나라도 `false`로 보인다.
 - 두 제품 이상을 한 번에 켜려 한다.
 
-## 6. 적용 뒤 확인 (사람이 실행, 지금은 확인 안 됨)
+## 6. 권한 근거 (스크립트 대조)
+
+| 스크립트가 부르는 동작 | 역할 권한 | 자원 | 비고 |
+|---|---|---|---|
+| `lambda get-function-configuration`(버전·별칭·$LATEST), `lambda wait` | `lambda:GetFunctionConfiguration`, `lambda:GetFunction` | 함수 ARN과 `함수:*` | 읽기만. 버전 번호 읽기 때문에 `:*`가 필요하다 |
+| `lambda update-function-code`, `publish-version` | `lambda:UpdateFunctionCode`, `lambda:PublishVersion` | 함수 ARN만 | 쓰기는 `:*` 없음 |
+| `lambda get-alias`, `update-alias` | `lambda:GetAlias`, `lambda:UpdateAlias` | 이 제품 별칭 ARN만 | identity는 `live`만, document-hub는 `web`, `mcp` |
+| `s3api put-object` | `s3:PutObject` | `dev-lambda/<제품>/*` | 업로드 |
+| `s3api head-object` | `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`(접두사 조건) | 같은 접두사, 버킷(접두사 조건) | 404와 403 구분에 ListBucket 필요 |
+| `apigatewayv2 get-api-mappings`(api_items) | `apigateway:GET` | `/domainnames/<공개 도메인>/apimappings` | identity, devai-oauth, devai-mcp만 |
+| `apigatewayv2 get-routes`(api_items) | `apigateway:GET` | `/apis/<API ID>/routes` | 같은 세 제품 |
+| `apigatewayv2 get-integration` | `apigateway:GET` | `/apis/<API ID>/integrations/<정확한 ID>` | 목록에 없는 integration은 읽기가 거절되고 릴리스는 멈춘다(fail closed) |
+| `lambda get-function-url-config` | `lambda:GetFunctionUrlConfig` | 함수 ARN | 같은 세 제품 |
+| `ssm get-parameter`(입력이 있을 때만) | `ssm:GetParameter` | 정확한 파라미터 ARN 하나 | 6절 |
+
+넣지 않은 것: 삭제 동작, 와일드카드 자원(`*`, API·integration 와일드카드), KMS(SSE-S3이라 필요 없음), 다른 제품의 함수·별칭·접두사·API.
+
+### SSM (DB 적용 SHA)
+
+- 판정: identity가 **필수로** SSM을 읽지는 않는다. 스크립트는 입력 `db_applied_sha_ssm_parameter`가 있을 때만 `aws ssm get-parameter`를 부른다. 입력이 없으면 `db_applied_sha`(입력 값)를 쓰고 AWS를 부르지 않는다.
+- 이름이 코드에 고정돼 있지 않다. 그래서 기본은 권한을 주지 않는다(`ssm_parameter_arns` 비움).
+- 파라미터를 쓰기로 하면 정확한 ARN 하나를 `ssm_parameter_arns`에 넣는다. 스크립트가 `--with-decryption` 없이 읽으므로 **평문 String** 파라미터여야 한다. SecureString이면 값이 암호문이라 스크립트가 거절한다. 그래서 KMS 권한은 넣지 않았다.
+
+## 7. 적용 뒤 확인 (사람이 실행, 지금은 확인 안 됨)
 
 - 호출 저장소 변수(운영 세션 한 곳에서만 설정, RPL-400): `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_LAMBDA_RELEASER_ROLE_ARN`(제품별), `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`. `DEV_LAMBDA_RELEASE_ENABLED`는 켜기 전까지 설정하지 않는다.
 - environment: 호출 저장소마다 `dev-lambda-<제품>`. 배포 브랜치 `dev`만 허용. 검토자는 Owner가 정한다.
   - identity, document-hub: `ranikun-labs/platform-services`
   - devai-oauth, devai-mcp: `ranikun-labs/oh-my-ai`
-- 신뢰 정책 확인: 실제 OIDC 토큰의 `sub`와 `job_workflow_ref`가 이 루트의 값과 맞는지 한 번 확인한다(NOT_RUN).
-- 버전 관리 확인: 버킷의 버저닝 상태가 Enabled인지 `get-bucket-versioning`으로 본다(NOT_RUN).
+- **OIDC 조건 키 확인 (UNKNOWN, 켜기 전 필수):** `job_workflow_ref`를 IAM 신뢰 조건 키로 쓸 수 있는지. GitHub 문서(OIDC 참조)에는 이 클레임이 있다고 나온다. 다만 AWS 문서 페이지를 가져와 확인했을 때 이 키를 지원한다는 문구를 찾지 못했다. 그래서 확인 안 됨이다. 지원하지 않으면 역할을 맡을 수 없다. 켜기 전에 (a) AWS IAM의 OIDC 조건 키 문서에서 이 키를 확인하고, (b) 실제 호출 실행의 토큰 클레임을 한 번 확인한다. 둘 중 하나라도 안 되면 역할을 켜지 않는다.
+- 신뢰 정책 확인: 실제 OIDC 토큰의 `sub`와 `job_workflow_ref`가 이 루트 값과 맞는지 확인한다(NOT_RUN).
+- 버전 관리 확인: 버킷의 버저닝이 Enabled인지 `get-bucket-versioning`으로 본다(NOT_RUN).
 
-## 7. 되돌리기
+## 8. 되돌리기
 
-- 역할: 제품을 `release_roles_enabled`에서 뺀다. 역할에는 prevent_destroy가 없으므로 plan에서 삭제로 보인다. 먼저 그 제품의 호출 변수를 끈다. 되돌리기 전에 호출 저장소의 `DEV_LAMBDA_RELEASE_ENABLED`를 `false`로 둔다.
-- 보관소: 끌 수 없다(prevent_destroy). 끄려면 `DEV_LAMBDA_RELEASE_ENABLED`를 끈다. 객체는 지우지 않는다. 되돌리기는 게시된 Lambda 버전으로 한다(5.2절).
+- 역할: 제품을 `release_roles_enabled`에서 뺀다. 역할에는 prevent_destroy가 없으므로 plan에서 삭제로 보인다. 먼저 호출 저장소의 `DEV_LAMBDA_RELEASE_ENABLED`를 `false`로 둔다.
+- 상한: 제품을 `lambda_release_boundaries_enabled`에서 뺀다. prevent_destroy가 있어 plan이 실패한다. 역할이 모두 꺼진 뒤에만 관리자가 따로 판단한다.
+- 보관소: 끌 수 없다(prevent_destroy). 객체는 지우지 않는다. 되돌리기는 게시된 Lambda 버전으로 한다(5.2절).
 - 객체 삭제 권한은 역할에 없다. 객체를 지우는 일은 이 실행서 범위가 아니다.
 
-## 8. 알려진 한계 (이번 변경이 해결하지 않은 것)
+## 9. 알려진 한계 (이번 변경이 해결하지 않은 것)
 
-1. 12.6절의 공개 경로 확인 권한(`apigateway:GET`, `lambda:GetFunctionUrlConfig`)은 역할에 없다. 이번 범위를 5.1절로 제한했기 때문이다. 이 권한이 없으면 identity, devai-oauth, devai-mcp 릴리스는 쓰기 전에 거절된다. Owner가 권한 추가를 정해야 한다.
-2. 버전 번호로 설정을 읽는 경로(12.10절 설정 비교, 되돌리기 대상 확인)는 `function:<이름>:*` 같은 한정자 와일드카드가 있어야 한다. 와일드카드를 금지해서 넣지 않았다. 이 경로가 거절될 수 있다(NOT_RUN).
-3. SSM으로 DB 적용 SHA를 읽는 권한은 넣지 않았다. 해당 파라미터 ARN이 정해지지 않았다.
-4. 문서 허브 별칭(web, mcp)을 Terraform과 릴리스 도구 중 누가 소유할지는 8.1절 결정 대상이다.
-5. 보관소 객체의 보존 기간은 정하지 않았다(Owner 결정).
-6. 권한 경계 내용과 5.1절 권한의 호환은 확인하지 않았다(NOT_RUN).
+1. 라우트 목록은 정확한 값이다. API에 integration이 추가되면 목록에 없는 integration을 읽을 때 권한이 거절되고 릴리스가 멈춘다(fail closed). 그때 목록을 고친다.
+2. `job_workflow_ref` 조건 키 지원은 8절 위의 확인 항목이다(UNKNOWN).
+3. 역할은 저장소 이름 기준 `sub`만 쓴다. 저장소 이름이 바뀌거나 같은 이름이 다른 주체에 넘어가면 신뢰가 넘어갈 수 있다. 숫자 저장소 ID 클레임을 추가하는 것을 다음 단계로 추천한다(이번 범위 밖).
+4. 경계 자원이 실제 계정에 있는지, 그 내용이 역할 권한과 맞는지는 적용 뒤 확인이다(NOT_RUN).
+5. 문서 허브 별칭(web, mcp) 소유권(Terraform과 릴리스 도구)은 8.1절 Owner 결정이다.
+6. 보관소 객체 보존 기간은 정하지 않았다(Owner 결정).
+7. 배포 도구 PR 172는 병합됐다. 이 실행서의 함수 이름, 제품 키, 별칭, 접두사는 병합본 스크립트 기준이다. 스크립트가 바뀌면 `modules/dev-lambda-release-policy`와 시험을 같이 고친다. 시험이 어긋나면 실패한다.
