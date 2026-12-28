@@ -27,12 +27,15 @@ CloudWatch 경보는 모두 15개다(Lambda 6, HTTP API 6, Aurora 연결 1, SES 
 - SES 비율은 계정 전체 값이다. 어느 기능이 보낸 메일인지는 나누지 못한다.
 - 예산은 DEV 계정 전체 비용이다. 비용 데이터는 늦게 반영되므로 폭주는 요청 수 경보가 먼저 알린다.
 - Aurora 연결 경보는 "연결이 6시간 끊기지 않음"만 본다. 서비스가 켜져 연결 풀을 계속 쥐고 있으면 사람이 쓰지 않아도 울린다. 이것은 DB가 깨어 있다는 신호로서 의도된 동작이다. 원인이 서비스 풀이면 그 서비스 쪽 조치(풀 유휴 시간 조정, 서비스 정지)를 본다. 이 경보는 아무것도 멈추지 않는다.
+- Aurora 연결 경보는 짧게 끊겼다 붙기를 반복하면 울리지 않는다. 6시간 동안 5분 칸 하나라도 연결이 0이면 연속이 끊겨 카운트가 처음부터 다시 쌓인다. 간헐적으로 쓰는 DB는 이 경보로 잡히지 않는다.
 - Aurora 연결 경보의 데이터 없음은 "정상"으로 처리한다. DB가 자동 일시 중지되면 지표 점이 생기지 않고, 그때는 연결도 없다. 그래서 "데이터 없음"을 위반으로 세면 멈춘 DB에서 거짓 경보가 난다. 이 처리 때문에 클러스터 식별자가 틀리면 경보가 조용히 영원히 울리지 않는다. 켠 뒤 `DatabaseConnections` 데이터가 실제로 보이는지 확인한다(켜는 순서 10단계).
 
 ## 예산 기준 (실제 청구 총액)
 
 - 예산 금액은 월 30달러다(Owner 승인, RPL-450).
-- 비교 대상은 순 청구액(청구서 총액에 가까운 값)이다. 크레딧·환불·할인을 반영해 깎고, 세금·지원 요금·구독·선결제·반복 요금은 넣는다. 미상각(unblended) 기준이다. 코드의 `cost_types` 블록에 명시한다(제공자 기본값에 기대지 않는다).- 이 설정이 AWS 콘솔의 예산 화면 값과 같은지는 이 저장소에서 확인하지 못했다(UNKNOWN). 적용 뒤 콘솔의 예산 "포함 항목" 값과 대조한다.
+- 비교 대상은 순 청구액(청구서 총액에 가까운 값)이다. 크레딧·환불·할인을 반영해 깎고, 세금·지원 요금·구독·선결제·반복 요금은 넣는다. 미상각(unblended) 기준이다. 코드의 `cost_types` 블록에 명시한다(제공자 기본값에 기대지 않는다).
+- 크레딧이 있으면 순 청구액이 낮게 잡혀, 알림이 청구서 기준보다 늦게 울릴 수 있다.
+- 이 설정이 AWS 콘솔의 예산 화면 값과 같은지는 이 저장소에서 확인하지 못했다(UNKNOWN). 적용 뒤 콘솔의 예산 "포함 항목" 값과 대조한다.
 - 알림 세 개: 실제 비용이 24달러(80%)를 넘을 때, 실제 비용이 30달러(100%)를 넘을 때, 예상 월말 비용이 30달러를 넘을 때. 예산 알림은 AWS 조건이 "초과"라서 정확히 같은 값에서는 울리지 않는다.
 - 예산은 비용 데이터 반영이 늦다. 폭주 방지는 요청 수·연결 경보에 맡기고, 예산은 월 단위 추세를 본다.
 - 알림 수신: 예산 알림은 경보와 같은 주제(`dev-devai-alerts`)로 간다. 이메일 주소는 저장소·state·Jira에 적지 않는다.
@@ -53,7 +56,7 @@ AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가�
 - 추가되는 Aurora 연결 경보 1개는 이 합계에 이미 들어 있다. 이 루트가 새로 더하는 비용은 표준 경보 1개 기준 최대 월 0.10달러(추정)다.
 - 같은 주제를 쓰는 되돌리기 재시도 경보 4개는 이 루트 밖(`platform` 루트)에 있다. 이 루트와 합치면 경보 19개이고, 무료분 10개를 빼면 월 0.90~1.90달러다(추정). 재시도 경보의 사용자 지표 3개(`DevAi/OAuthRevokeRetry` 네임스페이스)는 서울 기준 지표당 월 0.30달러이며, 이 루트가 새로 만드는 비용은 아니다.
 - 문서 허브 경보(`environments/dev/document-hub`)는 dev에 코드가 이미 있다. 기본 6개이고, 추가 스위치 `document_hub_extra_alarms_enabled`까지 켜면 8개다. 이 표의 비용에는 넣지 않았다. 이 루트 밖의 경보이고, 켜지기 전에는 생기지 않는다.
-- 문서 허브 루트는 `scripts/dev-terraform`이 지원하지 않는다(지원 루트: shared, platform, carelog, finance, identity-lambda, devai-alarms, operator-audit). 그래서 이 도구로는 아직 적용할 수 없다.
+- 문서 허브 루트도 `scripts/dev-terraform`이 지원한다(허용 목록: shared, platform, carelog, finance, identity-lambda, devai-alarms, operator-audit, document-hub). 적용은 Owner 승인 아래 같은 절차를 따른다.
 
 ## 별도 루트에 둔 이유
 
@@ -98,6 +101,7 @@ AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가�
     - 멈춤: 데이터가 없으면 경보를 믿지 않는다. 이름을 고치려면 코드 변경 PR을 거친다.
 11. 되돌리기: 소리만 끄려면 `alarm_notifications_enabled=false`로 plan·apply 하고, 메일을 멈추려면 구독을 지운다. 완전히 없애는 것은 아래 "끄는 방법"을 따르며 Owner 승인이 필요하다.
     - 순서 주의: 주제를 지우기 전에 먼저 `platform` 루트의 `m20_revoke_retry_alarm_notify=false`를 적용하고, 문서 허브 `alarm_topic_arns`를 빈 목록으로 맞춘다. 순서가 틀리면 주제를 가리키던 경보 조치가 조용히 끊긴다.
+      삭제 확인(`withdrawal_check_enabled`)이 켜져 있으면 먼저 끄거나 다른 주제로 바꾼 뒤 비운다. 켠 채 비우면 `withdrawal-check.tf`의 검사가 plan을 거부한다.
 
 ### 메일 주소를 Terraform에 넣지 않는 이유
 
@@ -110,9 +114,10 @@ AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가�
 문서 허브 루트(`environments/dev/document-hub`)의 `alarm_topic_arns`에 이 루트의 `alert_topic_arn` 출력 값을 목록 한 개로 넣는다. 같은 입력이 삭제 확인(탈퇴 확인, `withdrawal_check_enabled`) 경보도 받는다.
 
 - 순서: 이 루트의 주제가 먼저 있어야 출력 값이 생긴다. 주제 적용 전에는 넣을 값이 없다.
-- 입력 검사는 `dev-devai-` 접두사의 정확한 SNS 주제 ARN만 받는다. 빈 목록이면 두 경보를 켤 수 없다(입력 검사가 plan을 멈춘다).
+- 입력 검사: `alarm_topic_arns`는 SNS 주제 ARN 형식만 검사한다(`environments/dev/document-hub/variables.tf`). 주제 이름 접두사 검사는 없다.
+- 빈 목록이면 두 가지로 갈린다. 삭제 확인(`withdrawal_check_enabled`)은 `withdrawal-check.tf`의 검사가 plan을 거부한다. 문서 허브 경보는 `alarms.tf`의 검사가 경고만 내고 수신자 없이 생성된다.
 - 주제 ARN에는 계정 번호가 들어 있다. 이 문서·PR·Jira에 적지 않고, 출력 값을 그대로 넣는다.
-- 이 루트는 `scripts/dev-terraform`이 지원하지 않는다. 적용은 Owner 승인 아래 별도 절차다. 이 연결 자체도 같은 승인을 받는다.
+- 문서 허브 루트도 `scripts/dev-terraform`으로 적용한다(허용 목록에 있다). 이 연결 자체도 Owner 승인을 받는다.
 - 이 연결은 이 루트 적용과 별도 PR로 낸다. 이 루트에서 바뀌는 것은 입력 값뿐이며 경보 이름은 바뀌지 않는다.
 
 ## 되돌리기 재시도 경보 4개 잇기 (별도 순서)
@@ -126,7 +131,7 @@ AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가�
 
 - 멈춤: 주제가 없는 상태에서 2단계 PR을 병합하지 않는다. 주제가 없을 때 AWS가 경보 조치 설정을 어떻게 응답하는지 이 저장소에서 확인하지 못했다(UNKNOWN). 그래서 순서로 막는다.
 - 문서 허브 루트(`environments/dev/document-hub`)는 같은 주제를 `alarm_topic_arns` 변수로 받는다. 기본값은 빈 목록이라 이 값을 넣어야 수신자가 생긴다. 이 루트의 경보 이름은 `dev-devai-` 접두사를 쓰므로 주제 정책을 통과한다.
-- 이 루트는 `scripts/dev-terraform`으로 적용할 수 없다(지원 루트 목록에 없다). 그래서 이 주제 연결은 이 도구로 할 수 없고, 문서 허브 루트를 지원하는 별도 승인 절차가 생긴 뒤에 한다.
+- 문서 허브 루트는 `scripts/dev-terraform`으로 적용한다(허용 목록에 있다). 이 주제 연결은 Owner 승인을 받은 뒤 같은 절차로 한다.
 
 ## 울리면 할 일
 
@@ -145,7 +150,7 @@ AWS 공개 가격 목록 기준이다. 2026-12-28에 서울(ap-northeast-2) 가�
 
 - 잠깐 조용히: `TF_VAR_alarm_notifications_enabled=false`로 plan·apply 한다. 경보는 남고 메일만 멈춘다. 예산 메일은 계속 온다.
 - 바로 멈추기: SNS 콘솔에서 구독을 지운다. 예산 메일도 함께 멈춘다. `alert_email`로 만든 구독이면 다음 적용 때 다시 생긴다.
-- 완전히 없애기: `devai_alarms_enabled=false`로 plan 하면 삭제 차단 검사에 걸린다. 정상이다. 먼저 위 "되돌리기 재시도 경보 4개 잇기"의 순서대로 `m20_revoke_retry_alarm_notify=false`를 적용하고 문서 허브 `alarm_topic_arns`를 비운다. 그다음 Owner 승인을 받아 삭제할 주소를 하나씩 넘긴다. 형식은 `scripts/dev-terraform plan devai-alarms <plan> --allow-delete-address '<정확한 주소>' --approval-ref <Jira 키>`이고, 승인 참조(Jira 키 또는 결정 ID)는 필수다.
+- 완전히 없애기: `devai_alarms_enabled=false`로 plan 하면 삭제 차단 검사에 걸린다. 정상이다. 먼저 위 "되돌리기 재시도 경보 4개 잇기"의 순서대로 `m20_revoke_retry_alarm_notify=false`를 적용하고 문서 허브 `alarm_topic_arns`를 비운다(삭제 확인이 켜져 있으면 먼저 끄거나 다른 주제로 바꾼 뒤 비운다). 그다음 Owner 승인을 받아 삭제할 주소를 하나씩 넘긴다. 형식은 `scripts/dev-terraform plan devai-alarms <plan> --allow-delete-address '<정확한 주소>' --approval-ref <Jira 키>`이고, 승인 참조(Jira 키 또는 결정 ID)는 필수다.
 
 켠 뒤에는 plan마다 위 변수를 똑같이 넣는다. 빠뜨리면 전부 삭제하는 plan이 되고, 삭제 차단 검사가 막는다.
 

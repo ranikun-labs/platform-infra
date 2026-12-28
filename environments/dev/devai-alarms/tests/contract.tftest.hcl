@@ -124,6 +124,16 @@ run "enabled_creates_the_exact_set" {
     error_message = "The budget must notify at 80% and 100% spent and 100% forecast."
   }
   assert {
+    condition     = aws_budgets_budget.monthly[0].limit_unit == "USD"
+    error_message = "The budget limit must be in USD."
+  }
+  assert {
+    condition = alltrue([for n in aws_budgets_budget.monthly[0].notification : (
+      n.threshold_type == "PERCENTAGE" && n.comparison_operator == "GREATER_THAN"
+    )])
+    error_message = "Every budget notification must compare a percentage with GREATER_THAN (AWS Budgets has no at-or-above operator)."
+  }
+  assert {
     condition = alltrue([for n in aws_budgets_budget.monthly[0].notification : (
       join(",", n.subscriber_sns_topic_arns) == aws_sns_topic.alerts[0].arn && try(length(n.subscriber_email_addresses), 0) == 0
     )])
