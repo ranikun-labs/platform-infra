@@ -21,6 +21,10 @@ ACCOUNT = "111122223333"
 OLD = "ranikun/dev/shared-identity/jwt"
 NEW = "/ranikun/dev/shared/jwt"
 VALUE = "fake-value-Zx81"
+DEFAULT_KEY = "alias/aws/ssm"
+KEY_ID = "00000000-1111-2222-3333-444444444444"
+OTHER_KEY_ID = "99999999-1111-2222-3333-444444444444"
+KEY_ARN = f"arn:aws:kms:ap-northeast-2:{ACCOUNT}:key/{KEY_ID}"
 
 AWS_STUB = """#!{python} -I
 import json, os, sys
@@ -29,6 +33,37 @@ argv = sys.argv[1:]
 with open(root + "/calls.jsonl", "a") as f:
     f.write(json.dumps({{"argv": argv, "env": dict(os.environ)}}) + "\\n")
 state = json.load(open(root + "/state.json"))
+if argv == ["--version"]:
+    version = state.get("version", "aws-cli/2.13.0 Python/3.11.4 Linux/6 exe/x86_64")
+    if version is None:
+        sys.exit(1)
+    print(version)
+    sys.exit(0)
+# Like the real CLI, reject every option that is unknown or has an unexpected form (for example --overwrite=false).
+# Only what the tool uses is allowed: True takes a value, False is a bare flag.
+COMMON = {{"--region": True, "--output": True, "--no-cli-pager": False}}
+ALLOWED = {{
+    ("configure", "get"): {{}},
+    ("sts", "get-caller-identity"): {{"--query": True, **COMMON}},
+    ("secretsmanager", "get-secret-value"): {{"--secret-id": True, "--query": True, **COMMON}},
+    ("ssm", "get-parameter"): {{"--name": True, "--with-decryption": False, "--query": True, **COMMON}},
+    ("ssm", "describe-parameters"): {{"--parameter-filters": True, "--query": True, **COMMON}},
+    ("ssm", "put-parameter"): {{"--name": True, "--type": True, "--tier": True, "--no-overwrite": False, "--key-id": True,
+                              "--value": True, **COMMON}},
+}}
+def bad_usage():
+    sys.stderr.write("\\naws: error: Unknown options\\n")
+    sys.exit(252)
+options = ALLOWED.get(tuple(argv[:2]))
+if options is None:
+    bad_usage()
+rest = argv[2:] if argv[0] != "configure" else argv[3:]
+while rest:
+    if rest[0] not in options or (options[rest[0]] and len(rest) < 2):
+        bad_usage()
+    rest = rest[2 if options[rest[0]] else 1:]
+if argv[0] != "configure" and argv[argv.index("--output") + 1] != "json":
+    bad_usage()
 op = argv[1] if argv[0] != "configure" else "configure"
 def arg(name):
     return argv[argv.index(name) + 1]
@@ -56,14 +91,24 @@ elif op == "get-parameter":
     if not os.path.exists(path):
         sys.stderr.write("\\nAn error occurred (ParameterNotFound) when calling the GetParameter operation: \\n")
         sys.exit(254)
-    out(json.load(open(path)))
+    param = json.load(open(path))
+    out({{"Type": param["Type"], "Value": param["Value"]}})
+elif op == "describe-parameters":
+    path = root + "/param.json"
+    name = arg("--parameter-filters").split("Key=Name,Option=Equals,Values=")[1]
+    found = []
+    if os.path.exists(path):
+        param = json.load(open(path))
+        found = [{{"Name": name, "KeyId": param.get("KeyId", "alias/aws/ssm")}}]
+    out(state.get("describe", found))
 elif op == "put-parameter":
     assert arg("--value") == "file:///dev/stdin"
     value = sys.stdin.buffer.read().decode("utf-8")
     if "--no-overwrite" in argv and os.path.exists(root + "/param.json"):
         sys.stderr.write("\\nAn error occurred (ParameterAlreadyExists) when calling the PutParameter operation: exists\\n")
         sys.exit(254)
-    json.dump({{"Type": arg("--type"), "Value": state.get("store_as", value)}}, open(root + "/param.json", "w"))
+    json.dump({{"Type": arg("--type"), "Value": state.get("store_as", value),
+               "KeyId": arg("--key-id") if "--key-id" in argv else "alias/aws/ssm"}}, open(root + "/param.json", "w"))
     out(state.get("put_response", {{"Version": 1, "Tier": arg("--tier")}}))
 else:
     sys.exit(99)
@@ -110,10 +155,10 @@ class DevSsmSecretCopyTest(unittest.TestCase):
         self.assertNotIn(ACCOUNT, result.stdout + result.stderr)
 
     def ops(self):
-        return [c["argv"][1] for c in self.calls]
+        return [c["argv"][1] for c in self.calls if len(c["argv"]) > 1]
 
     def put_argv(self):
-        return next(c["argv"] for c in self.calls if c["argv"][1] == "put-parameter")
+        return next(c["argv"] for c in self.calls if "put-parameter" in c["argv"])
 
     def stored(self):
         path = self.tmp / "param.json"
@@ -194,10 +239,23 @@ class DevSsmSecretCopyTest(unittest.TestCase):
         self.assert_result(self.run_tool(fail={"get-parameter": "AccessDeniedException"}), 3, "확인 실패")
 
     def test_kms_key_is_passed_to_put(self):
-        key = "alias/dev-ssm-example"
-        self.assert_result(self.run_tool("copy", "--kms-key-id", key), 0, "같음")
-        put = self.put_argv()
-        self.assertEqual(put[put.index("--key-id") + 1], key)
+        for key in (KEY_ID, KEY_ARN):
+            with self.subTest(key=key):
+                self.assert_result(self.run_tool("copy", "--kms-key-id", key), 0, "같음")
+                put = self.put_argv()
+                self.assertEqual(put[put.index("--key-id") + 1], key)
+
+    def test_copy_checks_the_stored_key(self):
+        wrong = [{"Name": NEW, "KeyId": DEFAULT_KEY}]
+        self.assert_result(self.run_tool("copy", "--kms-key-id", KEY_ID, describe=wrong), 3, "확인 실패")
+
+    def test_nul_is_refused_before_write(self):
+        for value in ("before\0after", "before\0after\r\n", "\0"):
+            with self.subTest(value=value):
+                result = self.run_tool(old_value=value)
+                self.assert_result(result, 2)
+                self.assertIn("NUL", result.stderr)
+                self.assert_nothing_written()
 
     # ---- compare
     def test_compare_same_and_different(self):
@@ -206,6 +264,36 @@ class DevSsmSecretCopyTest(unittest.TestCase):
         for other in (VALUE + "\n", VALUE + " ", "null"):
             with self.subTest(other=other):
                 self.assert_result(self.run_tool("compare", param={"Type": "SecureString", "Value": other}), 1, "다름")
+
+    def compare_key(self, stored, *extra, **state):
+        return self.run_tool("compare", *extra, param={"Type": "SecureString", "Value": VALUE, "KeyId": stored}, **state)
+
+    def test_compare_accepts_the_expected_key(self):
+        default_arn = f"arn:aws:kms:ap-northeast-2:{ACCOUNT}:{DEFAULT_KEY}"
+        for stored in (DEFAULT_KEY, default_arn):
+            self.assert_result(self.compare_key(stored), 0, "같음")
+        for stored in (KEY_ID, KEY_ARN):
+            for expected in (KEY_ID, KEY_ARN):
+                with self.subTest(stored=stored, expected=expected):
+                    self.assert_result(self.compare_key(stored, "--kms-key-id", expected), 0, "같음")
+
+    def test_compare_rejects_another_key(self):
+        other_region = KEY_ARN.replace("ap-northeast-2", "us-east-1")
+        for stored in (DEFAULT_KEY, OTHER_KEY_ID, "alias/dev-ssm-example", other_region):
+            with self.subTest(stored=stored):
+                self.assert_result(self.compare_key(stored, "--kms-key-id", KEY_ID), 3, "확인 실패")
+        for stored in (KEY_ID, KEY_ARN, "alias/dev-ssm-example"):
+            with self.subTest(default_expected=stored):
+                self.assert_result(self.compare_key(stored), 3, "확인 실패")
+
+    def test_unreadable_key_is_not_same(self):
+        self.assert_result(self.compare_key(DEFAULT_KEY, fail={"describe-parameters": "AccessDeniedException"}), 3, "확인 실패")
+        self.assert_result(self.compare_key(DEFAULT_KEY, silent=["describe-parameters"]), 3, "확인 실패")
+        self.assert_result(self.compare_key(DEFAULT_KEY, late_fail=["describe-parameters"]), 3, "확인 실패")
+        good = {"Name": NEW, "KeyId": DEFAULT_KEY}
+        for found in ([], None, [good, good], [{"Name": NEW, "KeyId": None}], [{"Name": NEW + "x", "KeyId": DEFAULT_KEY}]):
+            with self.subTest(found=found):
+                self.assert_result(self.compare_key(DEFAULT_KEY, describe=found), 3, "확인 실패")
 
     def test_compare_read_failures_are_not_same(self):
         param = {"Type": "SecureString", "Value": VALUE}
@@ -243,6 +331,22 @@ class DevSsmSecretCopyTest(unittest.TestCase):
             self.assert_refused(self.run_tool(op, account="999988887777"))
             self.assert_refused(self.run_tool(op, fail={"get-caller-identity": "ExpiredToken"}))
             self.assert_refused(self.run_tool(op, silent=["get-caller-identity"]))
+
+    def test_key_forms_that_cannot_be_compared_are_refused(self):
+        for key in ("alias/dev-ssm-example", DEFAULT_KEY, "not-a-key", KEY_ARN.replace(ACCOUNT, "999988887777"),
+                    KEY_ARN.replace("ap-northeast-2", "us-east-1"), f"arn:aws:kms:ap-northeast-2:{ACCOUNT}:alias/dev-ssm-example"):
+            for op in ("copy", "compare"):
+                with self.subTest(key=key, op=op):
+                    self.assert_refused(self.run_tool(op, "--kms-key-id", key))
+
+    def test_old_or_unknown_cli_version_is_refused_before_any_aws_call(self):
+        for version in ("aws-cli/2.12.9 Python/3.11", "aws-cli/1.33.0 Python/3.11", "aws-cli/2 Python/3.11", "something else", "", None):
+            with self.subTest(version=version):
+                self.assert_refused(self.run_tool(version=version))
+                self.assertNotIn("get-caller-identity", self.ops())
+        for version in ("aws-cli/2.13.0 Python/3.11", "aws-cli/2.44.7 Python/3.14", "aws-cli/3.0.0 Python/3.14"):
+            with self.subTest(version=version):
+                self.assert_result(self.run_tool(version=version), 0, "같음")
 
     def test_names_outside_allowlist(self):
         for new in ("/ranikun/prod/shared/jwt", "/ranikun/dev/other/jwt", "ranikun/dev/shared/jwt", "/ranikun/dev/shared/",

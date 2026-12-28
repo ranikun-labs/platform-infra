@@ -5,7 +5,7 @@
 # 값은 파이프와 이 셸의 (내보내지 않는) 변수로만 흐른다. 인자, 환경 변수, 파일, 화면, 로그에 남기지 않고 해시도 내지 않는다.
 # 값은 셸 안에서 JSON 문자열로 들고 있다. 명령 치환이 끝 줄바꿈을 지우는 문제를 피하기 위해서다.
 #
-# 종료 코드: 0 같음 / 1 다름 / 2 거부(쓰기 전) / 3 확인 실패(읽지 못함) / 4 쓰기 실패 또는 결과 불명
+# 종료 코드: 0 값과 암호화 키가 모두 맞음 / 1 값이 다름 / 2 거부(쓰기 전) / 3 확인 실패(읽지 못했거나 키가 기대와 다름) / 4 쓰기 실패 또는 결과 불명
 case $- in *x*) set +x; echo '거부: xtrace(set -x)가 켜져 있으면 값이 화면에 남는다. 끄고 다시 실행한다.' >&2; exit 2 ;; esac
 # set -a 상태나 같은 이름의 환경 변수를 물려받으면 값이 자식 프로세스의 환경으로 새므로 먼저 지운다.
 set +a
@@ -18,13 +18,14 @@ usage() {
   cat >&2 <<'USAGE'
 사용법:
   dev-ssm-secret-copy.sh copy    --old 이름 --new 이름 [--json-key 키] [--kms-key-id 키ID] --readers-confirmed [공통]
-  dev-ssm-secret-copy.sh compare --old 이름 --new 이름 [--json-key 키] [공통]
+  dev-ssm-secret-copy.sh compare --old 이름 --new 이름 [--json-key 키] [--kms-key-id 키ID] [공통]
 공통:
   --expected-account 12자리   기대 DEV 계정 번호 (또는 환경 변수 DEV_AWS_ACCOUNT_ID)
   --region 리전               (기본 ap-northeast-2)
 이름:
   --old  ranikun/dev/...  (Secrets Manager, 앞에 / 없음)
   --new  /ranikun/dev/(shared|gateway|core|carelog|finance)/...  (SSM)
+--kms-key-id: 전용 키의 키 ID나 키 ARN(이 계정과 리전). 별칭은 받지 않는다. 빼면 기본 키(alias/aws/ssm)여야 한다.
 --readers-confirmed: 절차서 0단계(읽기 주체 정리 또는 전용 키 적용)를 확인했다는 표시
 USAGE
   exit 2
@@ -61,11 +62,28 @@ read_new() {
     | jq -ce 'if .Type == "SecureString" then .Value else error("type") end' 2>/dev/null | only_string false
 }
 
+# 키 ARN과 키 ID를 같은 표기(키 ID)로 맞춘다. 다른 계정이나 리전의 ARN은 그대로 남아 어떤 기대값과도 맞지 않는다.
+plain_key() {
+  local key=${1#"arn:aws:kms:$region:$expected_account:"}
+  printf '%s' "${key#key/}"
+}
+# 저장된 파라미터의 키가 기대한 키인지 본다. describe-parameters는 값을 돌려주지 않는다. 키 표기에는 계정 번호가 있을 수 있어 찍지 않는다.
+check_key() {
+  local stored expected=alias/aws/ssm
+  [[ -z $kms_key_id ]] || expected=$(plain_key "$kms_key_id")
+  stored=$(aws_call ssm describe-parameters --parameter-filters "Key=Name,Option=Equals,Values=$new_name" \
+    --query 'Parameters[].{Name:Name,KeyId:KeyId}' \
+    | jq -ser --arg n "$new_name" 'if length == 1 and (.[0] | length) == 1 and .[0][0].Name == $n then .[0][0].KeyId | strings else empty end' 2>/dev/null) \
+    && [[ -n $stored ]] || { echo '새 파라미터의 암호화 키를 읽지 못했다.' >&2; return 1; }
+  [[ $(plain_key "$stored") == "$expected" ]] || { echo '새 파라미터의 암호화 키가 기대한 키가 아니거나 비교할 수 없는 표기다.' >&2; return 1; }
+}
+
 compare_values() {
   local ok=true
   # 옛 값은 copy가 이미 읽었어도 다시 읽는다. 옮기는 사이 값이 바뀐 경우를 잡는다.
   old_json=$(read_old) && [[ -n $old_json ]] || { echo '옛 비밀을 읽지 못했거나 키가 없거나 빈 값이다.' >&2; ok=false; }
   new_json=$(read_new) && [[ -n $new_json ]] || { echo '새 파라미터를 읽지 못했거나 SecureString이 아니거나 빈 값이다.' >&2; ok=false; }
+  check_key || ok=false
   if [[ $ok != true ]]; then echo '확인 실패'; return 3; fi
   if [[ $old_json == "$new_json" ]]; then echo '같음'; return 0; fi
   echo '다름'
@@ -73,7 +91,7 @@ compare_values() {
 }
 
 copy_value() {
-  local bytes has_cr response key_args=()
+  local bytes unsafe response key_args=()
   old_json=$(read_old) && [[ -n $old_json ]] || {
     echo '옛 비밀을 읽지 못했거나 키가 없거나 빈 값이다. 아무것도 쓰지 않았다.' >&2
     echo '확인 실패'
@@ -82,8 +100,9 @@ copy_value() {
   bytes=$(printf '%s' "$old_json" | jq 'utf8bytelength') && [[ $bytes =~ ^[0-9]+$ ]] || refuse '값의 크기를 잴 수 없다. 아무것도 쓰지 않았다.'
   ((bytes <= MAX_BYTES)) || refuse "값이 ${bytes}바이트라 SSM Standard 한도 ${MAX_BYTES}바이트를 넘는다. 아무것도 쓰지 않았다."
   # aws CLI가 file:// 입력을 텍스트로 읽으며 CR을 바꿀 수 있다. 다른 값이 저장되기 전에 멈춘다.
-  has_cr=$(printf '%s' "$old_json" | jq 'contains("\r")') || refuse '값의 줄바꿈 형식을 확인할 수 없다. 아무것도 쓰지 않았다.'
-  [[ $has_cr == false ]] || refuse '값에 CR(윈도 줄바꿈)이 있어 그대로 옮긴다고 보장할 수 없다. 아무것도 쓰지 않았다.'
+  # NUL도 그대로 저장된다고 보장할 수 없다. jq 1.6의 contains는 NUL 뒤를 보지 못하므로 글자 번호로 찾는다.
+  unsafe=$(printf '%s' "$old_json" | jq 'explode | any(. == 0 or . == 13)') || refuse '값에 특수 문자가 있는지 확인할 수 없다. 아무것도 쓰지 않았다.'
+  [[ $unsafe == false ]] || refuse '값에 NUL이나 CR(윈도 줄바꿈)이 있어 그대로 옮긴다고 보장할 수 없다. 아무것도 쓰지 않았다.'
   [[ -z $kms_key_id ]] || key_args=(--key-id "$kms_key_id")
   if ! response=$(printf '%s' "$old_json" | jq -j . \
     | aws_call ssm put-parameter --name "$new_name" --type SecureString --tier Standard --no-overwrite \
@@ -137,13 +156,22 @@ done
 [[ -z $json_key || $json_key =~ ^[A-Za-z0-9_.-]+$ ]] || refuse '--json-key 형식이 잘못됐다.'
 [[ $region =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || refuse '--region 형식이 잘못됐다.'
 [[ $expected_account =~ ^[0-9]{12}$ ]] || refuse '기대 계정 번호(--expected-account 또는 DEV_AWS_ACCOUNT_ID)가 필요하다.'
+# 별칭은 가리키는 키가 바뀔 수 있고, 저장된 표기와 맞춰 볼 수 없어 받지 않는다.
+key_pattern='([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|mrk-[0-9a-f]{32})'
+[[ -z $kms_key_id || $kms_key_id =~ ^(arn:aws:kms:$region:$expected_account:key/)?$key_pattern$ ]] \
+  || refuse '--kms-key-id 는 키 ID나 이 계정과 리전의 키 ARN이어야 한다(별칭은 안 된다). 기본 키면 옵션을 뺀다.'
 if [[ $operation == copy ]]; then
   [[ $readers_confirmed == true ]] || refuse '절차서 0단계(읽기 주체 정리 또는 전용 키 적용)를 확인한 뒤 --readers-confirmed 를 붙인다.'
-  [[ -z $kms_key_id || $kms_key_id =~ ^[A-Za-z0-9:/_-]+$ ]] || refuse '--kms-key-id 형식이 잘못됐다.'
 else
-  [[ -z $kms_key_id && $readers_confirmed == false ]] || refuse '--kms-key-id 와 --readers-confirmed 는 copy 에서만 쓴다.'
+  [[ $readers_confirmed == false ]] || refuse '--readers-confirmed 는 copy 에서만 쓴다.'
 fi
 command -v aws >/dev/null && command -v jq >/dev/null || refuse 'aws와 jq가 필요하다.'
+
+# 2.13 미만은 아래 AWS_IGNORE_CONFIGURED_ENDPOINT_URLS를 조용히 무시한다. 첫 AWS 호출 전에 막는다.
+cli_version=$(aws --version 2>/dev/null) || cli_version=''
+[[ $cli_version =~ ^aws-cli/([0-9]{1,4})\.([0-9]{1,4})\. ]] || refuse 'aws CLI 버전을 확인하지 못했다. 2.13 이상이 필요하다.'
+major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+((major > 2 || (major == 2 && minor >= 13))) || refuse 'aws CLI 2.13 이상이 필요하다.'
 
 # 설정이나 환경에 남은 다른 주소(endpoint_url)로 값이 가지 않게 하고, 입력은 UTF-8로 읽게 한다.
 export AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true AWS_CLI_FILE_ENCODING=UTF-8
