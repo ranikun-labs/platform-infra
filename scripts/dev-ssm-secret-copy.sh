@@ -25,7 +25,7 @@ usage() {
 이름:
   --old  ranikun/dev/...  (Secrets Manager, 앞에 / 없음)
   --new  /ranikun/dev/(shared|gateway|core|carelog|finance)/...  (SSM)
---kms-key-id: 전용 키의 키 ID나 키 ARN(이 계정과 리전). 별칭은 받지 않는다. 빼면 기본 키(alias/aws/ssm)여야 한다.
+--kms-key-id: 전용 키의 키 ID나 키 ARN(이 계정과 리전). 별칭과 다중 리전 키(mrk-)는 받지 않는다. 빼면 기본 키(alias/aws/ssm)여야 한다.
 --readers-confirmed: 절차서 0단계(읽기 주체 정리 또는 전용 키 적용)를 확인했다는 표시
 USAGE
   exit 2
@@ -157,9 +157,10 @@ done
 [[ $region =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || refuse '--region 형식이 잘못됐다.'
 [[ $expected_account =~ ^[0-9]{12}$ ]] || refuse '기대 계정 번호(--expected-account 또는 DEV_AWS_ACCOUNT_ID)가 필요하다.'
 # 별칭은 가리키는 키가 바뀔 수 있고, 저장된 표기와 맞춰 볼 수 없어 받지 않는다.
-key_pattern='([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|mrk-[0-9a-f]{32})'
+# 다중 리전 키(mrk-)와 대문자 표기는 실행 역할 상한의 입력 검사(release-boundaries ssm_kms_key_arn)가 거부하므로 여기서도 막는다.
+key_pattern='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 [[ -z $kms_key_id || $kms_key_id =~ ^(arn:aws:kms:$region:$expected_account:key/)?$key_pattern$ ]] \
-  || refuse '--kms-key-id 는 키 ID나 이 계정과 리전의 키 ARN이어야 한다(별칭은 안 된다). 기본 키면 옵션을 뺀다.'
+  || refuse '--kms-key-id 는 키 ID나 이 계정과 리전의 키 ARN이어야 한다(소문자 UUID. 별칭과 mrk- 키는 안 된다). 기본 키면 옵션을 뺀다.'
 if [[ $operation == copy ]]; then
   [[ $readers_confirmed == true ]] || refuse '절차서 0단계(읽기 주체 정리 또는 전용 키 적용)를 확인한 뒤 --readers-confirmed 를 붙인다.'
 else

@@ -339,6 +339,14 @@ class DevSsmSecretCopyTest(unittest.TestCase):
                 with self.subTest(key=key, op=op):
                     self.assert_refused(self.run_tool(op, "--kms-key-id", key))
 
+    def test_multi_region_and_uppercase_keys_are_refused(self):
+        # The execution ceiling (release-boundaries ssm_kms_key_arn) accepts only key/<lowercase uuid>.
+        mrk = "mrk-" + "0123456789abcdef" * 2
+        for key in (mrk, KEY_ARN.replace(KEY_ID, mrk), KEY_ID.replace("0", "A")):
+            for op in ("copy", "compare"):
+                with self.subTest(key=key, op=op):
+                    self.assert_refused(self.run_tool(op, "--kms-key-id", key))
+
     def test_old_or_unknown_cli_version_is_refused_before_any_aws_call(self):
         for version in ("aws-cli/2.12.9 Python/3.11", "aws-cli/1.33.0 Python/3.11", "aws-cli/2 Python/3.11", "something else", "", None):
             with self.subTest(version=version):
