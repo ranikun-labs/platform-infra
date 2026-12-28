@@ -877,3 +877,146 @@ run "inputs_without_switch_create_nothing" {
     error_message = "Inputs alone (switch off) must not create any ceiling."
   }
 }
+
+# RPL-636 sidecar on the service's own app repository (gateway cloudflared shares ranikun/platform/gateway).
+# The own app repository is accepted as an additional name, listed once in the pull statement.
+run "accept_gateway_sidecar_on_own_app_repository_once" {
+  command = plan
+
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      carelog = {
+        ecr_repository_name             = "ranikun/carelog/api"
+        additional_ecr_repository_names = ["ranikun/carelog/tls-proxy"]
+        log_group_name                  = "/ecs/ranikun-carelog-dev-api"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/shared/enrollment-service"]
+      }
+      core = {
+        ecr_repository_name             = "ranikun/platform/core"
+        additional_ecr_repository_names = ["ranikun/platform/core-trust-init"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-core"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/core/claims"]
+      }
+      gateway = {
+        ecr_repository_name             = "ranikun/platform/gateway"
+        additional_ecr_repository_names = ["ranikun/platform/gateway"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
+      }
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.ecs_execution["gateway"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource) == 1
+    error_message = "The app repository listed again as sidecar must appear exactly once in the pull statement."
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.ecs_execution["gateway"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource[0] == "arn:aws:ecr:ap-northeast-2:123456789012:repository/ranikun/platform/gateway"
+    error_message = "The single pull resource must be the gateway app repository ARN."
+  }
+}
+
+# Own app repository listed as additional is allowed for carelog and core (the same rule as gateway), listed once.
+# core lists its own repository together with the trust-init repository; the pull list keeps two ARNs.
+run "accept_own_repository_as_additional_once_for_carelog_and_core" {
+  command = plan
+
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      carelog = {
+        ecr_repository_name             = "ranikun/carelog/api"
+        additional_ecr_repository_names = ["ranikun/carelog/api", "ranikun/carelog/tls-proxy"]
+        log_group_name                  = "/ecs/ranikun-carelog-dev-api"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/shared/enrollment-service"]
+      }
+      core = {
+        ecr_repository_name             = "ranikun/platform/core"
+        additional_ecr_repository_names = ["ranikun/platform/core", "ranikun/platform/core-trust-init"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-core"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/core/claims"]
+      }
+      gateway = {
+        ecr_repository_name             = "ranikun/platform/gateway"
+        additional_ecr_repository_names = ["ranikun/platform/gateway"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
+      }
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.ecs_execution["carelog"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource) == 2
+    error_message = "carelog: app repository listed as additional must not duplicate; app + tls-proxy expected (2)."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.ecs_execution["core"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource) == 2
+    error_message = "core: own app repository listed as additional must not duplicate; app + trust-init expected (2)."
+  }
+
+  assert {
+    condition     = contains([for s in jsondecode(aws_iam_policy.ecs_execution["core"].policy).Statement : s if s.Sid == "EcrPullOwnRepositories"][0].Resource, "arn:aws:ecr:ap-northeast-2:123456789012:repository/ranikun/platform/core")
+    error_message = "core: its own app repository ARN must be in the pull statement."
+  }
+}
+
+# Another service's app repository stays refused, for gateway, core and carelog alike.
+run "reject_gateway_with_carelog_app_repository" {
+  command = plan
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      gateway = {
+        ecr_repository_name             = "ranikun/platform/gateway"
+        additional_ecr_repository_names = ["cloudflared", "ranikun/carelog/api"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-gateway"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/gateway/cloudflared"]
+      }
+    }
+  }
+  expect_failures = [var.ecs_execution_boundary_inputs]
+}
+
+run "reject_core_with_gateway_app_repository" {
+  command = plan
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      core = {
+        ecr_repository_name             = "ranikun/platform/core"
+        additional_ecr_repository_names = ["ranikun/platform/gateway"]
+        log_group_name                  = "/ecs/ranikun-platform-dev-core"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/core/claims"]
+      }
+    }
+  }
+  expect_failures = [var.ecs_execution_boundary_inputs]
+}
+
+run "reject_carelog_with_core_app_repository" {
+  command = plan
+  variables {
+    ecs_execution_boundary_enabled = true
+    ecs_execution_boundary_inputs = {
+      carelog = {
+        ecr_repository_name             = "ranikun/carelog/api"
+        additional_ecr_repository_names = ["ranikun/platform/core"]
+        log_group_name                  = "/ecs/ranikun-carelog-dev-api"
+        old_secret_arns                 = []
+        ssm_parameter_names             = ["/ranikun/dev/shared/enrollment-service"]
+      }
+    }
+  }
+  expect_failures = [var.ecs_execution_boundary_inputs]
+}
