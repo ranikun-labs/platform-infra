@@ -47,11 +47,28 @@ import {
   id       = "${each.key}:dev"
 }
 
-# 보호 관리 environment(managed_environment_protection)는 모듈이 새로 만든다. 가져오면 없는 environment에서 import가 실패한다.
+# 보호 관리 environment(managed_environment_protection)는 아래 명시 import 블록이 가져온다(일반 import 대상에서 뺀다).
 import {
   for_each = { for k, v in local.import_environments : k => v if !contains(keys(var.repositories[v.repo].managed_environment_protection), v.env) }
   to       = module.repo_settings.github_repository_environment.this[each.key]
   id       = "${each.value.repo}:${each.value.env}"
+}
+
+# RPL-541: 보호 관리 environment 중 GitHub에 이미 있는 것만 명시 목록으로 가져온다.
+# 키는 "저장소/environment"(모듈 managed 키와 같다), 값은 provider import ID "저장소:environment"다.
+# 이 목록에 없는 managed environment는 import하지 않는다(없는 environment를 import하면 실패한다). 새 항목은 실제 존재를 확인한 뒤 넣는다.
+# 가져온 뒤 plan은 제자리 변경(update) 1건이다: 승인자 추가, 관리자 우회 끔, 배포 브랜치 정책 켬(기존 "제한 없음" 값을 덮는다).
+# 되돌리기: 이 블록과 variables.tf 값을 되돌려도 environment는 삭제되지 않는다(prevent_destroy). 상태에서만 빼려면 `terraform state rm`을 쓴다(Owner 승인).
+locals {
+  existing_managed_environment_imports = {
+    "oh-my-ai/ai-review" = "oh-my-ai:ai-review"
+  }
+}
+
+import {
+  for_each = local.existing_managed_environment_imports
+  to       = module.repo_settings.github_repository_environment.managed[each.key]
+  id       = each.value
 }
 
 # 배포 브랜치 정책: 정책 ID를 입력으로 받은 것만 가져온다. ID가 없으면 import하지 않는다(추정 금지).
