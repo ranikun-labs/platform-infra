@@ -69,6 +69,17 @@ run "storage_only_hardened" {
   }
 
   assert {
+    # SSE-C must stay blocked. The server returns this value, so it is pinned in code (RPL-633).
+    condition     = [for r in aws_s3_bucket_server_side_encryption_configuration.artifacts[0].rule : r.blocked_encryption_types][0] == tolist(["SSE-C"])
+    error_message = "blocked_encryption_types must be exactly [\"SSE-C\"] (SSE-C blocked)."
+  }
+
+  assert {
+    condition     = [for r in aws_s3_bucket_server_side_encryption_configuration.artifacts[0].rule : r.bucket_key_enabled][0] == false
+    error_message = "bucket_key_enabled must be false (matches the live value)."
+  }
+
+  assert {
     condition     = [for r in aws_s3_bucket_ownership_controls.artifacts[0].rule : r.object_ownership][0] == "BucketOwnerEnforced"
     error_message = "Object ownership must be BucketOwnerEnforced (ACLs off)."
   }

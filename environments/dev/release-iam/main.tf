@@ -62,6 +62,12 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
   count  = var.artifact_bucket_enabled ? 1 : 0
   bucket = aws_s3_bucket.artifacts[0].id
   rule {
+    # Block SSE-C (customer-provided keys). Written explicitly so the live value stays the stricter one
+    # (the server returns this value after apply; without it the next plan shows a removal of the block).
+    blocked_encryption_types = ["SSE-C"]
+    # Server value is false. Written explicitly so the plan shows no difference.
+    bucket_key_enabled = false
+
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
