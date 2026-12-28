@@ -69,7 +69,7 @@
 2. `TF_VAR_include_document_hub=true`를 넣어 이 루트를 plan·apply 한다. 이 plan은 생성 0개, 삭제 0개다. 접근 추적의 필터 규칙과 직접 호출 기록의 필터가 바뀐다. 직접 호출 기록에서는 서비스 실행 역할의 정상 호출이 빠지고, 사람의 호출은 계속 남는다.
 3. 이용자의 허브 요청 경로를 연다. 2번이 끝나기 전에는 열지 않는다.
 
-적용 전 확인 항목(UNKNOWN): 한 필드에 `starts_with`와 `not_starts_with`를 함께 쓰는 선택기를 AWS가 받는지 실제 plan과 적용 전에 확인한다. 이 저장소의 시험은 Terraform 쪽 모양만 확인한다.
+AWS 문서(필터 데이터 이벤트)로 확인됨: 한 필드에 `StartsWith`와 `NotStartsWith`를 함께 쓸 수 있다. 포함 값끼리는 OR, 제외 값끼리는 AND, 두 묶음은 AND다. 이 저장소의 시험은 Terraform 쪽 모양만 확인하므로, 실제 plan에서 직접 호출 선택기 모양을 한 번 확인한다.
 
 켠 뒤에는 plan마다 `TF_VAR_include_document_hub=true`를 함께 넣는다.
 

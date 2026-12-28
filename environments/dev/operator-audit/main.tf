@@ -15,8 +15,8 @@ locals {
 
   # With an optional input on, the direct-call filter also leaves out the normal calls of the service roles (the MCP role
   # calling the hub, the hub calling Identity) and of the scheduled withdrawal check. The account prefixes stay in starts_with.
-  # Combining starts_with and not_starts_with in one field follows the AWS rule cited in review (unchecked here: see the
-  # pre-apply item in the runbook). Off, the filter is unchanged.
+  # One field may hold starts_with and not_starts_with together. AWS documents (filtering-data-events) that StartsWith values
+  # are OR'd, NotStartsWith values are AND'd, and the two groups are AND'd. Off, the filter is unchanged.
   scheduler_roles         = var.include_withdrawal_check ? ["dev-platform-withdrawal-check-scheduler"] : []
   direct_excluded_roles   = concat(local.service_roles, local.scheduler_roles)
   exclude_service_callers = var.include_document_hub || var.include_withdrawal_check
