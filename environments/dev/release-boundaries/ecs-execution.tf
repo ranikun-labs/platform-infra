@@ -9,7 +9,8 @@
 # Allowed per service (no wildcard path, no GetParameter, GetParametersByPath, GetParameterHistory or PutParameter):
 #   * ecr:GetAuthorizationToken on "*" (no resource-level support).
 #   * Pull (BatchCheckLayerAvailability, BatchGetImage, GetDownloadUrlForLayer) on the app repository and the module's
-#     additional repositories (gateway: cloudflared; core: trust-init; carelog: tls-proxy). Nothing else.
+#     additional repositories (gateway: sidecar image repository, which may be the app repository itself; core: trust-init;
+#     carelog: tls-proxy). Nothing else. The sidecar repository must match the live task definition's image.
 #   * logs:CreateLogStream, logs:PutLogEvents on the service's own log group (its streams only).
 #   * secretsmanager:GetSecretValue on the exact old Secrets Manager ARNs.
 #   * ssm:GetParameters on the exact SSM parameter ARNs of this service.
@@ -44,7 +45,8 @@ locals {
             Sid    = "EcrPullOwnRepositories"
             Effect = "Allow"
             Action = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-            Resource = [for n in sort(concat([v.ecr_repository_name], tolist(v.additional_ecr_repository_names))) :
+            # distinct: a sidecar on the app repository is listed once (same as modules/ecs-service).
+            Resource = [for n in distinct(sort(concat([v.ecr_repository_name], tolist(v.additional_ecr_repository_names)))) :
             "arn:aws:ecr:${var.aws_region}:${var.aws_account_id}:repository/${n}"]
           },
           {

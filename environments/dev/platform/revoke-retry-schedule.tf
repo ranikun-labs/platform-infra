@@ -37,7 +37,8 @@ variable "m20_revoke_retry_alarm_notify" {
 locals {
   m20_schedule_on = var.m20_revoke_retry_schedule_enabled ? 1 : 0
 
-  # Unqualified name: the deploy script publishes no version or alias and the public route calls the same unqualified function.
+  # Unqualified name (the old target, $LATEST). RPL-647: the target is alias live once devai_oauth_live_route_enabled is on
+  # (m20_scheduler_target_arn below). Alarms that use the FunctionName dimension count every alias, so they need no change.
   m20_oauth_function_name = local.u10_lambda_functions.oauth
   m20_oauth_function_arn  = local.devai_oauth_allowed_arn
 
@@ -68,13 +69,24 @@ locals {
 
   # §17.3: InvokeFunction on one function, nothing else. No permissions boundary: dev-platform-lambda allows no
   # lambda:InvokeFunction, so attaching it would block the call.
+  # RPL-647: the scheduler follows the OAuth live switch. Default (both switches off): only the unqualified ARN, as before.
+  # The :live ARN is allowed as soon as the alias exists (step 1), so the right is already there before the target moves
+  # (step 2) and is still there after the target moves back (rollback to the unqualified ARN). The target itself follows
+  # devai_oauth_live_route_enabled only. Step 3 removes the unqualified ARN, so the scheduler no longer can invoke $LATEST.
+  m20_scheduler_resources = concat(
+    var.devai_oauth_legacy_permission_removed ? [] : [local.m20_oauth_function_arn],
+    local.devai_oauth_alias_on == 1 ? [local.devai_oauth_live_arn] : [],
+  )
+  m20_scheduler_target_arn = var.devai_oauth_live_route_enabled ? local.devai_oauth_live_arn : local.m20_oauth_function_arn
+  m20_live_config_on       = local.m20_schedule_on * local.devai_oauth_live_on
+
   m20_scheduler_policy = {
     Version = "2012-10-17"
     Statement = [{
       Sid      = "InvokeOauthFunctionOnly"
       Effect   = "Allow"
       Action   = ["lambda:InvokeFunction"]
-      Resource = [local.m20_oauth_function_arn]
+      Resource = local.m20_scheduler_resources
     }]
   }
 
@@ -126,7 +138,7 @@ resource "aws_scheduler_schedule" "m20" {
   }
 
   target {
-    arn      = local.m20_oauth_function_arn
+    arn      = local.m20_scheduler_target_arn
     role_arn = aws_iam_role.m20_scheduler[0].arn
     input    = local.m20_schedule_input
 
@@ -138,7 +150,7 @@ resource "aws_scheduler_schedule" "m20" {
   }
 
   # The table is listed so that a single apply starts the calls only after the index is ACTIVE.
-  depends_on = [aws_iam_role_policy.m20_scheduler, aws_lambda_function_event_invoke_config.m20_oauth, aws_dynamodb_table.oauth_state]
+  depends_on = [aws_iam_role_policy.m20_scheduler, aws_lambda_function_event_invoke_config.m20_oauth, aws_lambda_function_event_invoke_config.m20_oauth_live, aws_dynamodb_table.oauth_state]
 }
 
 # A failed run is not repeated by Lambda: runs would overlap and go over the write limit. The next schedule is the retry.
@@ -148,6 +160,17 @@ resource "aws_lambda_function_event_invoke_config" "m20_oauth" {
   function_name                = local.m20_oauth_function_name
   maximum_retry_attempts       = 0
   maximum_event_age_in_seconds = 900
+}
+
+# RPL-647: the same no-retry setting on alias live, the qualifier the scheduler calls once the OAuth live switch is on.
+# Created before the schedule target moves (depends_on above). Destroyed after it moves back (switch off).
+resource "aws_lambda_function_event_invoke_config" "m20_oauth_live" {
+  count                        = local.m20_live_config_on
+  function_name                = local.m20_oauth_function_name
+  qualifier                    = "live"
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 900
+  depends_on                   = [aws_lambda_alias.devai_oauth_live]
 }
 
 resource "aws_cloudwatch_log_metric_filter" "m20" {

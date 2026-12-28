@@ -84,7 +84,7 @@ locals {
         Action   = ["dynamodb:Scan"]
         Resource = [local.document_hub_live_table_arn]
         Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
@@ -102,7 +102,7 @@ locals {
         Action   = ["dynamodb:Scan"]
         Resource = [local.document_hub_restored_table_arn]
         Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion", "status"] }
           Null                        = { "dynamodb:Attributes" = "false" }
         }
       },
@@ -115,7 +115,7 @@ locals {
         Resource = [local.document_hub_restored_table_arn]
         Condition = {
           "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount", "version"] }
           Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
         }
       },
