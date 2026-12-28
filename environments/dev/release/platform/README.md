@@ -199,3 +199,62 @@
 - `terraform fmt`·`validate`·`test`: 이 환경에 terraform 바이너리가 없어 NOT_RUN이다 (설치하지 않음). CI 체크에서 확인한다.
 - `tests/core-db-gate-repro.sh` (로컬 PostgreSQL 16, 임시 클러스터, RPL-548 이 HEAD): 게이트 8개 시나리오 기대와 일치, narrow 출력이 승인 두 조회 결과만 보여줌, wide 상태·세션·잠금 시나리오 전부 일치 (mismatches 0).
 - AWS plan/apply, 실제 DB 연결, 실제 RunTask, CA 다운로드 실행, 이미지 CA 확인: NOT_RUN.
+
+## Identity DB V4~V6 점검·적용 (RPL-548, `identity-db-task.tf`·`identity-db-task.sh`)
+목적: DEV Core Identity DB에 V4~V6(계정 상태, dev AI 접근 열, shared_signup 표)을 **사람이 승인한 뒤에만** 적용한다. 자동 배포 게이트가 막고 있는 DB 변경을 한 번짜리 작업으로 옮긴 것이다. 이 PR은 코드·시험·절차만 만든다. 실행하지 않는다.
+
+### 현재 가능한 일과 아닌 일
+- 가능: 기본 꺼짐 태스크 정의 1개를 만들고, 점검(`check`)과 적용(`migrate`)을 같은 스크립트로 실행하도록 준비한다.
+- 아님: 이 PR로 DB에 아무것도 적용되지 않는다. 자원 생성(`RunTask`), 서비스, 일정, IAM 역할, 보안그룹, DB 사용자, 비밀값은 만들지 않는다.
+
+### 입력 (`identity_db_task`, sensitive, 기본 `action = ""` → 자원 0)
+- `action`: `""`(끔) · `check` · `migrate`. 다른 값은 거부한다.
+- `db_host`, `db_port`, `db_name`: 접속 대상. 비밀값이 아니다.
+- `check_db_user`, `check_password_parameter_name`: 읽기 전용 사용자와 SSM SecureString 이름(`/`로 시작, ARN 아님).
+- `migrate_db_user`, `migrate_password_parameter_name`: identity 스키마 소유자와 SSM 이름. `check`도 이 소유자 이름을 기대 소유자로 비교한다.
+- `migrate_image`: Flyway CLI 이미지, **digest 고정 필수** (태그 거부). 이미지는 `flyway`와 `psql`을 모두 가져야 한다. **UNKNOWN**: 공개 Flyway 이미지에 `psql`이 있는지 확인하지 않았다. 없으면 스크립트가 시작 시 멈추고(fail closed) 입력을 바꿔야 한다.
+- `expected_version`: 실행 전 기대 버전 3~6. 0이면 실행하지 않는다. `migrate`는 3~5만 받는다. 6이면 적용할 것이 없다.
+- `migration_commit_sha`, `migration_sha256`: V1~V6 파일을 가져올 platform-services 커밋(40자리 전체 SHA)과 파일별 sha256 여섯 개. 값은 Owner 승인 때 확정하며 이 저장소에 적지 않는다.
+- `execution_role_arn`, `log_group_name`, `security_group_id`: 기존 리소스 입력. 새로 만들지 않는다. 기존 실행 역할에 확인된 SSM 읽기 권한이 필요하다(**UNKNOWN**, 실제 권한은 AWS에서 확인하지 않았다).
+
+### 파일 전달 방식
+- Carelog처럼 커밋마다 만든 이미지를 쓰지 않는다. platform-services에는 Flyway 이미지를 굽는 파이프라인이 없다.
+- 대안으로, 고정된 커밋의 V1~V6 파일을 실행 중에 원시 파일 주소에서 받고, 파일마다 sha256을 입력값과 대조한다. 한 개라도 다르면 Flyway 전에 멈춘다.
+- **UNKNOWN**: platform-services 저장소가 비공개면 원시 파일 받기에 토큰이 필요하다. 이 PR은 토큰을 만들지 않는다. 비공개이면 이 방식은 실행 불가이고 Owner가 방식을 다시 정해야 한다.
+- 이 저장소에 마이그레이션 SQL을 복제하지 않는다.
+
+### 실행 흐름 (`check`와 `migrate`는 각각 승인)
+1. 계획: 기대 버전·커밋·이미지 digest·sha256을 확정하고 Owner 승인을 받는다.
+2. 태스크 정의 등록: `action = "check"`로 plan·apply 후 등록 확인(이 단계는 Owner 승인 뒤 운영 세션만).
+3. 점검 실행 승인 → `RunTask`(check). 결과: `VERDICT=PASS`일 때만 통과. 실패는 DB를 바꾸지 않은 상태다.
+4. 결과 확인: 이력 버전, `failed` 행 0, 상태 `기타` 0, 기대 소유자 일치, 열린 긴 트랜잭션 0.
+5. 스냅샷: 적용 직전 Aurora 수동 스냅샷을 만들고 ID와 시각을 기록한다(런북 §0). 스냅샷이 `available`인지 확인한다.
+6. `action = "migrate"`로 바꾸고 별도 승인 → `RunTask`(migrate). 스크립트는 같은 점검을 먼저 다시 하고, 통과할 때만 Flyway를 돌리고, 끝나면 V6 기대 점검을 한다.
+7. 확인: `VERDICT=PASS`와 함께 버전 1~6 성공, 객체(열·제약·표)를 확인한다. `flyway_schema_history`를 직접 고치지 않는다.
+8. 자원 제거: `action = ""`로 되돌려 태스크 정의를 등록 해제한다. 적용 뒤에는 DB 사용자 권한 정리도 확인한다.
+
+### 멈춤 조건 (하나라도 해당하면 실행하지 않고 보고)
+- `check`가 `VERDICT=FAIL`이다 (기대 버전과 실제 상태가 다르다).
+- 이력에 `success = false` 행이 있다, 또는 스냅샷을 확인하지 못했다.
+- 긴 트랜잭션(60초 초과)이 있다. 먼저 정리 여부를 Owner가 정한다.
+- 연결이 3번 실패한다(Aurora 깨우기 실패 포함). 다시 시도하지 않고 보고한다.
+- sha256 불일치, 커밋 확인 실패, 이미지 digest 불일치.
+
+### 실패 버전별 상태 (앞 버전은 남는다. Flyway는 버전마다 따로 커밋한다)
+| 실패 지점 | 상태 | 다음 행동 |
+|---|---|---|
+| `check` 실패 | 아무것도 바뀌지 않음 | 원인 확인 후 기대 버전을 다시 정한다 |
+| sha256 불일치 | Flyway 실행 전 중단, 변경 없음 | 커밋·해시 입력을 확인한다 |
+| V4 중 실패 | 이력 행이 없으면 V4 변경만 롤백됨 | 원인(잠금 대기 등)이 해소되면 같은 커밋으로 재실행 가능. 실패 행이 있으면 재실행하지 않고 런북 §6 |
+| V5 또는 V6 중 실패 | V4(또는 V5)까지는 남는다 | 버전별 상태를 기록하고 같은 원칙으로 판단 |
+| 적용 뒤 점검 실패 | 이력과 객체가 맞지 않을 수 있음 | 재실행하지 않는다. 런북 §3.1 조회 후 Owner 보고 |
+
+### 되돌리기
+- 앱만 되돌린다. DB는 그대로 둔다. 이전 이미지가 상태 값 `SUSPENDED`·`WITHDRAWN`을 처리하지 못하므로, 먼저 `status`가 이 값인 행이 0인지 확인한다(런북 §4.1). 0이 아니면 되돌리지 않는다.
+- 스키마를 되돌리는 방법(열·표 삭제, 이력 수정, `flyway clean`)은 이 절차에 없다.
+- 스냅샷 복원은 최후 수단이다. 같은 클러스터의 세 제품 데이터(Identity, Carelog, Finance)가 함께 과거 시점으로 돌아간다. Owner 승인 없이 하지 않는다.
+
+### 점검·시험 범위
+- `tests/identity-db-task.tftest.hcl`: 기본 꺼짐(자원 0), check·migrate 계획, 잘못된 action 거부, 태그 이미지 거부, 빈 이미지 거부, 기대 버전 0과 6 거부, sha256 여섯 개 미만 거부, 커밋 길이 거부, 비밀 이름 대신 ARN 거부, 다른 계정 역할 거부, 입력 누락 거부, 평문 환경변수에 비밀 이름 없음, 비밀 참조 한 개.
+- `tests/identity-db-task-script.sh`: 가짜 psql·wget·flyway로 15개 시나리오. 연결 재시도, 점검 실패 시 적용 안 함, sha256 불일치 시 적용 안 함, 적용 뒤 점검 실패 시 PASS가 나오지 않음, 비밀이 출력·로그에 없음. 변형 두 개(적용 뒤 점검 제거, sha256 비교 제거)에서 해당 시나리오가 실패함을 확인했다.
+- NOT_RUN: 실제 PostgreSQL에서 점검 SQL 실행(이 PR 시점 미실행), AWS plan·apply, 실제 DB 접속, RunTask, RDS CA 다운로드 확인, Flyway 이미지의 `psql` 포함 여부.
