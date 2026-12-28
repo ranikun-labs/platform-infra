@@ -1,9 +1,9 @@
 # DEV 문서 허브 쓰기 중단·재개 실행서 (RPL-633)
 
 목적: DEV 문서 허브의 쓰기(저장·수정·삭제, 웹과 AI 쪽 생성)를 멈추고 다시 여는 순서를 정한다. 읽기는 계속 된다.
-대상 코드: `environments/dev/document-hub`(환경 값·한도), `scripts/dev-lambda-release`(별칭 이동과 되돌리기), `docs/dev-lambda-release.md`(3절, 8.2절, 12.10절).
+대상 코드: `environments/dev/document-hub`(환경 값·한도), `scripts/dev-lambda-release`(별칭 이동과 되돌리기), `docs/dev-lambda-release.md`(3절, 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절, 12.10절).
 
-상태: 이 실행서는 문서다. 이 변경에서 AWS를 호출하거나 적용하지 않았다. 아래 AWS·릴리스 명령은 실행하지 않았다(NOT_RUN). 소요 시간은 미측정(NOT_RUN)이다. 배포 도구는 아직 켜지 않았다(8.2절의 선행 조건이 남아 있다).
+상태: 이 실행서는 문서다. 이 변경에서 AWS를 호출하거나 적용하지 않았다. 아래 AWS·릴리스 명령은 실행하지 않았다(NOT_RUN). 소요 시간은 미측정(NOT_RUN)이다. 배포 도구는 아직 켜지 않았다(릴리스 문서(`docs/dev-lambda-release.md`) 8.2절의 선행 조건이 남아 있다).
 
 ## 0. 먼저 알아 둘 것
 
@@ -17,7 +17,7 @@
 ## 1. 선행 조건 (모두 끝나기 전에는 이 실행서를 실행하지 않는다)
 
 1. `scripts/dev-terraform`의 허용 루트에 `document-hub`가 없다(`case "$root"` 목록). PR 175가 병합돼 루트가 허용된 뒤에만 `scripts/dev-terraform` 명령이 돈다.
-2. 호출 워크플로(`ranikun-labs/platform-services`), 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`, 배포 역할 `DEV_LAMBDA_RELEASER_ROLE_ARN`, 버킷 `DEV_LAMBDA_ARTIFACT_BUCKET`, environment `dev-lambda-document-hub`(필수 검토자, 배포 브랜치 `dev`만), 신뢰 정책과 S3 접두사 권한은 8.2절에 따라 Owner가 만든다. 이번 변경에서는 만들지 않았다.
+2. 호출 워크플로(`ranikun-labs/platform-services`), 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`, 배포 역할 `DEV_LAMBDA_RELEASER_ROLE_ARN`, 버킷 `DEV_LAMBDA_ARTIFACT_BUCKET`, environment `dev-lambda-document-hub`(필수 검토자, 배포 브랜치 `dev`만), 신뢰 정책과 S3 접두사 권한은 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절에 따라 Owner가 만든다. 이번 변경에서는 만들지 않았다.
 3. 릴리스 도구의 초록 결과만으로 성공이라고 보지 않는다. 실행 결과의 `deploy_state`와 두 별칭의 버전을 직접 확인한다(5절, 7절). `deployed_unverified`, `failed_manual_required`, `reverted`, `superseded`는 성공이 아니다.
 4. Terraform 적용과 별칭 이동은 각각 별도 Owner 승인이 있어야 한다.
 
@@ -59,7 +59,7 @@ M1 (모든 중단·재개와 한도 변경에 적용): 별칭을 옮기기 전�
 1. 새 버전 N의 `CodeSha256`을 읽는다(함수 설정 조회, `fn_config`와 같은 읽기 방식, `--qualifier N`).
 2. 현재 `web`이 가리키는 버전의 `CodeSha256`, 현재 `mcp`가 가리키는 버전의 `CodeSha256`을 읽는다.
 3. 세 값이 모두 같아야 한다. 같지 않거나, 하나라도 읽지 못하면 아무 별칭도 옮기지 않고 멈춘 뒤 보고한다. (ZIP 변경이 없는 경우 N의 코드는 현재 살아 있는 코드와 같아야 한다. 다르면 `$LATEST`에 실패한 릴리스의 코드가 남은 것일 수 있다.)
-4. 두 별칭의 시작 버전이 같은지 확인한다. 다르면 릴리스 도구가 거절한다(`rollback.sh`: "aliases do not point at the same version"). 이때는 8.2절 "별칭이 갈렸을 때 사람이 복구하는 순서"를 따른다. 이 실행서로 임의로 맞추지 않는다.
+4. 두 별칭의 시작 버전이 같은지 확인한다. 다르면 릴리스 도구가 거절한다(`rollback.sh`: "aliases do not point at the same version"). 이때는 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절 "별칭이 갈렸을 때 사람이 복구하는 순서"를 따른다. 이 실행서로 임의로 맞추지 않는다.
 5. 시작 버전과 두 별칭의 RevisionId를 실행 기록에 남긴다.
 
 M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
@@ -89,6 +89,7 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 3. 새 ZIP을 릴리스 도구로 배포한다: `mode=release`, `release_confirm_config_diff=true`(설정이 다르다는 사람의 확인). 릴리스 도구는 ZIP을 검사하고 `update-function-code`로 올린 뒤 새 버전 N+1을 게시하고 `web`, `mcp`를 차례로 옮긴다(3절 8~12단계).
 4. 새 코드가 실제로 들어갔는지 해시로 확인한다. N+1의 `CodeSha256`이 ZIP의 SHA-256(base64)과 같아야 하고, 두 별칭이 N+1을 가리키고 `Active`여야 한다. 다르면 멈추고 보고한다.
 5. 5절과 6.3절 확인을 한다.
+- `deploy_state=deployed_unverified`는 별칭이 새 버전을 가리키지만 공개 확인이 정의되지 않았거나 응답을 받지 못했다는 뜻이다. 도구는 되돌리지 않고 실패(exit 1)로 끝낸다. 결과를 성공으로 보고하지 않고, 두 별칭 버전과 CodeSha256을 직접 확인한 뒤 Owner에게 알린다(`docs/dev-lambda-release.md` 12.2절).
 - ZIP이 바뀌지 않은 한도 변경은 6.2 대신 3·4절을 쓴다(M1 확인 뒤 별칭 이동).
 
 ### 6.3 쓰기 거부·읽기 허용 확인 (두 별칭 모두)
@@ -118,7 +119,9 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 
 ## 9. 배포 도구가 아직 켜지지 않은 동안 쓰기를 멈추는 방법
 
-- 8.2절에는 이 상황의 절차가 없다. 8.2절의 수동 `update-alias`는 별칭이 갈렸을 때 Owner 승인 아래 두 별칭을 맞추는 복구용이다. 정상 상태에서 사람이 쓰기 중단을 위해 별칭을 옮기는 절차는 문서에 없다.
+**이 절의 방식은 아직 승인되지 않았다.** Owner가 방식을 정하고 연습하기 전까지 실행하지 않는다.
+
+- 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절에는 이 상황의 절차가 없다. 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절의 수동 `update-alias`는 별칭이 갈렸을 때 Owner 승인 아래 두 별칭을 맞추는 복구용이다. 정상 상태에서 사람이 쓰기 중단을 위해 별칭을 옮기는 절차는 문서에 없다.
 - 따라서 이 절차는 승인되지 않았다. Owner가 방식을 정하기 전에는 실행하지 않는다.
 - Owner에게 올릴 최소 조건(제안, 미승인): 3절 적용 승인, M1 확인 통과, 시작 버전과 두 RevisionId 기록, 한 별칭이 실패하면 먼저 옮긴 별칭을 원래 버전으로 되돌림, 두 별칭과 `State` 확인.
 - 이 방법은 실행해 보지 않았다(NOT_RUN). 이용자에게 쓰기 중단을 열기 전에 한 번 연습해야 한다.
@@ -127,7 +130,7 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 
 - 계획 단계에서 거부되면 AWS는 바뀌지 않았다. 값을 고치고 3절부터 다시 한다.
 - M1이 실패하면 별칭을 옮기지 않는다. 세 값과 읽은 결과를 보고한다.
-- 별칭이 갈렸으면 릴리스 도구의 되돌리기가 거절하거나 멈춘다. 8.2절 "별칭이 갈렸을 때 사람이 복구하는 순서"를 따른다(Owner 승인 아래).
+- 별칭이 갈렸으면 릴리스 도구의 되돌리기가 거절하거나 멈춘다. 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절 "별칭이 갈렸을 때 사람이 복구하는 순서"를 따른다(Owner 승인 아래).
 - `deploy_state`가 `deployed_unverified`, `failed_manual_required`, `superseded`이면 성공으로 보지 않고 보고한다.
 - 쓰기가 계속 열린 채 멈추면 그 상태를 그대로 보고한다. 긴급 차단이 필요하면 Owner 승인 아래 `reserved_concurrency = 0`을 쓸 수 있으나, 읽기도 함께 막힌다는 점을 알리고 쓴다.
 
