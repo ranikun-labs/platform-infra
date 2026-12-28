@@ -8,6 +8,12 @@ variables {
   aws_account_id   = "111122223333"
   aws_region       = "ap-northeast-2"
   job_workflow_ref = "ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@0123456789abcdef0123456789abcdef01234567"
+  github_ids = {
+    identity     = { owner_id = "900000001", repo_id = "200000001" }
+    devai-oauth  = { owner_id = "900000001", repo_id = "200000002" }
+    devai-mcp    = { owner_id = "900000001", repo_id = "200000002" }
+    document-hub = { owner_id = "900000001", repo_id = "200000004" }
+  }
   route_targets = {
     identity    = { api_id = "idapi0001", integration_ids = ["intid01", "intid02"] }
     devai-oauth = { api_id = "oauthapi01", integration_ids = ["intoauth1"] }
@@ -105,7 +111,15 @@ run "one_product_identity" {
     condition = (
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "\"StringEquals\"") &&
       length(regexall("StringLike", aws_iam_role.release["identity"].assume_role_policy)) == 0 &&
-      strcontains(aws_iam_role.release["identity"].assume_role_policy, "repo:ranikun-labs/platform-services:environment:dev-lambda-identity") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000001:environment:dev-lambda-identity") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:repository\"") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "ranikun-labs/platform-services") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:repository_id") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "200000001") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:repository_owner_id") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "900000001") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:ref") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "refs/heads/dev") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:aud") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "sts.amazonaws.com") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:job_workflow_ref") &&
@@ -157,9 +171,9 @@ run "all_products_on" {
 
   assert {
     condition = (
-      strcontains(aws_iam_role.release["devai-oauth"].assume_role_policy, "repo:ranikun-labs/oh-my-ai:environment:dev-lambda-devai-oauth") &&
-      strcontains(aws_iam_role.release["devai-mcp"].assume_role_policy, "repo:ranikun-labs/oh-my-ai:environment:dev-lambda-devai-mcp") &&
-      strcontains(aws_iam_role.release["document-hub"].assume_role_policy, "repo:ranikun-labs/platform-services:environment:dev-lambda-document-hub")
+      strcontains(aws_iam_role.release["devai-oauth"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda-devai-oauth") &&
+      strcontains(aws_iam_role.release["devai-mcp"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda-devai-mcp") &&
+      strcontains(aws_iam_role.release["document-hub"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000004:environment:dev-lambda-document-hub")
     )
     error_message = "Each product's sub must name its own calling repository and environment."
   }
@@ -276,6 +290,27 @@ run "script_contract_commands_match_actions" {
       ])
     ])
     error_message = "Write actions (UpdateFunctionCode, PublishVersion, UpdateAlias, PutObject) must not use a ':*' qualifier resource."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.release : (
+        length(regexall("\"StringLike\"", p.policy)) == 0 &&
+        strcontains(p.policy, "\"StringLikeIfExists\"")
+      )
+    ])
+    error_message = "ListBucket must use StringLikeIfExists: a HeadObject request carries no s3:prefix, so a plain StringLike would turn a missing key into 403 instead of 404."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.release : alltrue([
+        for s in jsondecode(p.policy).Statement : (
+          contains(s.Action, "s3:GetObject") ? alltrue([for r in s.Resource : endswith(r, "/dev-lambda/${k}/*")]) : true
+        )
+      ])
+    ])
+    error_message = "Reading object content must stay on the role's own prefix dev-lambda/<product>/ only."
   }
 
   assert {
@@ -490,4 +525,28 @@ run "ssm_wildcard_rejected" {
   }
 
   expect_failures = [var.ssm_parameter_arns]
+}
+
+run "github_ids_missing_rejected" {
+  command = plan
+
+  variables {
+    artifact_bucket_enabled = true
+    release_roles_enabled   = ["identity"]
+    github_ids              = {}
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "github_owner_id_not_numeric_rejected" {
+  command = plan
+
+  variables {
+    github_ids = {
+      identity = { owner_id = "ranikun-labs", repo_id = "200000001" }
+    }
+  }
+
+  expect_failures = [var.github_ids]
 }

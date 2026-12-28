@@ -10,12 +10,12 @@ locals {
   bucket_arn    = "arn:aws:s3:::${local.bucket_name}"
   oidc_provider = "arn:aws:iam::${var.aws_account_id}:oidc-provider/token.actions.githubusercontent.com"
 
-  # Caller repository per product (PR 172 lib.sh ALLOWED_REPO). Environment name per product: dev-lambda-<product>.
-  repository = {
-    identity     = "ranikun-labs/platform-services"
-    devai-oauth  = "ranikun-labs/oh-my-ai"
-    devai-mcp    = "ranikun-labs/oh-my-ai"
-    document-hub = "ranikun-labs/platform-services"
+  # Caller repository name per product (PR 172 lib.sh ALLOWED_REPO). Owner is ranikun-labs. Environment: dev-lambda-<product>.
+  repo_name = {
+    identity     = "platform-services"
+    devai-oauth  = "oh-my-ai"
+    devai-mcp    = "oh-my-ai"
+    document-hub = "platform-services"
   }
 
   # Products whose release runs the public route check (lib.sh ROUTE_REQUIRED=yes). Each needs an API ID and integration IDs.
@@ -115,7 +115,16 @@ module "policy" {
   ssm_parameter_arn = lookup(var.ssm_parameter_arns, each.key, null)
 }
 
-# ---- Release roles (one per product). Trust: exact sub (environment), aud and job_workflow_ref. No wildcard in any value.
+# ---- Release roles (one per product). Trust: every value is exact (StringEquals), no wildcard, no StringLike.
+#
+# Claim sources. The release is a reusable workflow (platform-infra dev-lambda-release.yml) called from the product repository on dev:
+#   * sub, repository, repository_id, repository_owner_id, ref are the CALLER's values: the product repo, its immutable IDs,
+#     and refs/heads/dev (the push that runs the caller). The sub form repo:<owner>@<id>/<repo>@<id>:environment:<name> is the one
+#     this organization issues (see environments/dev/github-terraform-apply/main.tf).
+#   * job_workflow_ref is the REUSABLE workflow's path and pinned commit (platform-infra), so a different workflow cannot assume the role.
+#   * Support: AWS IAM condition-key reference (reference_policies_iam-condition-keys, GitHub tab) lists
+#     token.actions.githubusercontent.com:job_workflow_ref, repository, repository_id, repository_owner_id, ref, environment. Read on 2026-12-28.
+#     The live token values are NOT_RUN: confirm them with .github/scripts/oidc_claim_diagnostics.py (runbook 7절).
 
 resource "aws_iam_role" "release" {
   for_each             = var.release_roles_enabled
@@ -131,9 +140,13 @@ resource "aws_iam_role" "release" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = {
-          "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub"              = "repo:${local.repository[each.key]}:environment:dev-lambda-${each.key}"
-          "token.actions.githubusercontent.com:job_workflow_ref" = var.job_workflow_ref
+          "token.actions.githubusercontent.com:aud"                 = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub"                 = "repo:ranikun-labs@${try(var.github_ids[each.key].owner_id, "")}/${local.repo_name[each.key]}@${try(var.github_ids[each.key].repo_id, "")}:environment:dev-lambda-${each.key}"
+          "token.actions.githubusercontent.com:job_workflow_ref"    = var.job_workflow_ref
+          "token.actions.githubusercontent.com:repository"          = "ranikun-labs/${local.repo_name[each.key]}"
+          "token.actions.githubusercontent.com:repository_id"       = try(var.github_ids[each.key].repo_id, "")
+          "token.actions.githubusercontent.com:repository_owner_id" = try(var.github_ids[each.key].owner_id, "")
+          "token.actions.githubusercontent.com:ref"                 = "refs/heads/dev"
         }
       }
     }]
@@ -143,6 +156,10 @@ resource "aws_iam_role" "release" {
     precondition {
       condition     = var.artifact_bucket_enabled
       error_message = "A release role needs the artifact bucket. Enable artifact_bucket_enabled first (storage before roles)."
+    }
+    precondition {
+      condition     = contains(keys(var.github_ids), each.key) && try(var.github_ids[each.key].owner_id, "") != "" && try(var.github_ids[each.key].repo_id, "") != ""
+      error_message = "github_ids needs this product's numeric owner_id and repo_id. Without them the subject cannot be pinned and the role is not enabled."
     }
     precondition {
       condition     = var.job_workflow_ref != null
