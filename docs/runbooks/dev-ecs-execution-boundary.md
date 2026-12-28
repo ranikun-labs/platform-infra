@@ -105,9 +105,10 @@
 - 멈출 조건: 권한 거부 또는 KMS 거부. 실패하면 멈추고, 상한의 `kms:Decrypt` 조건을 고친 뒤 Owner 승인을 다시 받는다.
 
 바. 서비스 하나에 새 상한 연결 (별도 Owner 승인, 비밀은 아직 Secrets Manager)
-- 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
+- 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_execution_ssm_enabled`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
 - 적용 경로(코드 기준, `.github/workflows/dev-platform-plan.yml`·`dev-terraform-apply.yml`):
-  - gateway, core: 연결 값은 저장소 커밋이 아니다. 값은 GitHub 환경 secret `DEV_PLATFORM_TFVARS_JSON`에서 읽는다(`dev-platform-plan.yml`의 plan 단계). 실제 순서:
+  - gateway(RPL-636): 환경 secret을 바꾸지 않는다. `environments/dev/platform/dev-pinned.tfvars`의 `gateway_execution_ssm_enabled = true` 한 줄로 켠다. 새 상한 ARN과 SSM 이름 1개(`/ranikun/dev/shared/gateway-internal`)는 코드(`gateway-execution-ssm.tf`)가 만든다. 불리언이라 preserve 객체를 덮어쓰지 않는다. dev 병합으로 계획이 시작되고 `dev-infra-apply` 승인으로 적용한다. 기대 변경은 2건(실행 역할의 상한, 실행 정책)이다. 되돌리기는 이 값을 `false`로 바꾸는 PR과 같은 승인 경로다.
+  - core: 연결 값은 저장소 커밋이 아니다. 값은 GitHub 환경 secret `DEV_PLATFORM_TFVARS_JSON`에서 읽는다(`dev-platform-plan.yml`의 plan 단계). 실제 순서:
     1. 운영 담당이 secret 값에 새 ARN을 넣는다(GitHub 환경 설정, 운영 세션 담당. secret은 다시 읽을 수 없으므로 원본을 가진 사람이 전체 값을 다시 넣는다).
     2. 계획은 수동 실행이 없다. `environments/dev/platform/**` 등 정해진 경로가 바뀐 dev 푸시로만 시작한다. 그 푸시를 만든다(이 경로 변경이 없으면 계획이 시작되지 않는다).
     3. 계획 결과가 의도한 변경 1건(해당 서비스 역할의 `permissions_boundary`)뿐인지 검토한다.
@@ -131,6 +132,7 @@
 ## 되돌리기
 
 - 역할 되돌리기: 해당 서비스의 `…execution_permissions_boundary_arn`을 옛 상한 ARN으로 되돌리고 새 배포를 낸다.
+  gateway는 `gateway_execution_ssm_enabled = false`로 되돌린다(옛 상한은 `gateway_preserve`에 그대로 있다).
   옛 ARN은 바꾸지 않았으므로 그대로 있다. 이것이 기본 되돌리기다.
 - 상한 정책은 지우지 않는다. `prevent_destroy = true`라서 스위치를 끄면 plan이 실패한다. 역할에서 상한이 떨어질 때까지
   정책은 그대로 둔다.
