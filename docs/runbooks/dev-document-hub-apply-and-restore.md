@@ -41,8 +41,8 @@
 ## 3. Identity 계정 확인을 켜는 단계 (§2의 2단계)
 
 - 바뀌는 것: Identity 환경 변수 `PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED=true`가 들어간다(`environments/dev/identity-lambda/main.tf:134`). 그러면 새 버전이 게시된다.
-- 현재 `origin/dev` 코드 기준: Identity의 `live` 별칭은 `function_version = one(...version)`이라서(`identity-lambda/main.tf:465-470`) **apply에서 바로 새 버전으로 옮겨간다.** Identity에는 `ignore_changes`가 없어서 apply 때 tfvars의 빌드 위치·해시도 함께 바뀔 수 있다.
-- 따라서 apply 전에 Plan에서 **변경이 환경 변수뿐인지** 확인하고(빌드 위치·해시 변경 없음), apply 전의 `live` 이전 버전 번호를 기록해 둔다.
+- Identity의 `live` 별칭은 `ignore_changes = [function_version]`이라서 **apply는 `live`를 옮기지 않는다.** apply는 새 버전만 게시하고, `live`는 12.8절 3번 순서(RevisionId 기록, CodeSha256 확인, `update-alias` 1회)로 따로 옮긴다. 코드 필드(빌드 위치·해시)도 Terraform이 관리하지 않는다(`ignore_changes`).
+- 따라서 apply 전에 Plan에서 **환경 변수·메모리 등 설정 변경뿐이고 코드·별칭 변경이 없는지** 확인하고, apply 전의 `live` 버전과 RevisionId를 기록해 둔다.
 - Owner 실계정 시험이 끝난 뒤에만 apply한다. apply 직후 아래를 모두 확인한다.
 
 | 확인 항목 | 기대 결과 | 실패 시 |
@@ -154,11 +154,11 @@
 | 2 | MCP 호출 끄기: `mcp_document_hub_invoke_enabled=false` | MCP 호출 거부 |
 | 3 | 허브 동시 실행 상한 0: `document-hub` `reserved_concurrency=0` | 함수 호출 0 |
 | 4 | 허브의 Identity 호출 권한 끄기: `identity_invoke_enabled=false` (5단계보다 **먼저**. 끄지 않으면 Identity 출력이 null이 되어 허브 Plan이 실패한다) | 허브 Plan 통과 |
-| 5 | Identity 계정 확인 끄기: `document_hub_account_check_enabled=false`. 새 버전이 게시되고 `live` 별칭이 옮겨진다 | §3의 확인 항목 전부 다시 |
+| 5 | Identity 계정 확인 끄기: `document_hub_account_check_enabled=false`. 새 버전이 게시되고 `live`는 옛 설정을 유지한다(12.8절 3번 순서로 옮긴다) | §3의 확인 항목 전부 다시 |
 | 6 | 함수 스위치 끄기: `document_hub_function_enabled=false`. **로그 그룹이 삭제되므로 로그를 먼저 내보낸다** | 별칭·함수 삭제, 표는 그대로 |
 | 7 | 복원·삭제 역할 끄기: 해당 스위치 `false`. 역할은 `prevent_destroy`가 아니므로 삭제된다 | 역할을 쓰는 작업이 없는지 확인 |
 
-- Identity 되돌리기(§7 5단계): 별칭은 항상 최신 게시 버전을 따른다(`identity-lambda/main.tf:465-470`). 그래서 `live`를 손으로 옮긴 뒤 첫 apply는 `document_hub_account_check_enabled=false`로 하고, 그 apply가 별칭을 새 버전으로 다시 옮긴다. 완전한 되돌리기는 이전 ZIP 해시와 당시 설정으로 apply하는 것이다. `document-hub` 별칭도 함께 맞춘다. Identity에는 배포 도구의 rollback 모드가 없다. 긴급 수동 이동(`aws lambda update-alias`, RevisionId를 먼저 읽고, Owner 승인, 기록한 이전 버전 번호)은 방법을 Owner가 정한 뒤에만 한다(Owner 결정 전).
+- Identity 되돌리기(§7 5단계): apply는 `live`를 옮기지 않는다(`ignore_changes`). `live`는 12.8절 3번 순서로 이전 버전과 RevisionId를 기록해 옮긴다. 완전한 되돌리기는 이전 ZIP 해시와 당시 설정으로 apply하는 것이다(CodeSha256 확인). `document-hub` 별칭은 12.7절 규칙을 따른다(허브 쓰기를 먼저 멈추고, 허브 확인 코드가 있는 버전일 때만 되돌린다). Identity에는 배포 도구의 rollback 모드가 없다. 긴급 수동 이동(`aws lambda update-alias`, RevisionId를 먼저 읽고, Owner 승인, 기록한 이전 버전 번호)은 방법을 Owner가 정한 뒤에만 한다(Owner 결정 전).
 - 표(`document_hub_enabled=false`)는 끌 수 없다. 삭제 방지와 `prevent_destroy`가 걸려 있어 Plan이 실패하는 것이 정상이다.
 - 경계 정책도 `prevent_destroy`라서 끌 수 없다.
 - 되돌리기는 데이터를 지우지 않는다. 허브 코드를 옛 버전으로 되돌리는 일은 배포 도구의 rollback 모드로만 한다(`docs/dev-lambda-release.md` §4).

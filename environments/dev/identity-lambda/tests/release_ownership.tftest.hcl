@@ -20,14 +20,16 @@ mock_provider "aws" {
 }
 
 variables {
-  aws_region                        = "ap-northeast-2"
-  aws_account_id                    = "111122223333"
-  identity_lambda_enabled           = true
-  lambda_filename                   = "platform-core-app-lambda.zip"
-  lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-  account_status_clock_skew_seconds = 30
-  api_id                            = "abc123"
-  identity_table_name               = "reused-identity-table"
+  aws_region                         = "ap-northeast-2"
+  aws_account_id                     = "111122223333"
+  identity_lambda_enabled            = true
+  lambda_filename                    = "platform-core-app-lambda.zip"
+  lambda_source_code_hash            = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  account_status_clock_skew_seconds  = 30
+  api_id                             = "abc123"
+  identity_table_name                = "reused-identity-table"
+  lambda_reserved_concurrency        = 10
+  document_hub_account_check_enabled = true
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"
@@ -49,6 +51,10 @@ run "first_create" {
   assert {
     condition     = aws_lambda_alias.live[0].function_version == aws_lambda_function.identity[0].version
     error_message = "On first create the live alias points at the version published from this apply."
+  }
+  assert {
+    condition     = aws_lambda_alias.document_hub[0].function_version == aws_lambda_function.identity[0].version
+    error_message = "On first create the document-hub alias points at the version published from this apply (no tool moves it)."
   }
 }
 
