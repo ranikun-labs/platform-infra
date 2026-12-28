@@ -118,6 +118,7 @@ variable "dev_ai_auth" {
     allowed_origins          = optional(list(string), [])
     same_site                = optional(string)
     sender                   = optional(string)
+    verification_mail        = optional(string)
     pending_window_seconds   = optional(number)
     code_ttl_seconds         = optional(number)
     max_attempts             = optional(number)
@@ -141,6 +142,11 @@ variable "dev_ai_auth" {
   validation {
     condition     = var.dev_ai_auth.sender == null ? true : contains(["dev", "ses"], var.dev_ai_auth.sender)
     error_message = "dev_ai_auth.sender must be dev or ses."
+  }
+  validation {
+    # null = no key sent, so the app default (text) applies. Any other value must be one of the three formats the app knows.
+    condition     = var.dev_ai_auth.verification_mail == null ? true : contains(["text", "html", "html-image"], var.dev_ai_auth.verification_mail)
+    error_message = "dev_ai_auth.verification_mail must be null, text, html or html-image."
   }
   validation {
     condition     = var.dev_ai_auth.same_site == null ? true : contains(["Lax", "Strict", "None"], var.dev_ai_auth.same_site)

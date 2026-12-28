@@ -1229,3 +1229,141 @@ run "signup_true_opens" {
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
   }
 }
+
+# RPL-642: Dev AI mail format. null (default) sends no key, so the app default applies and nothing changes.
+run "verification_mail_default_adds_no_key" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_signup_enabled             = true
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(aws_lambda_function.identity[0].environment[0].variables), "PLATFORM_IDENTITY_DEVAIAUTH_VERIFICATIONMAIL")
+    error_message = "With verification_mail unset the Lambda must get no VERIFICATIONMAIL key (default behavior unchanged)."
+  }
+}
+
+run "verification_mail_html_is_passed_through" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_signup_enabled             = true
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      verification_mail       = "html"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_VERIFICATIONMAIL == "html"
+    error_message = "verification_mail = html must be sent as PLATFORM_IDENTITY_DEVAIAUTH_VERIFICATIONMAIL = html."
+  }
+}
+
+run "verification_mail_html_image_is_accepted" {
+  command = apply
+
+  variables {
+    identity_lambda_enabled           = true
+    identity_table_name               = "reused-identity-table"
+    lambda_filename                   = "x.zip"
+    lambda_source_code_hash           = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    account_status_clock_skew_seconds = 30
+    api_id                            = "abc123"
+    dev_ai_terms                      = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version     = "1.0"
+    dev_ai_signup_enabled             = true
+    dev_ai_auth = {
+      enabled                 = true
+      environment             = "dev"
+      issuer                  = "urn:test:issuer"
+      audience                = "test-aud"
+      email_key_id            = "k1"
+      sender                  = "dev"
+      verification_mail       = "html-image"
+      allowed_origins         = ["https://fe.example.test"]
+      pending_window_seconds  = 900
+      code_ttl_seconds        = 600
+      max_attempts            = 5
+      resend_cooldown_seconds = 1
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_VERIFICATIONMAIL == "html-image"
+    error_message = "verification_mail = html-image must be sent as is."
+  }
+}
+
+run "verification_mail_rejects_unknown_value" {
+  command = plan
+
+  variables {
+    dev_ai_auth = {
+      verification_mail = "plain"
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
+
+run "verification_mail_rejects_wrong_case" {
+  command = plan
+
+  variables {
+    dev_ai_auth = {
+      verification_mail = "HTML"
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
+
+run "verification_mail_rejects_empty_string" {
+  command = plan
+
+  variables {
+    dev_ai_auth = {
+      verification_mail = ""
+    }
+  }
+  expect_failures = [var.dev_ai_auth]
+}
