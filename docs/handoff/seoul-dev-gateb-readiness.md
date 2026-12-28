@@ -58,7 +58,7 @@
 ## 7. enable 전 게이트 (순서 고정)
 
 1. Owner가 시뮬레이션 시나리오를 실행한다: `simulate-custom-policy`(허용돼야 할 것, 거부돼야 할 것, 상승 경로 단계)와 `accessanalyzer validate-policy`. 결과를 비공개 보관소에 저장한다.
-2. Fable medium 최종 검수를 1회 받는다. 범위는 위 시뮬레이션 결과와 2번 잔여 항목이다.
+2. 저장소 검수 정책에 따른 독립 검수를 1회 받는다. 범위는 위 시뮬레이션 결과와 2번 잔여 항목이다.
 3. 최종 검수를 통과한 뒤에만 bootstrap 루트의 `enabled`를 true로 바꾸고 관리자가 apply한다.
 4. 이후 Finance 루트에 `finance_roles` 출력값과 boundary ARN을 보호 입력으로 옮긴다.
 

@@ -274,7 +274,7 @@ resource "aws_iam_role_policy" "github_settings_state" {
 #   * Explicit Deny also: IAM writes and PassRole, sts:AssumeRole, secret and SSM value reads, and data-body reads
 #     (DynamoDB items, log events, SQS messages, Kinesis records, ECR image layers, EC2 password data, Athena results,
 #     KMS Decrypt).
-#   * Permissions boundary: the same ci_boundary as the admin role. It allows everything, so it adds only its own
+#   * Permissions boundary: the same ci_boundary as the CI role above (aws_iam_policy.ci_boundary). It allows everything, so it adds only its own
 #     Deny on policy edits under /dev-boundary/ and /ci-boundary/. The real caps are the inline Deny statements.
 #   * Lock: the backend uses use_lockfile = true, so the lock is the object "<state key>.tflock" in the state bucket.
 #     Checked: environments/dev/{platform,shared}/versions.tf (key and use_lockfile). No DynamoDB lock table.
