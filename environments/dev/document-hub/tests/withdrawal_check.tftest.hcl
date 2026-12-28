@@ -104,9 +104,9 @@ run "enabled_without_schedule" {
   }
   assert {
     condition = jsondecode(output.withdrawal_check_summary.read_policy).Statement == [
-      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }, Null = { "dynamodb:Attributes" = "false" } } },
+      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }, StringEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }, Null = { "dynamodb:Attributes" = "false" } } },
       { Sid = "DocumentHubDescribe", Effect = "Allow", Action = ["dynamodb:DescribeTable"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"] },
-      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, Null = { "dynamodb:Attributes" = "false" }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
+      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, Null = { "dynamodb:Attributes" = "false" }, StringEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
       { Sid = "DevAiGrantStatusTableName", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table"] },
     ]
     error_message = "Read grant must be exactly these four statements: no write, no other table, no other parameter."

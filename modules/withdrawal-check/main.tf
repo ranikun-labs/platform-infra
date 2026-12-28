@@ -5,7 +5,7 @@
 # Permissions (exact, no wildcard). The tool calls only these:
 #   account-status table  dynamodb:Scan, ConsistentRead, projection accountId, accountStatus, withdrawnAt.
 #                         Key of this table is accountId (not pk/sk). dynamodb:Attributes limits the read to those three.
-#                         dynamodb:Select is NOT a condition here: the tool does not pass Select to Scan.
+#                         dynamodb:Select = SPECIFIC_ATTRIBUTES is required on the Scan and Query statements (the tool sends it).
 #   document hub table    dynamodb:DescribeTable (shape check), dynamodb:Query on partitions ACCT#<id> and RL#<id>#<kind>
 #                         with projection pk, sk, type, schemaVersion, status. The account id is only known at run time, so the
 #                         partition condition is the prefix pattern ACCT#* / RL#* (dynamodb:LeadingKeys, the only wildcard).

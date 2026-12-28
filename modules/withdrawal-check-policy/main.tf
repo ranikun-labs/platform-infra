@@ -1,7 +1,7 @@
 # Permission statements of the withdrawal check. Exact: no write, no delete, no table administration, no other table or parameter.
 #   account-status table  dynamodb:Scan, projection accountId, accountStatus, withdrawnAt (key is accountId). Null dynamodb:Attributes = false
-#                         makes a scan without a projection fail. No dynamodb:Select condition:
-#                         the tool does not send Select with Scan, so a Select condition would refuse every scan.
+#                         makes a scan without a projection fail. dynamodb:Select = SPECIFIC_ATTRIBUTES is required: the tool sends
+#                         it on every Scan and Query (platform-services dev, scan_status and read_document_hub).
 #   document hub table    dynamodb:DescribeTable (shape check), dynamodb:Query with projection pk, sk, type, schemaVersion, status
 #                         on partitions ACCT#* and RL#* only (the account id is known only at run time; the wildcard is the only one).
 #   SSM                   ssm:GetParameter on /dev/platform/devai-grant/account-status-table, one parameter.
@@ -24,6 +24,7 @@ locals {
       Resource = [local.status_arn]
       Condition = {
         "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
         "Null"                      = { "dynamodb:Attributes" = "false" } # a request without a projection is refused
       }
     },
@@ -42,6 +43,7 @@ locals {
         "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
         "Null"                      = { "dynamodb:Attributes" = "false" } # a request without a projection is refused
         "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
       }
     },
     {
