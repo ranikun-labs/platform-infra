@@ -78,7 +78,7 @@ variable "lambda_s3_key" {
 }
 
 variable "lambda_source_code_hash" {
-  description = "Base64 SHA-256 of the zip, so a new build publishes a new version."
+  description = "Base64 SHA-256 of the zip. Used only at first creation: later changes are ignored (the release tool owns the code). Release with scripts/dev-lambda-release/release.sh, roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }
@@ -118,13 +118,13 @@ variable "snap_start_enabled" {
 }
 
 variable "web_alias_version" {
-  description = "Version of the web alias. Null follows the newest version; set an older number to roll back."
+  description = "Version of the web alias. Used only at first creation (null follows the newest version). Later changes are not applied: the release tool owns the alias. Roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }
 
 variable "mcp_alias_version" {
-  description = "Version of the mcp alias. Null follows the newest version; set an older number to roll back."
+  description = "Version of the mcp alias. Used only at first creation (null follows the newest version). Later changes are not applied: the release tool owns the alias. Roll back with scripts/dev-lambda-release/rollback.sh."
   type        = string
   default     = null
 }

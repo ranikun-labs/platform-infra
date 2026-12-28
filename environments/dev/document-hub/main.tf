@@ -211,6 +211,8 @@ resource "aws_lambda_function" "document_hub" {
     # Code belongs to the release tool (scripts/dev-lambda-release in platform-infra's release path), not to this root.
     # Without this, the next plan after a release would point the function back at the code in the variables.
     # Environment, role, and reserved concurrency stay managed here.
+    # A change to environment or memory here publishes a new version (publish = true), but no alias moves to it:
+    # the release tool moves web and mcp together at the next release. To stop the hub at once, set reserved_concurrency = 0.
     ignore_changes = [s3_bucket, s3_key, source_code_hash]
   }
 
@@ -222,7 +224,7 @@ resource "aws_lambda_function" "document_hub" {
   ]
 }
 
-# The aliases separate callers (browser traffic, MCP server) and roll back on their own. Both use the same role, so what the mcp
+# The aliases separate callers (browser traffic, MCP server). The release tool moves and rolls back both together, never one alone. Both use the same role, so what the mcp
 # alias may do is decided by the application, and who may invoke it by the caller's own policy.
 resource "aws_lambda_alias" "document_hub" {
   for_each         = local.function_on == 1 ? local.aliases : {}
