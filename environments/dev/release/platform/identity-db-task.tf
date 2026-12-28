@@ -23,7 +23,9 @@ variable "identity_db_task" {
     check_db_user                 = optional(string, "")
     check_password_parameter_name = optional(string, "")
     # The owner user of the identity schema for "migrate" (also the owner that "check" compares against), and its parameter.
-    migrate_db_user                 = optional(string, "")
+    migrate_db_user = optional(string, "")
+    # The runtime (app) account. Equal to migrate_db_user in DEV; a different one stops migrate before any change.
+    runtime_db_user                 = optional(string, "")
     migrate_password_parameter_name = optional(string, "")
     # Flyway CLI image pinned by digest, and it must also contain psql (UNKNOWN until verified; no default on purpose).
     migrate_image = optional(string, "")
@@ -60,6 +62,10 @@ variable "identity_db_task" {
   validation {
     condition     = var.identity_db_task.migrate_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.identity_db_task.migrate_db_user))
     error_message = "migrate_db_user must be a plain role name (the identity schema owner)."
+  }
+  validation {
+    condition     = var.identity_db_task.runtime_db_user == "" || can(regex("^[a-z_][a-z0-9_]{0,62}$", var.identity_db_task.runtime_db_user))
+    error_message = "runtime_db_user must be a plain role name (the app runtime account)."
   }
   validation {
     condition     = var.identity_db_task.check_password_parameter_name == "" || can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.identity_db_task.check_password_parameter_name))
@@ -125,6 +131,7 @@ locals {
     var.identity_db_task.check_db_user != "" &&
     var.identity_db_task.check_password_parameter_name != "" &&
     var.identity_db_task.migrate_db_user != "" &&
+    var.identity_db_task.runtime_db_user != "" &&
     var.identity_db_task.expected_version != 0 &&
     var.identity_db_task.execution_role_arn != "" &&
     var.identity_db_task.log_group_name != "" &&
@@ -153,7 +160,7 @@ resource "aws_ecs_task_definition" "identity_db_task" {
   lifecycle {
     precondition {
       condition     = local.identity_inputs_ready
-      error_message = "identity_db_task: db_host, db_name, check_db_user, check_password_parameter_name, migrate_db_user, expected_version (3..6), execution_role_arn, log_group_name and security_group_id are required when action is set."
+      error_message = "identity_db_task: db_host, db_name, check_db_user, check_password_parameter_name, migrate_db_user, runtime_db_user, expected_version (3..6), execution_role_arn, log_group_name and security_group_id are required when action is set."
     }
     precondition {
       condition     = !local.identity_is_migrate || local.identity_migrate_inputs_ready
@@ -171,6 +178,7 @@ resource "aws_ecs_task_definition" "identity_db_task" {
       { name = "IDENTITY_DB_ACTION", value = local.identity_action },
       { name = "IDENTITY_EXPECTED_VERSION", value = tostring(var.identity_db_task.expected_version) },
       { name = "IDENTITY_EXPECTED_OWNER", value = var.identity_db_task.migrate_db_user },
+      { name = "IDENTITY_RUNTIME_USER", value = var.identity_db_task.runtime_db_user },
       { name = "IDENTITY_DB_USER", value = local.identity_db_user },
       { name = "PGUSER", value = local.identity_db_user },
       { name = "PGHOST", value = var.identity_db_task.db_host },
