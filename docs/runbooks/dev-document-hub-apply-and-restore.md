@@ -34,7 +34,7 @@
 | 4 | DEV 시험 계정으로 재삭제 도구 1회 통과 (삭제 역할을 쓰기 전 필수) | 운영자 + Owner 확인 | 도구 결과 `tool_checks: PASSED`, 시험 계정 행 0건 | 실패하면 삭제 역할 스위치를 켜지 않는다 |
 | 5 | `platform`: `mcp_resource_permissions_boundary_arn`(먼저) → `mcp_document_hub_invoke_enabled`. `document_hub_erasure_role_enabled` + 신뢰 역할·경계 ARN | 관리자 | MCP 경계가 역할에 붙었는지 | MCP 경계 없이 MCP 호출을 켜면 precondition으로 실패(정상 멈춤) |
 | 6 | `document-hub` `reserved_concurrency`를 1 이상으로(Owner 값). 웹 경로는 아직 끔 | 관리자 | 함수 동시 실행 상한 값, 내부 호출만 가능 | 값 0 이하·50 초과(검증 실패) |
-| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, 공개 승인 뒤**) | 관리자 + Owner 공개 승인 | 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사 | 응답이 예상과 다르면 `document_hub_web_routes_enabled=false` |
+| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, 공개 승인 뒤**). 켜기 전 필수: `document-hub`의 `PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS`가 정확히 `https://devai.ranikunlabs.com`이어야 한다. 함수를 켜 둔 상태에서는 Plan이 이 값을 검사해 거부한다. 켜기 전 확인(읽기 한 번, 이 값만 출력): `aws lambda get-function-configuration --function-name <dev 허브 함수> --qualifier web --query "Environment.Variables.PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS" --output text`. 결과가 허용 주소 한 개와 정확히 같아야 한다. 다른 환경 값은 출력하지 않는다 | 관리자 + Owner 공개 승인 | 켠 뒤 확인: 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사. 허용 주소로 OPTIONS를 보내면 `Access-Control-Allow-Origin`이 정확히 그 주소이고 `Vary: Origin`이 있어야 한다: `curl -i -X OPTIONS -H "Origin: https://devai.ranikunlabs.com" -H "Access-Control-Request-Method: GET" https://<웹 도메인>/<경로>`. 다른 주소(예: `https://example.com`)로 같은 요청을 보내면 응답 코드와 헤더를 확인한다. 공개 전 예상: 헤더 없음과 거부(403). 이 예상은 platform-services 코드(DocumentHubCorsConfigurer, Spring CORS)를 읽은 결과이고, DEV에서 실제 응답은 아직 확인하지 못했다(UNKNOWN) | 응답이 예상과 다르면 `document_hub_web_routes_enabled=false` |
 
 복원 절차(서비스를 닫고 새 표를 다시 지운 뒤 연결하고, 옛 표를 지우는 것까지)는 §5에 따로 적었다. 복원 역할은 §2의 어느 단계에서도 켜지 않는다.
 
@@ -88,8 +88,8 @@
 
 - 거래(`transact_write_items`, `restore:242`(commit)·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다. 거래 안의 ConditionCheck(`restore:288-290`, `erasure:575`)는 ConditionCheckItem으로 판정하며 위 표에 넣었다.
 - 대조 방법: 도구가 부르는 DynamoDB·SSM 작업을 코드에서 다시 뽑아 이 표와 맞췄다. 역할 정책과 권한 상한(boundary)은 같은 Sid 목록을 쓰며, 두 시험의 기대 정책이 같은 목록이다.
-- 이 역할에 **없는** 호출: STS GetCallerIdentity(`erasure:159`, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
-- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 6개(pk, sk, status, sizeBytes, categoryId, version)를 요청하므로 그 6개로 좁혔다. 상태 표 GetItem(`erasure:428`, read_status)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
+- 이 역할에 **없는** 호출: STS GetCallerIdentity(`connect` 함수, 권한이 필요 없다), 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda. identity·handoff·oauth 표는 복원 실행 경로에서 호출하지 않는다.
+- 한계: 복원 표 GetItem은 도구의 `get()`이 고정 속성 6개(pk, sk, status, sizeBytes, categoryId, version)를 요청하므로 그 6개로 좁혔다. 상태 표 GetItem(`read_status` 함수)은 투영이 없어 상태 행 전체를 읽는다. 이 행에는 판단에 쓰지 않는 속성도 있으므로, 도구에 투영을 넣는 변경은 platform-services 도구 변경으로 요청한다(이 저장소 범위 밖). 결과물은 출력하지 않는다.
 
 ## 5. 복원 절차 (서비스를 닫은 상태에서 시작)
 
@@ -123,7 +123,7 @@
 - 삭제 보호 때문에 필요한 절차: 운영 표는 `deletion_protection_enabled=true`(`document-hub/main.tf:94`)와 `prevent_destroy=true`(`document-hub/main.tf:121`)가 걸려 있다. 그래서 (a) Owner 승인을 받고, (b) 삭제 보호를 끈다(AWS 설정 또는 Terraform 변경), (c) `prevent_destroy`를 푸는 코드 변경을 `document-hub` 루트 담당에게 요청해 검토를 거친 뒤 적용한다. 이 변경은 이 저장소에서 하지 않았다.
 - 백업도 남지 않게 확인(계약 §10.1 조건 1을 따른다): 옛 표 백업의 보존 기간을 대조해 **T + 백업 보존 기간 < R + 40**을 만족해야 한다. T = R + 4이면 백업 보존 기간은 35일 이하여야 한다(R + 4 + 35 = R + 39 < R + 40). T = R + 5이면 35일도 허용되지 않는다(R + 40 < R + 40이 거짓). 시스템 백업(PITR·수동·AWS Backup)의 보존 기간은 AWS 문서 확인 필요다. 옛 표 사본 목록을 만든다. 확인 전에는 R11을 끝난 것으로 쓰지 않는다.
 - R11 전에 DH-13 조건(계약 §12의 켜기 조건)을 다시 확인한다.
-- 보관 기간의 근거: 지움 표시 40일은 도구 상수(`MARK_DAYS`, `restore:33`)라서 늘리려면 도구나 데이터(표시 TTL)를 고쳐야 한다. 탈퇴 계정 삭제 대장도 40일이므로 같은 기한을 지킨다.
+- 보관 기간의 근거: 지움 표시 40일은 도구 상수 `MARK_DAYS`라서 늘리려면 도구나 데이터(표시 TTL)를 고쳐야 한다. 탈퇴 계정 삭제 대장도 40일이므로 같은 기한을 지킨다.
 - 늦어질 때: 기한 안에 확인이 끝나지 않으면 옛 표를 서둘러 지우지 않고 복원을 멈춘다. 표시 기간을 늘리는 안은 도구·데이터 변경이 필요하므로 Owner에게 올린다(계약 제안).
 
 **날짜 예시 (가상, 설명용. 실제 날짜는 실행 때 계산한다)**

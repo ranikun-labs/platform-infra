@@ -208,6 +208,12 @@ resource "aws_lambda_function" "document_hub" {
       condition     = var.reserved_concurrency != null
       error_message = "reserved_concurrency is an Owner value with no default. Check the account's unreserved pool first."
     }
+    # The web alias answers CORS with this one origin. Missing, empty or another value would leave the web routes without CORS.
+    # Checked here, not in a variable validation, because the switch is document_hub_function_enabled (another variable).
+    precondition {
+      condition     = try(var.environment["PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS"], "") == "https://devai.ranikunlabs.com"
+      error_message = "With the function on, PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS must be exactly the approved https origin. The value is not shown."
+    }
 
     # Code belongs to the release tool (scripts/dev-lambda-release in platform-infra's release path), not to this root.
     # Without this, the next plan after a release would point the function back at the code in the variables.
