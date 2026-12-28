@@ -61,6 +61,13 @@ variable "include_document_hub" {
   nullable    = false
 }
 
+variable "include_withdrawal_check" {
+  description = "Also record the withdrawal check function and its execution role. Default false: the root does not look up that role. Turn on only after the role exists in DEV."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "tags" {
   type = map(string)
   default = {

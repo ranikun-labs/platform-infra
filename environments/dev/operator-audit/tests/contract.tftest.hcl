@@ -6,6 +6,9 @@ mock_provider "aws" {
   mock_data "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111122223333:role/example/ExampleLogReader" }
   }
+  mock_data "aws_iam_roles" {
+    defaults = { names = [], arns = [] }
+  }
 }
 
 variables {
@@ -283,5 +286,103 @@ run "hub_switch_adds_function_and_role" {
       contains(f.starts_with, "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-document-hub")
     if f.field == "resources.ARN"])
     error_message = "With the hub switch on the direct-call selector must name the hub function."
+  }
+}
+
+# RPL-633 optional roles: a plural lookup. Role present while its input is off is refused. Role absent passes either way.
+run "role_present_but_hub_off_is_refused" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+  }
+  override_data {
+    target = data.aws_iam_roles.document_hub[0]
+    values = { names = ["dev-platform-document-hub-exec"], arns = ["arn:aws:iam::111122223333:role/dev-platform-document-hub-exec"] }
+  }
+  expect_failures = [data.aws_iam_roles.document_hub[0]]
+}
+
+run "role_absent_and_hub_off_passes" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+  }
+  assert {
+    condition     = length(data.aws_iam_roles.document_hub) == 1 && length(data.aws_iam_roles.withdrawal_check) == 1 && length(data.aws_iam_roles.document_hub[0].names) == 0
+    error_message = "With the role absent and the input off the plan must pass and look the role up."
+  }
+}
+
+run "role_present_and_hub_on_passes" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+    include_document_hub   = true
+  }
+  override_data {
+    target = data.aws_iam_roles.document_hub[0]
+    values = { names = ["dev-platform-document-hub-exec"], arns = ["arn:aws:iam::111122223333:role/dev-platform-document-hub-exec"] }
+  }
+}
+
+run "withdrawal_role_present_but_input_off_is_refused" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+  }
+  override_data {
+    target = data.aws_iam_roles.withdrawal_check[0]
+    values = { names = ["dev-platform-withdrawal-check-exec"], arns = ["arn:aws:iam::111122223333:role/dev-platform-withdrawal-check-exec"] }
+  }
+  expect_failures = [data.aws_iam_roles.withdrawal_check[0]]
+}
+
+# RPL-633 direct calls with an optional input on: the service roles' normal calls are left out, people are still recorded.
+run "hub_on_leaves_out_service_callers_only" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+    include_document_hub   = true
+  }
+  assert {
+    condition = alltrue([for caller in [
+      "arn:aws:sts::111122223333:assumed-role/dev-platform-document-hub-exec/dev-platform-document-hub",
+      "arn:aws:sts::111122223333:assumed-role/dev-platform-mcp-resource-exec/dev-platform-mcp-resource",
+      "arn:aws:sts::111122223333:assumed-role/ranikun-platform-dev-identity-exec/ranikun-platform-dev-identity",
+      "arn:aws:sts::111122223333:assumed-role/dev-platform-oauth-exec/dev-platform-oauth",
+      ] : anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+        anytrue([for p in coalesce(f.not_starts_with, []) : startswith(caller, p)]) if f.field == "userIdentity.arn"
+    ])])
+    error_message = "With the hub on, the normal calls of the service roles (including the MCP role calling the hub) must be left out of the direct-call trail."
+  }
+  assert {
+    condition = !anytrue([for caller in [
+      "arn:aws:sts::111122223333:assumed-role/ExampleAdmin/person@example.com",
+      "arn:aws:sts::111122223333:assumed-role/example-ci/run",
+      "arn:aws:sts::111122223333:assumed-role/dev-platform-document-hub-exec-copy/person@example.com",
+      "arn:aws:iam::111122223333:root",
+      ] : anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+        anytrue([for p in coalesce(f.not_starts_with, []) : startswith(caller, p)]) if f.field == "userIdentity.arn"
+    ])])
+    error_message = "With the hub on, people, CI, root and similarly named roles must still be recorded."
+  }
+}
+
+run "hub_off_keeps_direct_call_filter_unchanged" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      f.field == "userIdentity.arn" && toset(f.starts_with) == toset(["arn:aws:sts::111122223333:", "arn:aws:iam::111122223333:"]) && f.not_starts_with == null
+    ])
+    error_message = "With the optional inputs off the direct-call user filter must stay as it was."
   }
 }

@@ -5,12 +5,18 @@ locals {
   account_id = one(data.aws_caller_identity.current[*].account_id)
 
   # Same functions as environments/dev/devai-alarms. Each one runs as the role "<function>-exec".
-  # The hub name matches the local name in environments/dev/document-hub (its role is that name plus "-exec").
+  # Optional functions are added only by their own input. Each name matches the local name in its root, and its role is that name plus "-exec".
   service_functions = concat(
     ["ranikun-platform-dev-identity", "dev-platform-oauth", "dev-platform-mcp-resource"],
     var.include_document_hub ? ["dev-platform-document-hub"] : [],
+    var.include_withdrawal_check ? ["dev-platform-withdrawal-check"] : [],
   )
   service_roles = [for name in local.service_functions : "${name}-exec"]
+
+  # With an optional input on, the direct-call filter leaves out the service roles' normal calls (for example the MCP
+  # role calling the hub). It uses only not_starts_with on that field. Off, the filter is unchanged.
+  # Not verified: whether one field selector may combine starts_with and not_starts_with (UNKNOWN), so neither is combined.
+  exclude_service_callers = var.include_document_hub || var.include_withdrawal_check
 
   # Constants, not variables: a longer lock cannot be taken back for files already stored, so changing it needs a
   # reviewed code change and its own approval.
@@ -35,6 +41,31 @@ data "aws_caller_identity" "current" {
 data "aws_iam_role" "log_reader" {
   count = var.operator_audit_enabled ? 1 : 0
   name  = var.log_reader_role_name
+}
+
+# Optional roles: a plural lookup, so a missing role passes. If the role exists in DEV while its input is off, the plan fails.
+data "aws_iam_roles" "document_hub" {
+  count      = var.operator_audit_enabled ? 1 : 0
+  name_regex = "^dev-platform-document-hub-exec$"
+
+  lifecycle {
+    postcondition {
+      condition     = var.include_document_hub || length(self.names) == 0
+      error_message = "The document hub execution role exists in DEV, so include_document_hub must be true. Set it before this plan."
+    }
+  }
+}
+
+data "aws_iam_roles" "withdrawal_check" {
+  count      = var.operator_audit_enabled ? 1 : 0
+  name_regex = "^dev-platform-withdrawal-check-exec$"
+
+  lifecycle {
+    postcondition {
+      condition     = var.include_withdrawal_check || length(self.names) == 0
+      error_message = "The withdrawal check execution role exists in DEV, so include_withdrawal_check must be true. Set it before this plan."
+    }
+  }
 }
 
 # Lookup only: the plan stops if a service role was renamed, instead of recording every user request.
@@ -241,8 +272,9 @@ resource "aws_cloudtrail" "access" {
         starts_with = [for name in local.service_functions : "arn:aws:lambda:${var.aws_region}:${local.account_id}:function:${name}"]
       }
       field_selector {
-        field       = "userIdentity.arn"
-        starts_with = ["arn:aws:sts::${local.account_id}:", "arn:aws:iam::${local.account_id}:"]
+        field           = "userIdentity.arn"
+        starts_with     = local.exclude_service_callers ? null : ["arn:aws:sts::${local.account_id}:", "arn:aws:iam::${local.account_id}:"]
+        not_starts_with = local.exclude_service_callers ? [for role in local.service_roles : "arn:aws:sts::${local.account_id}:assumed-role/${role}/"] : null
       }
     }
   }
