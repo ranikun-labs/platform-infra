@@ -81,6 +81,14 @@ jobs:
         if: matrix.root == 'shared'
         working-directory: .
         run: python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v
+      - name: Test GitHub settings plan summary counts import+update (RPL-541)
+        if: matrix.root == 'shared'
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts -p 'test_settings_plan_summary_import.py' -v
+      - name: Test GitHub settings managed environment import contract (RPL-541)
+        if: matrix.root == 'shared'
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts -p 'test_github_settings_managed_import.py' -v
       - name: Fail if rendered bootstrap policy fixtures drift from main.tf
         if: matrix.root == 'github-terraform-apply'
         working-directory: .

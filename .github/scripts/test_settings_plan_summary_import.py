@@ -79,6 +79,24 @@ class ImportAndUpdateSummary(unittest.TestCase):
         self.assertIn("| import | 1 |", result.stdout)
         self.assertIn("| import+update | 0 |", result.stdout)
 
+    def test_import_with_replace_is_counted_not_hidden(self):
+        plan = plan_with([
+            {
+                "address": MANAGED,
+                "type": "github_repository_environment",
+                "change": {
+                    "actions": ["delete", "create"],
+                    "importing": {"id": "oh-my-ai:ai-review"},
+                    "before": {}, "after": {},
+                },
+            }
+        ])
+        result = run_summary(plan)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| import+delete+create | 1 |", result.stdout)
+        self.assertIn("| replace | 0 |", result.stdout)
+        self.assertIn(f"| `{MANAGED}` | import+delete+create | delete -> create |", result.stdout)
+
     def test_protected_attribute_names_still_listed_without_values(self):
         result = run_summary(self.plan)
         self.assertIn("can_admins_bypass (값 변경, 방향 판단 필요)", result.stdout)
