@@ -27,7 +27,7 @@ variable "artifact_bucket_enabled" {
 }
 
 variable "release_roles_enabled" {
-  description = "Products that get a release role (dev-lambda-release-<product>). Add one product at a time. Needs artifact_bucket_enabled, job_workflow_ref and permissions_boundary_arn."
+  description = "Products that get a release role (dev-lambda-release-<product>). Add one product at a time. Needs artifact_bucket_enabled, job_workflow_ref, github_ids, and the product's route_targets entry where the product runs the route check. Its boundary (dev-boundary/dev-lambda-release-<product>) must already exist (release-boundaries)."
   type        = set(string)
   default     = []
   validation {
@@ -48,6 +48,26 @@ variable "job_workflow_ref" {
 
 # The boundary of each role is fixed by name: /dev-boundary/dev-lambda-release-<product>, created by environments/dev/release-boundaries
 # (administrator apply, before this root). It is not a variable, so a role can only ever get its own product's ceiling.
+
+# Immutable GitHub IDs in the subject (repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<name>), as this organization issues them.
+# Read the values of each caller repository with .github/scripts/oidc_claim_diagnostics.py before enabling its role (runbook 7절).
+# Empty for a product = its role cannot be enabled (precondition). The owner name is fixed in main.tf (ranikun-labs).
+variable "github_ids" {
+  description = "Per product: the numeric owner ID and repository ID of the caller repository. Required to enable that product's role."
+  type = map(object({
+    owner_id = string
+    repo_id  = string
+  }))
+  default = {}
+  validation {
+    condition     = length(setsubtract(keys(var.github_ids), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    error_message = "github_ids may contain only the four product keys."
+  }
+  validation {
+    condition     = alltrue([for g in values(var.github_ids) : can(regex("^[0-9]+$", g.owner_id)) && can(regex("^[0-9]+$", g.repo_id))])
+    error_message = "owner_id and repo_id must be numeric GitHub IDs (no names, no wildcards)."
+  }
+}
 
 variable "route_targets" {
   description = "Per route product (identity, devai-oauth, devai-mcp): the API ID behind its public domain and the exact integration IDs the route check reads. Required to enable that product's role. Values are not secrets."

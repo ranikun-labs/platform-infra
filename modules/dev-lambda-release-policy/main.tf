@@ -74,11 +74,14 @@ locals {
       },
       {
         # head-object on a missing key needs ListBucket to answer 404 instead of 403. Listing is limited to this prefix.
-        Sid       = "ArtifactListOwnPrefix"
-        Effect    = "Allow"
-        Action    = ["s3:ListBucket"]
-        Resource  = [local.bucket_arn]
-        Condition = { StringLike = { "s3:prefix" = ["dev-lambda/${var.product}/*"] } }
+        Sid      = "ArtifactListOwnPrefix"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [local.bucket_arn]
+        # StringLikeIfExists: a HeadObject request carries no s3:prefix. With a plain StringLike the missing key would answer 403,
+        # not 404, and the first upload would fail. The trade-off: a list call WITHOUT a prefix (not made by the scripts) can list
+        # key names of the bucket (hash names of other products). Reading content stays on the own prefix (GetObject resource).
+        Condition = { StringLikeIfExists = { "s3:prefix" = ["dev-lambda/${var.product}/*"] } }
       },
     ],
     local.route_on ? [
