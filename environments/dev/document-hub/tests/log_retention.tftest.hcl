@@ -1,4 +1,4 @@
-# RPL-633 log retention ceiling: 30 days. CloudWatch accepts these values; 60 and 90 are refused.
+# RPL-633 log retention ceiling: 30 days. This repository validation accepts 1-30 values from the CloudWatch list; 60 and 90 are refused here.
 # Mock provider, plan only. No AWS call.
 mock_provider "aws" {}
 
