@@ -25,6 +25,9 @@
 | finance | `ranikun-finance-dev-lambda` | `ranikun-labs/finance-harness-be` |
 | carelog | `ranikun-carelog-dev-lambda` | `ranikun-labs/carelog-be` |
 | document-hub (RPL-633, 별칭 `web` 다음 `mcp`, DB 없음) | `dev-platform-document-hub` | `ranikun-labs/platform-services` |
+| identity (12절) | `ranikun-platform-dev-identity` | `ranikun-labs/platform-services` |
+| devai-oauth (12절) | `dev-platform-oauth` | `ranikun-labs/oh-my-ai` |
+| devai-mcp (12절) | `dev-platform-mcp-resource` | `ranikun-labs/oh-my-ai` |
 
 ## 2. 꺼짐 기본값
 
@@ -42,16 +45,16 @@
 4a. 호출자 저장소를 `test_sha`로 전체 이력(`fetch-depth: 0`)까지 체크아웃한다. DB 게이트에 필요하다.
 5. ZIP 검사: 파일명이 `^[A-Za-z0-9._-]+\.zip$`인지, SHA-256이 입력과 같은지, ZIP 구조가 맞는지, 압축 해제 크기 합계가 250 MiB 이하인지 본다. 하나라도 틀리면 S3에 올리지 않는다.
 5a. 최신 커밋 확인(업로드 전): `dev` 브랜치 tip(`gh api repos/<호출 저장소>/git/ref/heads/dev`)이 `test_sha`와 같아야 한다. 다르면 **superseded**로 건너뛴다. 업로드도 alias 전환도 하지 않고 exit 0이며, 배포 성공으로 보고하지 않는다(`deploy_state=superseded`). 읽기가 실패하면 멈춘다(fail closed).
-5b. DB 마이그레이션 게이트(업로드 전): `MIGRATION_PATH_REGEX`가 켜져 있으면 `db_applied_sha_ssm_parameter`(SSM, 우선) 또는 `db_applied_sha` 입력을 기준으로 `git diff --name-only <적용 SHA>..<test_sha>`를 본다. 적용 SHA가 비었거나 0이거나, 이력에 없거나, `test_sha`의 조상이 아니면 막는다. 마이그레이션 경로가 바뀌었어도 막는다. 둘 다 exit 0 + `deploy_state=skipped_db_migration`이며 업로드하지 않는다. SSM 읽기 실패·형식 오류는 멈춘다(fail closed). ECS 규칙(`dev-ecs-release.yml`)과 같은 기준이다.
+5b. DB 마이그레이션 게이트(업로드 전): `MIGRATION_PATH_REGEX`가 켜져 있으면 `db_applied_sha_ssm_parameter`(SSM, 우선) 또는 `db_applied_sha` 입력을 기준으로 `git diff --name-only <적용 SHA>..<test_sha>`를 본다. 적용 SHA가 비었거나 0이거나, 이력에 없거나, `test_sha`의 조상이 아니면 막는다. 마이그레이션 경로가 바뀌었어도 막는다. 둘 다 실패(exit 1) + `deploy_state=blocked_db_migration`이며 업로드하지 않는다. SSM 읽기 실패·형식 오류는 멈춘다(fail closed). ECS 규칙(`dev-ecs-release.yml`)과 같은 기준이다.
 6. S3: `dev-lambda/<제품>/<커밋 SHA>/<SHA-256>.zip` 불변 키에 보관한다. 같은 키가 이미 있으면 해시 메타데이터가 같을 때만 재사용하고, 다르면 덮어쓰지 않고 실패한다. 버킷 버저닝이 꺼져 있으면 실패한다(고정 객체 버전이 필요하다). 업로드에는 S3 체크섬(SHA-256)을 함께 보낸다.
 7. 이전 버전 기록: 현재 alias `live`의 버전(예: 5)을 되돌리기 목표로 기록한다. 숫자 게시 버전이 아니면(예: `$LATEST`) 여기서 멈춘다.
 8. 코드 갱신: 함수의 `RevisionId`를 조건으로 `update-function-code`를 고정 S3 객체 버전으로 실행한다. 상태가 `Successful`이 될 때까지 기다린다.
 9. 해시 확인: `CodeSha256`이 ZIP의 SHA-256(base64)과 같아야 한다. 다르면 게시하지 않는다.
-10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다. 게시 결과가 이전 버전과 같은 번호(같은 아티팩트를 다시 게시)면 **이미 배포됨**으로 본다. alias가 이미 그 버전·해시를 가리키면 아무것도 바꾸지 않고 exit 0 + `deploy_state=already_deployed`, 아니면 실패한다.
+10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다. 게시 결과가 이전 버전과 같은 번호(같은 아티팩트를 다시 게시)면 **이미 배포됨**으로 본다. alias가 이미 그 버전·해시를 가리키면 alias를 옮기지 않고 공개 확인(12.3절)을 한다. 통과하면 exit 0 + `deploy_state=already_deployed`, 확인이 없거나 응답이 없으면 `deployed_unverified`(실패), 답이 다르면 `failed_manual_required`(실패)다.
 10a. alias 전환 직전 최신 커밋을 한 번 더 확인한다(5a와 같은 규칙). 바뀌었으면 alias를 옮기지 않고 `superseded`로 끝낸다. 게시된 버전은 남아도 된다.
-11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다. 성공하면 `deploy_state=deployed`.
-12. 상태 확인: alias가 새 버전을 가리키고, 그 코드 해시가 맞고, 상태가 `Active`인지 본다.
-13. 실패 시 되돌리기: 12단계가 실패하면 alias를 다시 읽는다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1, `deploy_state=reverted`).
+11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다.
+12. 상태 확인: alias가 새 버전을 가리키고, 그 코드 해시가 맞고, 상태가 `Active`인지 본다. 이어서 제품별 공개 확인을 한다. 통과했을 때만 `deploy_state=deployed`다. 확인이 정의되지 않았거나 응답이 없으면 `deployed_unverified`로 실패하고 alias는 새 버전에 둔다.
+13. 실패 시 되돌리기: 12단계가 실패하면(공개 확인의 답이 다른 경우 포함) alias를 다시 읽는다. 단, DB·저장 형식 변경이거나 변경이 없다고 증명하지 못하면(12.10절) 되돌리지 않고 `failed_manual_required`로 끝낸다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1, `deploy_state=reverted`).
 14. alias가 다른 버전(예: 7)을 가리키면 건드리지 않는다. exit 2와 `Manual check required`를 출력한다(다른 주체의 변경을 덮지 않는다).
 15. 되돌리기 쓰기가 오류를 내도, 다시 읽었을 때 목표 버전이고 `Active`면 성공으로 처리한다. 그렇지 않으면 exit 2와 `ROLLBACK FAILED`를 출력하고 사람이 확인한다.
 
@@ -61,16 +64,17 @@
 
 qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 버전 번호(qualifier)를 지정한다. qualifier 없이 `$LATEST`를 호출하면 건너뛴 실행 뒤에도 옛 코드가 남아 실행될 수 있다. 건너뛴 실행은 `$LATEST`와 게시 버전을 되돌리지 않는다.
 
-출력: 호출자는 `outputs.deploy_state`를 읽는다. 값은 `deployed`, `already_deployed`, `superseded`, `skipped_db_migration`, `reverted`, `rolled_back`, `already_at_target` 중 하나다. `deployed`와 `already_deployed`만 배포 완료다. **빈 값(꺼짐·실패 포함)과 나머지 값은 미배포**다. 건너뛸 때는 `::notice`로 이유를 남긴다. 호출자는 `deploy_state`가 `deployed` 또는 `already_deployed`일 때만 성공으로 처리해야 한다.
+출력: 호출자는 `outputs.deploy_state`를 읽는다. 값은 `deployed`, `already_deployed`, `deployed_unverified`, `superseded`, `blocked_db_migration`, `reverted`, `failed_manual_required`, `rolled_back`, `already_at_target` 중 하나다(뜻은 12.2절). `deployed`와 `already_deployed`만 배포 완료다. **빈 값(꺼짐, 쓰기 전 거절)과 나머지 값은 배포 완료가 아니다.** `deployed_unverified`는 새 버전이 이미 공개됐지만 확인하지 못한 상태다. 건너뛸 때는 `::notice`로 이유를 남긴다. 호출자는 `deploy_state`가 `deployed` 또는 `already_deployed`일 때만 성공으로 처리해야 한다.
 
 ## 4. 되돌리기 전용 실행
 
 - `mode=rollback`과 `rollback_version`(게시된 숫자 버전)을 넣는다. 호출자 이벤트는 `push` 또는 수동 `workflow_dispatch`(`dev` 브랜치)다. 릴리스는 `push`만 허용한다.
-- 되돌리기는 최신 커밋 검사와 DB 게이트를 건너뛴다. 되돌릴 버전이 지금 적용된 스키마와 맞는지는 승인자가 확인한다. DDL은 되돌리지 않는다. 예: 컬럼을 지운 마이그레이션 뒤의 버전으로 옛 버전을 되돌리면 옛 코드가 없는 컬럼을 읽어 장애가 날 수 있다.
+- 되돌리기는 최신 커밋 검사와 DB 게이트를 건너뛴다. 되돌릴 버전이 지금 적용된 스키마와 맞는지는 승인자가 확인한다. DDL은 되돌리지 않는다. 예: 컬럼을 지운 마이그레이션 뒤의 버전으로 옛 버전을 되돌리면 옛 코드가 없는 컬럼을 읽어 장애가 날 수 있다. 저장 형식(예: DynamoDB 항목 모양)이 바뀐 배포도 같다. 도구는 이를 확인하지 않으므로, 실행하는 사람이 옛 코드가 새 데이터를 읽어도 되는지 먼저 확인한다.
 - `$LATEST`, 숫자가 아닌 값은 AWS 호출 전에 거절한다.
 - 대상 버전이 존재하고 `Active`일 때만 alias `live`만 바꾼다. 코드는 바꾸지 않는다.
 - 이미 그 버전이면 아무 것도 바꾸지 않고 `deploy_state=already_at_target`을 기록해 끝낸다.
-- 전환 뒤에는 alias 버전과 상태를 다시 확인한다.
+- 전환 뒤에는 alias 버전과 상태를 다시 확인한다. 공개 API의 경로와 공개 응답은 확인하지 않는다.
+- 쓰기 시작 뒤 실패하면 `deploy_state=failed_manual_required`를 남긴다(exit 1 또는 2).
 
 ## 5. 권한과 자원(켜기 전에 사람이 만든다. 이번 변경은 만들지 않았다)
 
@@ -122,7 +126,7 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 
 ## 6. 되돌리기 요약
 
-- 자동: 12단계 실패 시 같은 실행이 이 실행이 게시한 버전일 때만 이전 버전으로 되돌린다. 되돌림 성공 = 실패 보고(exit 1).
+- 자동: 12단계 실패 시 12.10절 조건을 모두 만족하고 alias가 이 실행이 게시한 버전일 때만 이전 버전으로 되돌린다. 되돌림 성공 = 실패 보고(exit 1).
 - 다른 버전이면 건드리지 않는다(exit 2, `Manual check required`).
 - 수동: `mode=rollback`으로 원하는 게시 버전을 지정한다.
 - 되돌리기 쓰기 오류 뒤 다시 읽어 목표 버전이고 `Active`면 성공. 그 밖에는 exit 2와 `ROLLBACK FAILED`.
@@ -138,7 +142,7 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 - 스크립트 커밋: 체크아웃 커밋 = `job.workflow_sha`(재사용 워크플로 파일의 커밋). 저장소는 `job.workflow_repository`가 `ranikun-labs/platform-infra`여야 하고, 비어 있거나 다르면 자격 증명 전에 실패한다. `github.workflow_sha`는 호출자 기준 값일 수 있어 쓰지 않는다.
 
 설정 조건(사람이 만든다):
-- 제품별 DB 변경 경로 정규식(`migration_path_regex`)을 호출자가 정한다. 빈 값이면 DB 가드가 꺼지고 `::warning`만 남는다. 켜기 전에 정규식을 지정하고, 마이그레이션 적용 SHA(`db_applied_sha_ssm_parameter`)를 검증 뒤 채운다.
+- 제품별 DB 변경 경로 정규식(`migration_path_regex`)을 호출자가 정한다. finance·carelog에서 빈 값이면 DB 가드가 꺼지고(`::warning`) 자동 되돌리기도 꺼진다. 새 제품은 빈 값을 거절한다. 켜기 전에 정규식을 지정하고, 마이그레이션 적용 SHA(`db_applied_sha_ssm_parameter`)를 검증 뒤 채운다.
 1. GitHub environment `dev-lambda-finance`, `dev-lambda-carelog`(호출 저장소마다): 필수 검토자, 배포 브랜치 `dev`만 허용(deployment branch rule).
 2. 신뢰 정책: 5.1절의 `sub`, `job_workflow_ref`(고정 SHA 또는 승인된 ref), `aud`를 모두 넣는다.
 3. S3 버킷: 5.2절 조건 전부.
@@ -226,7 +230,7 @@ resource "aws_lambda_alias" "live" {
 
 | 명령 | 목적 |
 |---|---|
-| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`·`gh`로 시험 44개(RPL-647 가드 포함: 최신 커밋 건너뜀, 게시 뒤 최신 커밋 변경, `gh` 읽기 실패 멈춤, 마이그레이션 차단·허용·적용 SHA 불명, SSM 읽기 실패 멈춤, 같은 버전 재실행 = 이미 배포됨, 되돌리기만 `workflow_dispatch` 허용)(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
+| `python3 -m unittest discover -s scripts/tests -p 'test_dev_lambda_release.py' -v` | 가짜 `aws`·`gh`·`curl`로 시험(새 제품의 경로·설정·공개 확인·되돌리기 보류·결과 상태 포함. RPL-647 가드 포함: 최신 커밋 건너뜀, 게시 뒤 최신 커밋 변경, `gh` 읽기 실패 멈춤, 마이그레이션 차단·허용·적용 SHA 불명, SSM 읽기 실패 멈춤, 같은 버전 재실행 = 이미 배포됨, 되돌리기만 `workflow_dispatch` 허용)(꺼짐 0회 호출, 해시 불일치 시 전환 없음, 확인 실패 시 되돌림, 되돌림 실패 표시, 허용 안 된 제품·저장소 거절, RevisionId 충돌 거절, 응답 본문 미출력 등) |
 | `bash -n scripts/dev-lambda-release/*.sh` | 문법 |
 | `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/dev-lambda-release.yml'))"` | YAML 문법 |
 | `python3 -m unittest discover -s .github/scripts -p 'test_plan_destroy_gate.py' -v` | DEV 규칙(`dev_files`)과 역할을 맡는 워크플로 목록에 새 워크플로를 넣고 기존 규칙을 그대로 통과 |
@@ -244,8 +248,8 @@ resource "aws_lambda_alias" "live" {
 - 실제 AWS 조회·적용·배포: 하지 않았다(NOT_RUN, 금지 범위).
 - 최신 커밋 검사는 `gh api`로 `dev` tip을 읽는다. 읽기와 alias 전환 사이에 새 push가 들어오면 그 사이는 막지 못한다(ECS와 같은 한계, 게시 버전은 남을 수 있다).
 - 실제 GitHub Actions 실행: 이 변경을 push한 뒤 CI가 `scripts/tests`와 platform 행렬을 돌린다. 재사용 워크플로를 호출하는 실행은 아직 없다(NOT_RUN).
-- `actionlint`·`shellcheck`: 이 환경에 설치되어 있지 않아 실행하지 않았다(NOT_RUN).
-- 상태 확인은 alias 버전, 코드 해시, `Active` 상태와, 제품별로 코드에서 근거를 찾은 읽기 전용 공개 확인 1~2개만 본다(12.3절). 확인 주소가 없는 제품은 UNKNOWN으로 남는다.
+- `shellcheck`: 실행하지 않았다(NOT_RUN). `actionlint`는 CI의 platform 행렬이 실행한다.
+- 상태 확인은 alias 버전, 코드 해시, `Active` 상태와, 제품별로 코드에서 근거를 찾은 읽기 전용 공개 확인 1~2개만 본다(12.3절). 확인 주소가 없는 제품은 `deployed_unverified`(실패)로 끝난다.
 - Terraform 소유권 변경(8절), 제품 호출 워크플로, 역할·버킷·environment·secret 생성: 이번 변경에 없다.
 - 비밀 값 전달 방식(`secret_delivery_ready`)은 여전히 Owner 게이트다. 이 절차는 비밀 값을 다루지 않는다.
 - 동시 실행: 같은 제품은 워크플로 동시성 그룹으로 한 번에 한 실행만 한다. 다른 제품 저장소가 같은 함수를 바꾸는 경우는 막지 못한다(RevisionId가 충돌을 거절하는 것이 마지막 방어선이다).
@@ -258,22 +262,26 @@ resource "aws_lambda_alias" "live" {
 
 공개 Beta 이용자는 이 함수들의 공개 응답에 영향을 받는다. 배포는 DEV에 한정되지만 DEV 주소가 실제 이용자에게 열려 있다.
 
+"새 제품"은 identity, devai-oauth, devai-mcp다.
+
 | 입력 | 형식 | 필수 | 뜻 |
 |---|---|---|---|
-| `product` | `identity`, `devai-oauth`, `devai-mcp`, `finance`, `carelog`, `document-hub` | 예 | 허용 목록의 함수와 별칭을 고른다. 목록에 없으면 거절한다 |
-| `mode` | `release` 또는 `rollback` | 예 | 릴리스는 `push`(dev)만, 되돌리기는 `push` 또는 수동 `workflow_dispatch`(dev) |
-| `test_sha` | 커밋 전체 SHA 40자리 | 예 | 호출 저장소가 테스트한 커밋. 호출 실행의 `github.sha`와 같아야 한다 |
-| `artifact_name` | 같은 실행의 아티팩트 이름 | 예 | 패키지 ZIP 한 개가 든 아티팩트 |
-| `artifact_sha256` | 소문자 16진수 64자 | 예 | 패키지 ZIP의 SHA-256 (패키지 해시) |
-| `migration_path_regex` | 확장 정규식 | 권장 | DB 변경 경로. 비면 DB 게이트가 꺼지고 경고만 남는다 |
-| `db_applied_sha_ssm_parameter` | SSM 이름(`/...`) | DB 게이트 사용 시 | 확인된 DB 적용 SHA |
-| `db_or_format_change` | `true` 또는 `false` | 예(기본 `false`) | 저장 형식·DB가 바뀌면 `true`. 실패해도 자동으로 되돌리지 않는다 |
-| `route_api_id` | API Gateway HTTP API id | identity·devai-oauth·devai-mcp 필수 | 공개 API. API가 별칭을 부르는지 읽기 전용으로 확인한다 |
-| `route_integration_id` | 통합 id | 위와 같음 | `IntegrationUri`가 `function:<이름>:live/invocations`로 끝나야 한다 |
+| `product` | `identity`, `devai-oauth`, `devai-mcp`, `finance`, `carelog`, `document-hub` | 예 | 허용 목록의 함수·별칭·공개 도메인·공개 확인을 고른다. 목록에 없으면 거절한다 |
+| `mode` | `release` 또는 `rollback` | 아니오(기본 `release`) | 릴리스는 `push`(dev)만, 되돌리기는 `push` 또는 수동 `workflow_dispatch`(dev) |
+| `test_sha` | 커밋 전체 SHA 40자리 | 릴리스 때 | 호출 저장소가 테스트한 커밋. 호출 실행의 `github.sha`와 같아야 한다 |
+| `artifact_name` | 같은 실행의 아티팩트 이름 | 릴리스 때 | 패키지 ZIP 한 개가 든 아티팩트 |
+| `artifact_sha256` | 소문자 16진수 64자 | 릴리스 때 | 패키지 ZIP의 SHA-256 |
+| `migration_path_regex` | 확장 정규식 | 새 제품은 필수(비우면 거절) | DB 변경 경로. finance·carelog에서 비우면 DB 게이트가 꺼지고 자동 되돌리기도 꺼진다. document-hub는 비워야 한다 |
+| `db_applied_sha_ssm_parameter` | SSM 이름(`/...`) | 정규식을 넣으면 이 값이나 `db_applied_sha` 중 하나 | 확인된 DB 적용 SHA(우선) |
+| `db_applied_sha` | 커밋 전체 SHA 40자리 | 위와 같음 | SSM을 쓰지 않을 때의 DB 적용 SHA |
+| `db_or_format_change` | `true` 또는 `false` | 새 제품은 필수(비우면 거절). 나머지는 빈 값 = `false` | DB나 저장 형식이 바뀌면 `true`. 실패해도 자동으로 되돌리지 않는다. DynamoDB 항목 모양 변경은 경로로 알 수 없으므로 호출자가 적는다 |
+| `release_confirm_config_diff` | `true` 또는 `false`(기본) | 릴리스 때, 설정이 다를 때만 | `$LATEST`와 `live` 버전의 설정이 다른 이유를 사람이 확인했다는 표시. `true`가 아니면 쓰기 전에 거절한다 |
 | `rollback_version` | 게시된 숫자 버전 | 되돌리기 때 | `$LATEST`는 거절 |
-| `rollback_confirm_config_diff` | `true` 또는 `false` | 되돌리기 때 | 대상 버전과 현재 설정이 다를 때 사람이 확인했다는 표시 |
+| `rollback_confirm_config_diff` | `true` 또는 `false`(기본) | 되돌리기 때, 설정이 다를 때만 | 대상 버전과 현재 설정이 다를 때 사람이 확인했다는 표시 |
 
-패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(`lib.sh`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다.
+공개 API의 ID는 입력이 아니다. 도구가 제품별 공개 도메인에서 직접 찾는다(12.3절).
+
+패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(`lib.sh`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다. 새 제품은 변수 `DEV_AWS_ACCOUNT_ID`도 경로 확인에 쓰며, 비어 있으면 거절한다.
 
 호출 예시(값은 모두 자리표시자다. 실제 계정·ID·SHA를 적지 않는다):
 
@@ -294,10 +302,9 @@ jobs:
       test_sha: ${{ github.sha }}
       artifact_name: <ARTIFACT_NAME>
       artifact_sha256: <PACKAGE_SHA256>  # 64자리 소문자 16진수
-      migration_path_regex: <DB_PATH_REGEX_OR_EMPTY>
-      db_or_format_change: 'false'
-      route_api_id: <API_ID>
-      route_integration_id: <INTEGRATION_ID>
+      migration_path_regex: <DB_PATH_REGEX>
+      db_applied_sha_ssm_parameter: <SSM_NAME>
+      db_or_format_change: <true|false>  # 배포마다 판단해 적는다
 ```
 
 `uses:`의 ref는 승인된 커밋 SHA로 고정한다(5.1절 신뢰 정책과 같은 값).
@@ -306,28 +313,46 @@ jobs:
 
 | 상태 | 뜻 | 결론 | 종료 코드 |
 |---|---|---|---|
-| `deployed` | 별칭이 새 버전을 가리키고 확인을 통과했다 | 성공 | 0 |
-| `already_deployed` | 같은 버전·같은 코드가 이미 별칭에 있다 | 성공(변경 없음) | 0 |
-| `superseded` | dev의 새 커밋이 테스트한 커밋의 후손이다. 이 실행은 옮기지 않았다 | 건너뜀 | 0 |
-| `already_at_target` | 되돌리기 대상이 이미 현재 버전이다 | 건너뜀 | 0 |
-| `blocked_db_migration` | DB 마이그레이션이 적용되지 않았을 수 있다 | 막힘(실패 결론) | 1 |
-| `rolled_back` | 되돌리기 완료 | 되돌리기 성공 | 0 |
+| `deployed` | 별칭이 새 버전을 가리키고 공개 확인까지 통과했다 | 성공 | 0 |
+| `already_deployed` | 같은 버전·같은 코드가 이미 별칭에 있고 공개 확인을 통과했다 | 성공(별칭 변경 없음) | 0 |
+| `rolled_back` | 되돌리기 실행이 끝났다. 공개 응답은 확인하지 않는다 | 되돌리기 성공 | 0 |
+| `already_at_target` | 되돌리기 대상이 이미 현재 버전이다 | 되돌리기 성공(변경 없음) | 0 |
+| `superseded` | dev의 새 커밋이 테스트한 커밋의 후손이다. 이 실행은 별칭을 옮기지 않았다 | 건너뜀(배포 안 됨) | 0 |
+| `blocked_db_migration` | DB 마이그레이션이 적용되지 않았을 수 있다. 쓰기 전에 멈췄다 | 실패 | 1 |
+| `deployed_unverified` | 별칭은 새 버전을 가리키지만 공개 확인이 정의되지 않았거나 응답을 받지 못했다. 되돌리지 않았다 | 실패(사람 확인 필요) | 1 |
 | `reverted` | 확인 실패 뒤 이전 버전으로 자동 되돌렸다 | 실패 | 1 |
-| `failed_manual_required` | 확인 실패. DB·형식 변경 또는 설정 차이 때문에 자동으로 되돌리지 않았다. 사람이 판단한다 | 실패(사람 확인 필요) | 2 |
-| (빈 값) | 스위치 꺼짐 또는 쓰기 전 거절(별칭 없음, 경로 불일치, 설정 차이, 후손 아님 등) | 실행 안 됨 | 1 또는 0(스위치 꺼짐) |
+| `failed_manual_required` | 쓰기를 시작한 뒤 멈췄다. 자동으로 되돌리지 않았거나, 되돌리기가 실패했거나, 중간 단계에서 실패·취소됐다. 사람이 함수·별칭·버전을 확인한다 | 실패(사람 확인 필요) | 1 또는 2, 취소는 130·143 |
+| (빈 값) | 스위치 꺼짐 또는 쓰기 전 거절(별칭 없음, 경로 불일치, 설정 차이, 필수 입력 없음, 후손 아님 등) | 배포 안 됨 | 0(스위치 꺼짐) 또는 1 |
 
-`deployed`와 `already_deployed`만 배포 성공이다. 나머지는 배포되지 않았다.
+`deployed`와 `already_deployed`만 배포 성공이다. 실행기 자체가 강제로 사라지면(예: 러너 중단) 상태를 남기지 못해 빈 값일 수 있다. 실행이 실패인데 상태가 비어 있으면 로그에서 어디까지 갔는지 확인한다.
 
-### 12.3 제품별 현재 상태
+### 12.3 제품별 공개 경로와 공개 확인
 
-| 제품 | 함수 | 호출 저장소 | 별칭 | API 연결 | 공개 확인 | 현재 |
+| 제품 | 함수 | 호출 저장소 | 별칭 | 고정된 공개 도메인 | 공개 확인 | 현재 |
 |---|---|---|---|---|---|---|
-| identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | 입력 필요(확인 안 됨) | 근거를 찾지 못함 → UNKNOWN | 자동 켜기 금지: 확인 주소 없음, 통합 id 미확인 |
-| devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | 통합이 `$LATEST`(한정자 없는 ARN)를 부른다(Terraform 코드 확인) | `/.well-known/oauth-authorization-server`의 `issuer` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
-| devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | 위와 같음 | 인증 없는 POST `/mcp`가 401 | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
-| finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음(UNKNOWN) | 기존 동작 유지(별칭 확인 위치, 설정 비교, 설명 기록 외에는 바뀌지 않았다) |
+| identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | `api.devai.ranikunlabs.com` | 토큰 없는 `POST /api/v1/auth/dev-ai/consent/token`이 401과 `UNAUTHENTICATED` | 켜지 않음. 12.4절 순서 필요 |
+| devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | `oauth.devai.ranikunlabs.com` | `GET /.well-known/oauth-authorization-server`가 200과 `issuer` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | `mcp.devai.ranikunlabs.com` | 토큰 없는 `POST /mcp`가 401 | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
+| finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음 | 배포해도 `deployed_unverified`(실패)로 끝난다. 의도된 동작이다. 근거 있는 확인 주소를 `lib.sh`에 추가하면 성공할 수 있다 |
 
-공개 확인 주소의 근거: `server/oauth/lambda-entry.mjs`(AS 메타데이터), `server/src/request-guard.mjs`(인증 없는 MCP 요청은 앱 전에 401). 둘 다 쓰기 없이 거부되는 요청이다. 실제 주소로는 아직 보내지 않았다.
+경로 확인(새 제품만, 읽기 전용, 첫 쓰기 전과 코드 갱신 직전 두 번):
+
+1. 공개 도메인의 API 연결(mapping)을 모두 읽는다.
+2. 연결된 API마다 모든 경로를 페이지 끝까지 읽고, 각 경로의 통합을 읽는다.
+3. 이 함수를 부르는 통합이 하나 이상이고, 전부 계정·리전·함수·별칭 `live`까지 정확히 일치해야 한다. 한정자 없는 연결, `$LATEST`, 버전 번호, 다른 별칭, 다른 계정·리전은 거절한다.
+4. 한정자 없는 함수 URL이 있으면 거절한다.
+5. 하나라도 읽지 못하거나 대상을 알 수 없으면(예: 스테이지 변수) 거절한다.
+
+identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않는다. Terraform에서 이 별칭은 문서 허브 역할이 직접 부르고(`environments/dev/identity-lambda/main.tf`), 이를 부르는 API 통합은 없다.
+
+공개 확인 규칙:
+
+- 정해진 답일 때만 통과한다. 다른 답이면 실패이고, 되돌려도 안전하다고 증명된 경우에만 자동으로 되돌린다(12.10절).
+- 무응답, 429, 502, 503, 504만 최대 2번 다시 시도한다. 끝까지 무응답이면 `deployed_unverified`, 끝까지 5xx·429면 실패다.
+- 근거: identity는 platform-services `DevAiConsentBearerFilter.java:107`(401 `UNAUTHENTICATED`), OAuth는 `server/oauth/lambda-entry.mjs`, MCP는 `server/src/request-guard.mjs`.
+- identity 확인이 쓰는 데이터는 IP 요청 제한 횟수뿐이다(`DevAiConsentHttpConfiguration.java:89-95`, `DynamoDevAiIpRateLimiter.java:66`). 토큰이 없으면 계정 조회 전에 거부하고(`DevAiAccessCheck.java:73-74`) 컨트롤러까지 가지 않는다(`DevAiConsentBearerFilter.java:105-111`).
+- 한계: 세 확인 모두 옛 코드도 같은 답을 낸다. "새 버전이 응답했다"나 "로그인이 된다"를 증명하지 않는다. 새 버전이라는 근거는 별칭 버전, 코드 해시, 경로 확인을 합친 것이다. MCP의 401은 본문을 보지 않으므로 Lambda 앞단이 만든 401도 통과한다.
+- 한계: identity 확인은 앱 설정 `platform.identity.dev-ai.consent-confirm.enabled=true`일 때만 정해진 답을 낸다. 꺼져 있으면 배포가 실패로 끝난다.
 
 ### 12.4 로그인 서버(identity) 첫 배포: 수동 관찰 후 자동
 
@@ -335,9 +360,9 @@ jobs:
 
 1. 배포할 커밋과 패키지 해시를 적고, 게시 버전 설명(commit, package_sha256)을 미리 확인한다.
 2. Owner가 지켜보는 상태에서 `DEV_LAMBDA_RELEASE_ENABLED=true`로 한 번만 실행한다. 실행 전 `aws lambda get-alias`로 `live`의 현재 버전을 기록한다.
-3. 실행 로그의 요약(버전, 설명, 패키지 해시 일치), 설정 비교 결과, 공개 확인 결과를 기록한다. 확인 주소가 없으므로 UNKNOWN을 그대로 적는다.
-4. 되돌릴 버전과 이전 `live` 버전 번호를 기록한 뒤, 문제가 있으면 `mode=rollback`으로 되돌린다.
-5. 자동 실행은 다음 조건이 모두 충족될 때만 켠다: 확인 주소(또는 Owner가 승인한 다른 읽기 전용 확인 방법)가 정해졌고, route_api_id·route_integration_id가 확인됐고, Owner가 자동 실행을 승인했다.
+3. 실행 로그의 요약(버전, 설명, 패키지 해시 일치), 경로 확인, 설정 비교, 공개 확인 결과를 기록한다. 공개 확인은 로그인 성공을 증명하지 않으므로 Owner가 실제 로그인을 한 번 확인한다.
+4. 현재 `live` 버전은 이 도구가 게시하지 않아 커밋 기록이 없을 수 있다. 그러면 첫 배포는 실패해도 자동으로 되돌리지 않는다(12.10절). 되돌릴 버전 번호를 미리 적고, 문제가 있으면 `mode=rollback`으로 되돌린다.
+5. 자동 실행은 첫 배포가 `deployed`로 끝나고 Owner가 자동 실행을 승인한 뒤에만 켠다.
 
 ### 12.5 OAuth·MCP: 별칭과 경로 전환이 먼저다 (AWS 변경, Owner 승인 필요)
 
@@ -353,18 +378,22 @@ jobs:
 
 ### 12.6 IAM·environment 권한 (현재 없는 것 표시)
 
-5.1절 역할 권한은 그대로 필요하다. 추가로 아래가 필요하다. 모두 현재 없다(NOT_RUN).
+5.1절 역할 권한은 그대로 필요하다. 추가로 아래가 필요하다. 하나라도 없으면 새 제품의 릴리스는 쓰기 전에 거절된다. IAM에서 API Gateway 읽기 권한의 이름은 `apigateway:GET`이다(`apigatewayv2:*`가 아니다).
 
 | 대상 | 권한 또는 설정 | 자원 | 현재 |
 |---|---|---|---|
-| 릴리스 역할 | `apigatewayv2:GetIntegration` (route_check) | 제품별 API ARN (와일드카드 금지) | 없음 |
+| 릴리스 역할(새 제품) | `apigateway:GET`: 도메인의 API 연결 읽기(`get-api-mappings`) | `arn:aws:apigateway:<리전>::/domainnames/<공개 도메인>/apimappings` | 없음 |
+| 릴리스 역할(새 제품) | `apigateway:GET`: 경로 읽기(`get-routes`) | `arn:aws:apigateway:<리전>::/apis/<API ID>/routes` | 없음 |
+| 릴리스 역할(새 제품) | `apigateway:GET`: 통합 읽기(`get-integration`) | `arn:aws:apigateway:<리전>::/apis/<API ID>/integrations/*` | 없음. 통합 ID는 바뀔 수 있어 끝만 와일드카드다. API는 고정한다 |
+| 릴리스 역할(새 제품) | `lambda:GetFunctionUrlConfig` | 제품 함수 ARN | 없음 |
 | 릴리스 역할 | `lambda:GetFunctionConfiguration` | 제품 함수 ARN(한정자 포함) | 5.1절에 있음 |
+| 릴리스 역할 | 환경 변수가 고객 관리 키로 암호화된 함수면 `kms:Decrypt` | 그 키 ARN | 확인 안 됨. 없으면 설정 비교가 환경 오류로 거절된다 |
 | 릴리스 역할 | `lambda:PublishVersion`, `lambda:UpdateAlias`, `lambda:GetAlias` | identity: `live`만. oauth·mcp: 별칭 생성 후 `live` | oauth·mcp 별칭 없음 |
 | 신뢰 정책 | `sub` = `repo:<호출 저장소>:environment:dev-lambda-<제품>` | 제품별 한 개 | identity(`platform-services`), oauth·mcp(`oh-my-ai`) 없음 |
 | environment | `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`: 필수 검토자 없음(추천), 배포 브랜치 `dev`만 | 호출 저장소마다 | 없음. 검토자 설정은 Owner 결정 |
-| 호출 저장소 변수 | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET` | 저장소 | 없음(켜기 전 필요) |
+| 호출 저장소 변수 | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 저장소 | 확인 안 됨(켜기 전 필요) |
 
-IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 목록이다.
+IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 목록이다. 자원 형식은 실제 역할로 아직 시험하지 않았다(NOT_RUN).
 
 ### 12.7 document_hub 별칭은 이 도구가 옮기지 않는다
 
@@ -382,9 +411,28 @@ IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 �
 
 ### 12.9 확인되지 않은 것 (UNKNOWN)
 
-- identity 배포 뒤 읽기 전용 확인 주소: 코드에서 근거를 찾지 못했다. UNKNOWN.
-- identity의 API 통합 id와 실제 `IntegrationUri`: 확인하지 않았다.
+- 공개 확인의 실제 응답: 실제 주소로 보내지 않았다. 답은 코드에서 읽은 것이다.
+- identity의 `var.api_id`가 `api.devai.ranikunlabs.com` 뒤의 API인지: 코드 설명으로만 확인했다. 아니면 경로 확인이 거절한다.
 - 토큰 클레임(5.1절 신뢰 정책): 실제 실행으로 확인하지 않았다.
-- 실제 AWS 현재 상태(별칭, 설정, 통합): 읽지 않았다.
-- 읽기와 전환 사이에 새 push가 들어오는 경우: 막지 못한다(11절).
+- 실제 AWS 현재 상태(별칭, 설정, 통합, 함수 URL): 읽지 않았다.
+- 읽기와 쓰기 사이의 변경: 최신 커밋(11절)과 마찬가지로, 마지막 경로 확인과 코드 갱신 사이에 경로가 바뀌면 막지 못한다.
+- 경로 확인이 보지 않는 길: 다른 도메인, 이벤트 소스, 직접 호출, 자동 배포가 꺼진 스테이지의 옛 배포본.
+- 되돌리기(`mode=rollback`)는 경로와 공개 응답을 확인하지 않는다. 공개 API가 별칭을 부르지 않으면 `rolled_back`이어도 공개 코드는 그대로일 수 있다.
 - 다른 저장소가 같은 함수를 바꾸는 경우: 막지 못한다(RevisionId가 마지막 방어선).
+
+### 12.10 자동으로 되돌리는 조건과 설정 비교
+
+확인에 실패했을 때 자동으로 되돌리는 것은 아래가 모두 참일 때뿐이다. 하나라도 아니면 `failed_manual_required`로 멈춘다.
+
+- `db_or_format_change`가 `true`가 아니다.
+- DB가 있는 제품이면 `migration_path_regex`가 있고, 현재 `live` 버전의 커밋(버전 설명에 기록된 값)부터 이번 커밋까지 그 경로가 바뀌지 않았다. 커밋을 알 수 없으면 되돌리지 않는다. 그래서 finance·carelog는 정규식을 넣지 않으면 자동 되돌리기가 없다.
+- 새 버전과 이전 버전의 설정이 같다.
+
+설정 비교 항목: 환경 변수 이름과 값, 메모리, 제한 시간, 런타임, 핸들러, 역할, 아키텍처, 레이어, VPC, 임시 저장소, KMS 키, 추적, 실패 대상(DLQ), 파일 시스템, SnapStart, 로그 설정. 로그에는 다른 항목의 이름만 남고 값과 해시는 남지 않는다. 환경 변수를 읽지 못했다는 오류(`Environment.Error`)가 있으면 비교하지 않고 거절한다.
+
+Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
+
+1. 첫 실행은 쓰기 전에 거절되고 다른 항목의 이름이 로그에 남는다.
+2. 사람이 그 항목이 의도한 Terraform 변경인지 확인한다.
+3. `release_confirm_config_diff: 'true'`로 배포한다. 확인한 설정과 게시된 버전의 설정이 다르면 별칭을 옮기지 않는다.
+4. 다음 배포 전에 값을 다시 `false`로 돌린다.
