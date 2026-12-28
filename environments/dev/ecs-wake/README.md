@@ -21,7 +21,7 @@ Default plan: only the Lambda code hash changes (in-place handler update). Nothi
 
 Switch order (each step needs its own Owner approval):
 
-0. **Stop check before any value is written.** List every principal that can call `ssm:GetParameter*` on `/ranikun/dev/ecs-wake/hmac`. Include broad read-only policies and administrator roles. If a principal other than the wake role has no need to read the key, first add an explicit deny for that path. Otherwise encrypt the parameter with a customer-managed KMS key whose key policy and grants allow only the wake role and the Owner, and continue only after that. With a customer-managed key, the wake grant uses the exact key ARN instead of `key/*`. The same conditions still apply: `kms:ViaService=ssm` and `kms:EncryptionContext:PARAMETER_ARN` set to the parameter ARN. This is the expected IAM shape, but it is not verified in AWS (NOT_RUN).
+0. **Stop check before any value is written.** List every principal that can call `ssm:GetParameter*` on `/ranikun/dev/ecs-wake/hmac`. Include broad read-only policies and administrator roles. If a principal other than the wake role has no need to read the key, first add an explicit deny for that path. Otherwise encrypt the parameter with a customer-managed KMS key and continue only after that. With a customer-managed key, the IAM grant stays `key/*` with the same two conditions (`kms:ViaService=ssm` and `kms:EncryptionContext:PARAMETER_ARN` set to the parameter ARN). The restriction then comes from the key policy: it must allow only the wake role and the Owner. If the key policy does not delegate to IAM, put the wake role directly in the key policy. Not verified in AWS (NOT_RUN).
 1. Create the SecureString at `/ranikun/dev/ecs-wake/hmac` out-of-band. Keep the value out of git, tfvars, state, logs and process arguments (see "Entering the value").
 2. Plan the default input. Expect only the code-hash update.
 3. Set `hmac_secret_source = "ssm"` and plan. Expect the env to swap (`WAKE_SECRET_ID` out; `WAKE_HMAC_SOURCE` and `WAKE_SSM_PARAMETER_NAME` in) and the IAM statements to swap (Secrets Manager read out; SSM read and KMS decrypt in). Expect no delete on `aws_secretsmanager_secret.wake`. The destroy gate must pass.
@@ -35,13 +35,19 @@ If a permissions boundary is attached, it must also allow `ssm:GetParameter` on 
 
 Keep the value out of argv and shell history. The value must have no trailing newline: use `printf '%s'`, not `echo`. A trailing newline makes the HMAC mismatch, so every call returns 401 (fail closed, nothing leaks).
 
+First creation (no `--overwrite`, so an existing parameter is never replaced by accident):
+
 ```
 read -rs -p 'HMAC key: ' WAKE_KEY; echo
-printf '%s' "$WAKE_KEY" | aws ssm put-parameter --name /ranikun/dev/ecs-wake/hmac --type SecureString --overwrite --value file:///dev/stdin
+printf '%s' "$WAKE_KEY" | aws ssm put-parameter --name /ranikun/dev/ecs-wake/hmac --type SecureString --value file:///dev/stdin
 unset WAKE_KEY
 ```
 
-UNKNOWN: whether this aws CLI build accepts `file:///dev/stdin` for `--value`. It was not run here, because a real put would write to AWS. If it is rejected, use the fallback: `umask 077`, write the value to a new file under `/dev/shm`, pass `file:///dev/shm/<file>`, then remove the file with `shred -u` and `unset` the variable.
+Replacement (rotation) only, as a separate step that the Owner approves: the same command with `--overwrite` added.
+
+`file:///dev/stdin` for `--value` was checked with aws CLI 2.44.7 using a fake value and a local address. No real AWS call was made, so the real put is NOT_RUN. If another CLI build rejects it, use the fallback: `umask 077`, write the value to a new file under `/dev/shm`, pass `file:///dev/shm/<file>`, then remove the file with `shred -u` and `unset` the variable.
+
+Warning: do not enable the aws CLI `cli_history` feature while entering the value. It can record the value.
 
 ### Signed check
 

@@ -87,7 +87,7 @@ run "enabled_contract" {
 
   # IAM: exact resources. Four services, one secret, one log group. No wildcard anywhere (any form, not only "*").
   assert {
-    condition = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
+    condition     = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
     error_message = "No wake policy statement may use a wildcard resource (any form). The only wildcard allowed is the own log group's stream suffix (:*)."
   }
   assert {
@@ -227,7 +227,7 @@ run "ssm_source_reads_one_exact_parameter" {
   # Every wildcard is rejected (any form). The one exception is the KMS grant, which must be exactly key/* and
   # carry both conditions: ViaService=ssm and the encryption context PARAMETER_ARN.
   assert {
-    condition = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "DecryptWakeSsmKeyViaSsm" ? (toset(s.resources) == toset(["arn:aws:kms:ap-northeast-2:111122223333:key/*"]) && length(s.condition) == 2) : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
+    condition     = alltrue([for s in data.aws_iam_policy_document.wake[0].statement : s.sid == "DecryptWakeSsmKeyViaSsm" ? (toset(s.resources) == toset(["arn:aws:kms:ap-northeast-2:111122223333:key/*"]) && length(s.condition) == 2) : s.sid == "LogsOwnGroupOnly" ? (length(s.resources) == 1 && alltrue([for r in s.resources : endswith(r, ":log-group:/aws/lambda/ranikun-platform-dev-ecs-wake:*")])) : !anytrue([for r in s.resources : strcontains(r, "*")])])
     error_message = "Only the SSM KMS decrypt (key/* with ViaService and PARAMETER_ARN conditions) and the own log group stream suffix may carry a wildcard. Every other statement must have no wildcard."
   }
   # The Secrets Manager secret is kept on purpose: switching the source never deletes it.
