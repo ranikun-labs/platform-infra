@@ -221,8 +221,12 @@ resource "aws_lambda_function" "this" {
   source_code_hash = var.artifact_source_code_hash
 
   # Off by default: a snapshot can keep secrets loaded during init.
-  snap_start {
-    apply_on = var.snap_start ? "PublishedVersions" : "None"
+  # Off = no block at all. A block with apply_on "None" is reported as a change on every plan (RPL-641).
+  dynamic "snap_start" {
+    for_each = var.snap_start ? [1] : []
+    content {
+      apply_on = "PublishedVersions"
+    }
   }
 
   environment {
