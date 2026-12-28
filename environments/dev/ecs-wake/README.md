@@ -21,18 +21,41 @@ Default plan: only the Lambda code hash changes (in-place handler update). Nothi
 
 Switch order (each step needs its own Owner approval):
 
-1. Create the SecureString at `/ranikun/dev/ecs-wake/hmac` out-of-band. Keep the value out of git, tfvars, state and logs.
+0. **Stop check before any value is written.** List every principal that can call `ssm:GetParameter*` on `/ranikun/dev/ecs-wake/hmac`. Include broad read-only policies and administrator roles. If a principal other than the wake role has no need to read the key, first add an explicit deny for that path. Otherwise encrypt the parameter with a customer-managed KMS key whose key policy and grants allow only the wake role and the Owner, and continue only after that. With a customer-managed key, the wake grant uses the exact key ARN instead of `key/*`. The same conditions still apply: `kms:ViaService=ssm` and `kms:EncryptionContext:PARAMETER_ARN` set to the parameter ARN. This is the expected IAM shape, but it is not verified in AWS (NOT_RUN).
+1. Create the SecureString at `/ranikun/dev/ecs-wake/hmac` out-of-band. Keep the value out of git, tfvars, state, logs and process arguments (see "Entering the value").
 2. Plan the default input. Expect only the code-hash update.
 3. Set `hmac_secret_source = "ssm"` and plan. Expect the env to swap (`WAKE_SECRET_ID` out; `WAKE_HMAC_SOURCE` and `WAKE_SSM_PARAMETER_NAME` in) and the IAM statements to swap (Secrets Manager read out; SSM read and KMS decrypt in). Expect no delete on `aws_secretsmanager_secret.wake`. The destroy gate must pass.
-4. Apply. Then check with a signed request. Read the key from your shell; never write it to a file.
+4. Apply. Then check with a signed request (see "Signed check").
+
+### Permission ceiling (boundary)
+
+If a permissions boundary is attached, it must also allow `ssm:GetParameter` on the parameter ARN and `kms:Decrypt` on the key (with the same conditions). A boundary that omits either one silently denies the SSM read, and every request then returns 500 (fail closed). Check this before step 3.
+
+### Entering the value
+
+Keep the value out of argv and shell history. The value must have no trailing newline: use `printf '%s'`, not `echo`. A trailing newline makes the HMAC mismatch, so every call returns 401 (fail closed, nothing leaks).
 
 ```
-TS=$(date +%s); BODY='{"service":"carelog"}'
-SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$WAKE_KEY" | sed 's/^.* //')
+read -rs -p 'HMAC key: ' WAKE_KEY; echo
+printf '%s' "$WAKE_KEY" | aws ssm put-parameter --name /ranikun/dev/ecs-wake/hmac --type SecureString --overwrite --value file:///dev/stdin
+unset WAKE_KEY
+```
+
+UNKNOWN: whether this aws CLI build accepts `file:///dev/stdin` for `--value`. It was not run here, because a real put would write to AWS. If it is rejected, use the fallback: `umask 077`, write the value to a new file under `/dev/shm`, pass `file:///dev/shm/<file>`, then remove the file with `shred -u` and `unset` the variable.
+
+### Signed check
+
+The key is read into the environment, and python reads it from there, so it never appears in argv.
+
+```
+read -rs -p 'WAKE_KEY: ' WAKE_KEY; echo; export WAKE_KEY
+export TS=$(date +%s) BODY='{"service":"carelog"}'
+export SIG=$(python3 -c 'import hmac,hashlib,os; print(hmac.new(os.environ["WAKE_KEY"].encode(), (os.environ["TS"]+"."+os.environ["BODY"]).encode(), hashlib.sha256).hexdigest())')
 curl -s -o /dev/null -w '%{http_code}\n' -H "X-Wake-Timestamp: $TS" -H "X-Wake-Signature: $SIG" -H 'content-type: application/json' --data "$BODY" "$WAKE_URL"
+unset WAKE_KEY SIG
 ```
 
-A correct key returns 202 and starts the services, which costs DEV compute. A wrong key returns 401 and starts nothing. An unreadable or malformed parameter returns 500. The handler never falls back to Secrets Manager.
+A correct key returns 202 and starts the services, which costs DEV compute. A wrong key returns 401 and starts nothing. An unreadable, empty or malformed parameter returns 500. The handler never falls back to Secrets Manager.
 
 Rollback: set `hmac_secret_source = "secretsmanager"` and apply. The Secrets Manager secret still holds the key, so the switch can be reversed while it exists.
 
