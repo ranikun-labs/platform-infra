@@ -1,96 +1,128 @@
-# DEV ECS 실행 역할 상한(SSM 읽기 전용) 적용·되돌리기 런북 (RPL-636)
+# DEV ECS 실행 역할 상한(SSM 읽기) 적용·되돌리기 런북 (RPL-636)
 
 ## 목적과 현재 상태
 
-- 목적: DEV ECS 서비스 gateway, core, carelog-api와 carelog migrate 작업의 실행 역할이 SSM Parameter Store에서
-  자기 비밀만 읽을 수 있게 상한(permissions boundary)을 준비한다. 상한은 허용 범위를 제한할 뿐 권한을 주지 않는다.
-- 이 PR이 하는 일: `environments/dev/release-boundaries`에 새 상한 4개를 Terraform으로 정의한다. 스위치
+- 목적: DEV ECS 서비스 gateway, core, carelog-api의 실행 역할이 SSM Parameter Store에서 자기 파라미터만 읽을 수 있게
+  상한(permissions boundary)을 준비한다. 상한은 허용 범위를 제한할 뿐 권한을 주지 않는다.
+- 이 PR이 하는 일: `environments/dev/release-boundaries`에 새 상한 3개를 Terraform으로 정의한다. 스위치
   `ecs_execution_boundary_enabled`의 기본값은 `false`이며, 꺼져 있으면 자원 0개다.
-- 이 PR이 하지 않는 일: 적용(apply), AWS 호출, 역할의 상한 ARN 변경, SSM 값 이전, 기존 상한 변경, 비용 절감.
-  비용 절감은 이 변경에서 0이다.
-- 현재 상태: 실제 AWS에는 아무것도 적용하지 않았다. 아래 단계는 모두 NOT_RUN이며, 단계마다 별도 Owner 승인이 필요하다.
-- 공개 저장소다. 현재 실제로 붙어 있는 상한의 내용, 조회 결과, 계정 번호, 비밀 값은 이 문서에 적지 않는다.
-  필요한 비교(아래 나 단계)는 관리자가 계정 안에서 한다.
+- 범위 밖: carelog migrate 실행 역할은 저장소에 이미 `dev-carelog-migrate-execution` 상한이 있어 이번 범위에서 뺐다.
+- 이 PR이 하지 않는 일: 적용(apply), AWS 호출, 역할의 상한 ARN 변경, SSM 값 이전, 기존 상한 변경, 비용 절감(0).
+- 현재 상태: 실제 AWS에는 아무것도 적용하지 않았다. 아래 단계는 모두 NOT_RUN이며 단계마다 별도 Owner 승인이 필요하다.
+- 공개 저장소다. 현재 실제 상한의 내용, 조회 결과, 계정 번호, 비밀 값은 이 문서에 적지 않는다. 필요한 비교는 관리자가 한다.
 
-## 상한이 허용하는 것 (서비스별 공통 형태)
+## 기존 상한과의 관계
+
+- 이 루트의 기존 상한 8개(publish·deploy 4쌍)는 IaC 밖에서 손으로 만들어졌다고 `main.tf`에 기록돼 있다. 이 PR은 그 상한들을
+  바꾸지 않는다. 새 상한 3개는 새로 만든다(import 없음).
+- 새 상한 이름 규칙은 `/dev-boundary/` 경로에 `<서비스>-execution-ssm`이다.
+
+## 상한이 허용하는 것 (서비스별)
 
 | 동작 | 리소스 범위 | 비고 |
 | --- | --- | --- |
 | `ecr:GetAuthorizationToken` | `*` | 리소스 단위 지정이 안 되는 유일한 예외 |
-| `ecr:BatchCheckLayerAvailability`, `BatchGetImage`, `GetDownloadUrlForLayer` | 자기 ECR 저장소 하나 | |
+| `ecr:BatchCheckLayerAvailability`, `BatchGetImage`, `GetDownloadUrlForLayer` | 앱 저장소 + 모듈이 쓰는 추가 저장소 목록 | 모듈 실행 역할과 같은 목록만 |
 | `logs:CreateLogStream`, `logs:PutLogEvents` | 자기 로그 그룹의 스트림(`:*`) | 로그 그룹 생성 권한 없음 |
-| `secretsmanager:GetSecretValue` | 입력으로 받은 옛 비밀 ARN 목록(정확한 ARN) | 이전 중 두 저장소를 모두 읽어야 하므로 유지 |
-| `ssm:GetParameters` | 입력으로 받은 SSM 파라미터 ARN 목록(정확한 이름) | `GetParameter`, `GetParametersByPath`, `GetParameterHistory`, `PutParameter`는 없다 |
-| `kms:Decrypt` | 전용 키 ARN 하나, `kms:ViaService = ssm.<리전>.amazonaws.com` | 전용 키를 쓸 때만 생성 |
+| `secretsmanager:GetSecretValue` | 입력의 옛 비밀 ARN 목록(정확한 ARN) | 이전 중 두 저장소를 모두 읽어야 하므로 유지 |
+| `ssm:GetParameters` | 입력의 SSM 파라미터 ARN 목록(정확한 이름) | `GetParameter`, `GetParametersByPath`, `GetParameterHistory`, `PutParameter` 없음 |
+| `kms:Decrypt`(SSM 키) | 기본 키면 `key/*`를 `kms:ViaService = ssm`과 `kms:EncryptionContext:PARAMETER_ARN`(이 서비스의 정확한 파라미터 ARN 목록)으로 제한. 전용 키면 그 키 ARN 하나 | finance-bootstrap 상한과 같은 방식 |
+| `kms:Decrypt`(Secrets Manager 고객 키) | 입력의 정확한 키 ARN 목록, `kms:ViaService = secretsmanager.<리전>` | SSM 키와 분리. 목록이 비면 문장 없음 |
 | 명시적 Deny | `iam:*`, `sts:*` | Finance 실행 상한과 같다 |
 
-- migrate 상한은 SSM 문장이 없다(migrate 작업은 SSM을 읽지 않는다). KMS 문장도 없다.
-- 상한 이름: `ranikun-carelog-dev-api-execution-ssm`, `ranikun-platform-dev-core-execution-ssm`,
-  `ranikun-platform-dev-gateway-execution-ssm`, `dev-carelog-migrate-execution-ssm` (경로 `/dev-boundary/`).
-- SSM 이름 규칙: `/ranikun/dev/shared/<이름>` 또는 `/ranikun/dev/<자기 서비스>/<이름>`만 허용한다. 와일드카드,
-  `..`, 다른 서비스, Finance, `shared-db-admin`(SSM 쪽)은 입력 검사에서 거부한다.
-- 켜져 있을 때 gateway, core, carelog는 SSM 이름이 하나 이상 있어야 한다(빈 목록이면 거부). 이유: 스위치를 켠다는 것은
-  이 서비스의 SSM 이전을 준비한다는 뜻이고, 빈 목록은 입력 누락일 가능성이 높다. migrate는 반대로 SSM 이름이 없어야 한다.
-- 크기: 관리형 정책 한도(공백 제외 6,144자) 안이며 시험으로 확인한다.
+### 서비스별 필요한 저장소 (모듈 기준)
+
+| 서비스 | 앱 저장소 | 추가 저장소(모듈이 같은 역할에 pull 허용) | 로그 그룹 (고정) |
+| --- | --- | --- | --- |
+| gateway | `ranikun/platform/gateway` | `cloudflared`(필수 사이드카, 없으면 입력 검사에서 거부) | `/ecs/ranikun-platform-dev-gateway` |
+| core | `ranikun/platform/core` | trust-init 이미지 저장소(truststore를 켤 때 필요) | `/ecs/ranikun-platform-dev-core` |
+| carelog-api | `ranikun/carelog/api` | tls-proxy 이미지 저장소(https_enrollment를 켤 때 필요) | `/ecs/<carelog 로그 그룹>`(고정 접두사 없음, 입력 확인) |
+
+- 추가 저장소 이름은 저장소 안에 고정돼 있지 않다(예시 파일은 gateway의 `cloudflared`만 보여 준다). 그래서 형식만 검사하고,
+  와일드카드·ARN 형식·Finance 저장소·다른 서비스의 앱 저장소는 거부한다. 각 서비스는 추가 목록이 비면 거부한다.
+- core와 gateway 로그 그룹은 `release/platform/variables.tf`의 `name_prefix == "ranikun-platform-dev"` 강제에 따라
+  `/ecs/ranikun-platform-dev-core`, `/ecs/ranikun-platform-dev-gateway`로 입력 검사에서 고정한다.
+- carelog 로그 그룹은 carelog 루트의 `service_name_override` 또는 기본값 `dev-carelog`에 따른다. 실제 값을 확인해 넣는다. UNKNOWN.
+
+## 비밀 이름 검사의 한계
+
+- SSM 이름 검사(`/ranikun/dev/shared/`, 자기 서비스 경로만, 와일드카드·`..`·Finance·`shared-db-admin` 거부)와
+  Secrets Manager ARN 형식 검사는 모양만 본다. 관리자가 다른 서비스의 비밀 ARN을 정확한 형식으로 넣는 것을 막지 못한다.
+  실제 통제는 검토된 입력값이다.
+
+### 여러 서비스가 읽는 파라미터의 경로 규칙
+
+| 읽는 서비스 | 경로 |
+| --- | --- |
+| 한 서비스만 읽음 | `/ranikun/dev/<서비스>/<이름>` |
+| 두 서비스 이상이 읽음 | `/ranikun/dev/shared/<이름>` (예: `enrollment-service`는 carelog와 core가 함께 읽으므로 shared) |
+| 모든 경우 금지 | `/ranikun/dev/finance/...`, `shared-db-admin`(SSM 쪽) |
+
+- PR 150 절차서(`dev-ssm-secret-migration.md`)의 표는 다른 작업에서 다룬다. 이 PR은 그 문서를 고치지 않았다.
 
 ## 관리자가 입력해야 하는 값 (저장소에 적지 않는다)
 
-`ecs_execution_boundary_inputs`(서비스 키 carelog, core, gateway, migrate)에 아래를 넣는다. 값은 레포 밖 비공개
-tfvars에 둔다.
+`ecs_execution_boundary_inputs`(키 carelog, core, gateway)에 아래를 넣는다. 값은 레포 밖 비공개 tfvars에 둔다.
 
-- `ecr_repository_name`: carelog와 migrate는 `ranikun/carelog/api`, core는 `ranikun/platform/core`, gateway는 `ranikun/platform/gateway`.
-  (입력 검사가 이 값을 강제한다.)
-- `log_group_name`: 서비스의 실제 로그 그룹. carelog는 `/ecs/ranikun-carelog-dev-api`, migrate는 `/ecs/dev-carelog-migrate`.
-  core와 gateway의 로그 그룹 이름은 repo에서 고정되어 있지 않다(`name_prefix` 값에 의존). 관리자가 실제 값과 맞춘다. UNKNOWN.
-- `old_secret_arns`: 서비스가 지금 읽는 옛 Secrets Manager 비밀의 정확한 ARN 목록. migrate는 `migrate-db` 비밀 하나만.
-- `ssm_parameter_names`: 이전 뒤 읽을 SSM 파라미터 이름 목록(정확한 이름). migrate는 빈 목록.
-- `kms_key_arn`(선택): 전용 고객 관리형 키의 정확한 ARN. 기본 키를 쓰면 비운다.
+- `ecr_repository_name`: 앱 저장소(위 표). 입력 검사가 강제한다.
+- `additional_ecr_repository_names`: 위 표의 추가 저장소 이름 목록. gateway는 `cloudflared`를 반드시 포함한다.
+- `log_group_name`: 위 표의 로그 그룹. carelog는 실제 값.
+- `old_secret_arns`: 지금 읽는 옛 Secrets Manager 비밀의 정확한 ARN 목록.
+- `ssm_parameter_names`: 이전할 정확한 SSM 이름 목록(경로 규칙 표 준수). 각 서비스 1개 이상.
+- `ssm_kms_key_arn`(선택): 파라미터를 전용 고객 키로 암호화했을 때만 그 키의 정확한 ARN. 기본 키면 비운다.
+- `secretsmanager_kms_key_arns`(선택): 옛 Secrets Manager 비밀이 고객 관리형 키를 쓰면 그 키들의 정확한 ARN.
 
 ## 적용 순서 (단계마다 별도 Owner 승인, 모두 NOT_RUN)
 
 가. 새 상한 생성
-- 관리자가 이 루트를 로컬에서 plan한다. 기대값: add 4(`aws_iam_policy.ecs_execution`), change 0, destroy 0.
-- Owner 승인 후 apply한다. 출력 `ecs_execution_boundary_arns`에 네 ARN이 나온다. 이 단계에서 역할은 바뀌지 않는다.
+- 관리자가 이 루트를 로컬에서 plan한다. 기대값: add 3(`aws_iam_policy.ecs_execution`), change 0, destroy 0.
+- Owner 승인 후 apply한다. 출력 `ecs_execution_boundary_arns`에 carelog, core, gateway의 ARN이 나온다. 역할은 바뀌지 않는다.
 - 확인: plan을 다시 실행해 `No changes`인지 본다.
 
 나. 현재 상한과 새 상한 비교 (관리자 수행, 결과는 비공개 보관)
-- 서비스 역할에 현재 붙어 있는 상한과 새 상한의 허용·거부를 항목별로 비교한다.
-- 확인할 두 방향: (1) 새 상한이 더 좁아서 기동이 막히는 항목(예: 옛 비밀 ARN이 목록에서 빠짐, 로그 그룹 이름 불일치,
-  KMS 키가 필요한데 없음), (2) 새 상한이 더 넓어지는 항목(있으면 중단하고 Owner에게 묻는다).
-- 확인: Secrets Manager 비밀이 고객 관리형 키를 쓰는지 본다. 쓰면 이 상한에는 그 키의 `kms:Decrypt`가 없으므로
-  기동이 막힌다. 이 경우 입력에 키를 넣는 것은 설계 변경이므로 Owner 승인 후에만 한다. UNKNOWN.
-- 멈출 조건: (1) 또는 (2)에서 하나라도 설명되지 않는다.
+- 서비스 역할에 현재 붙은 상한과 새 상한의 허용·거부를 항목별로 비교한다.
+- 두 방향을 본다: (1) 새 상한이 더 좁아서 기동이 막히는 항목(옛 비밀 ARN 누락, 추가 저장소 누락, 로그 그룹 불일치,
+  KMS 키 누락), (2) 더 넓어지는 항목. (2)가 있으면 중단하고 Owner에게 묻는다.
+- 확인: Secrets Manager 비밀이 고객 관리형 키를 쓰는지 본다. 쓰면 `secretsmanager_kms_key_arns`에 넣는다(이것도 Owner 승인 사항).
+- 멈출 조건: (1) 또는 (2)에서 설명되지 않는 항목이 하나라도 있다.
 
-다. 정책 시뮬레이터 확인 (관리자 수행)
-- 새 상한 문서를 입력으로 시뮬레이터를 돌린다. 필요한 동작(이미지 받기, 자기 로그 쓰기, 옛 비밀 읽기, 자기 SSM 읽기)은
-  허용되고, 다른 서비스의 비밀·파라미터, `GetParameter`, `PutParameter`는 거부되는지 본다.
-- 시뮬레이터 결과와 실행 명령은 비공개 보관한다. 저장소에는 올리지 않는다.
+다. 기본 키 복호화 필요 여부 확인 (UNKNOWN, 실제 기동으로만 확인)
+- 기본 키(`aws/ssm`) 복호화가 상한 밖 권한 없이 되는지는 이 세션에서 확인하지 못했다. 정책 시뮬레이터는 키 정책과
+  `kms:ViaService` 조건을 정확히 평가하지 못하므로 이 항목을 통과시키는 근거로 쓰지 않는다.
+- 서비스를 바꾸기 전에 SSM 파라미터 하나만 읽는 일회성 작업을 새 상한으로 실행한다(역할은 아직 옛 상한이다가 아니라,
+  일회성 작업 역할에만 새 상한을 붙인다). 읽기가 성공하면 통과. 실패하면 멈추고, 상한의 `kms:Decrypt` 조건을 고친 뒤
+  Owner 승인을 다시 받는다.
+- 멈출 조건: 일회성 읽기 실패(권한 거부, KMS 거부).
+
+라. 시뮬레이터 확인 (관리자 수행, 보조 수단)
+- 새 상한 문서로 필요한 동작(이미지 받기, 자기 로그 쓰기, 옛 비밀 읽기, 자기 SSM 읽기)은 허용되고, 다른 서비스 자원,
+  `GetParameter`, `PutParameter`는 거부되는지 본다. 결과는 비공개 보관.
 - 멈출 조건: 필요한 동작이 거부되거나 다른 서비스 자원이 허용된다.
 
-라. 서비스 하나만 새 상한으로 바꾸기
-- 서비스 하나의 실행 역할 상한 ARN만 새 상한으로 바꾼다(해당 서비스 루트의 `execution_permissions_boundary_arn`).
-  한 번에 한 서비스만 한다. 비밀은 아직 Secrets Manager에 있다.
-- 새 작업 정의로 기동하고, 기동 로그에 권한 거부가 없는지, 헬스 체크와 로그인·인증이 정상인지 본다.
+마. 서비스 하나만 새 상한으로 바꾸기
+- 서비스 하나의 역할 상한 ARN만 바꾼다. 한 번에 한 서비스만 한다. 비밀은 아직 Secrets Manager에 있다.
+  연결 위치: gateway는 platform 루트의 `gateway_preserve.execution_permissions_boundary_arn`, core는
+  `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
+- 새 작업 정의로 기동하고 기동 로그에 권한 거부가 없는지, 헬스 체크와 로그인·인증이 정상인지 본다.
 - 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패.
 
-마. SSM 값 이전 (별도 런북 단계)
-- 값 이전은 RPL-636 SSM 전환 런북(dev-ssm-secret-migration.md, 해당 PR 병합 뒤 docs/runbooks/에 있다)의 절차를 따른다. 이 상한 PR은 값을 옮기지 않는다.
-- 이전 뒤 서비스 설정을 SSM 참조로 바꾸는 것도 그 절차의 단계 d다. 상한은 그보다 먼저 준비되어 있어야 한다.
+바. SSM 값 이전 (별도 절차)
+- 값 이전은 RPL-636 SSM 전환 런북(`dev-ssm-secret-migration.md`, 해당 PR 병합 뒤 `docs/runbooks/`에 있다)의 절차를 따른다.
+  이 PR은 값을 옮기지 않는다. 서비스 설정을 SSM 참조로 바꾸는 것도 그 절차의 단계 d다. 상한은 그보다 먼저 준비돼 있어야 한다.
 
 ## 되돌리기
 
-- 역할 되돌리기: 해당 서비스 루트의 `execution_permissions_boundary_arn`을 옛 상한 ARN으로 되돌리고 새 배포를 낸다.
-  이 방법이 기본 되돌리기다. 옛 ARN은 바꾸지 않았으므로 그대로 있다.
-- 상한 정책은 지우지 않는다. `prevent_destroy = true`라서 스위치를 끄면 plan이 실패한다. 상한이 역할에서 떨어질 때까지
-  정책은 그대로 둔다. 정책을 지우면 그 상한을 가리키는 역할이 깨질 수 있다.
-- 값 이전을 되돌리는 방법은 마 단계 런북을 따른다.
+- 역할 되돌리기: 해당 서비스의 `…execution_permissions_boundary_arn`을 옛 상한 ARN으로 되돌리고 새 배포를 낸다.
+  옛 ARN은 바꾸지 않았으므로 그대로 있다. 이것이 기본 되돌리기다.
+- 상한 정책은 지우지 않는다. `prevent_destroy = true`라서 스위치를 끄면 plan이 실패한다. 역할에서 상한이 떨어질 때까지
+  정책은 그대로 둔다.
+- 값 이전의 되돌리기는 바 단계 절차를 따른다.
 
-## 위험과 한계 (알려진 것)
+## 알려진 한계
 
-- 상한은 역할 정책과의 교집합이다. 상한에 있어도 역할 정책에 없으면 허용되지 않고, 반대도 같다. 나 단계 비교가 필요한 이유다.
-- `ssm:GetParameters`가 ECS 실행 역할에 필요하다는 것은 `modules/ecs-service/main.tf`(같은 줄에 `secretsmanager:GetSecretValue`
-  와 함께)로 확인했다. AWS 공식 문서 페이지는 이 세션에서 열지 못했다(NOT_RUN). 나 단계에서 확인한다.
-- 기본 키(`aws/ssm`)로 암호화된 파라미터를 읽을 때 `kms:Decrypt`가 필요한지는 이 세션에서 확인하지 못했다(UNKNOWN).
-  이 상한은 기본 키에 대한 KMS 허용을 넣지 않는다. 다 단계 시뮬레이터에서 확인하고, 필요하면 Owner 승인 후 전용 키를 쓴다.
-- 로그 그룹 권한은 `log-group:<이름>:*`(스트림 접미사)다. 경로 와일드카드가 아니며 자기 로그 그룹에만 걸린다.
-- 이 상한을 CI가 적용하지 않는다. 관리자 로컬 apply만 한다(기존 release-boundaries 규칙과 같다).
+- 상한은 역할 정책과의 교집합이다. 상한에 있어도 역할 정책에 없으면 허용되지 않는다. 나 단계 비교가 필요한 이유다.
+- `ssm:GetParameters`가 ECS 실행 역할에 필요하다는 근거는 `modules/ecs-service/main.tf`(secretsmanager와 같은 문장)다.
+  AWS 공식 문서 페이지는 이 세션에서 열지 못했다(NOT_RUN).
+- 기본 키 복호화 필요 여부는 UNKNOWN이다(다 단계).
+- 로그 그룹 권한은 `log-group:<이름>:*`(스트림 접미사)이며 자기 로그 그룹에만 걸린다.
+- CI는 이 루트를 적용하지 않는다. 관리자 로컬 apply만 한다.
