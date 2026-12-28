@@ -66,12 +66,13 @@
 `ecs_execution_boundary_inputs`(키 carelog, core, gateway)에 아래를 넣는다. 값은 레포 밖 비공개 tfvars에 둔다.
 
 - `ecr_repository_name`: 앱 저장소(위 표). 입력 검사가 강제한다.
-- `additional_ecr_repository_names`: 위 표의 추가 저장소 이름 목록. gateway는 `cloudflared`를 반드시 포함한다.
+- `additional_ecr_repository_names`: 위 표의 추가 저장소 이름 목록. gateway는 사이드카 이미지 저장소를 반드시 하나 포함한다. 사이드카가 본체와 같은 저장소(`ranikun/platform/gateway`)를 쓰면 그 이름을 넣는다(한 번만 나열된다). 이름은 실제 작업 정의의 사이드카 이미지 저장소와 맞춘다. `cloudflared`로 고정돼 있지 않다.
 - `log_group_name`: 위 표의 로그 그룹. carelog는 실제 값.
 - `old_secret_arns`: 지금 읽는 옛 Secrets Manager 비밀의 정확한 ARN 목록.
 - `ssm_parameter_names`: 이전할 정확한 SSM 이름 목록(경로 규칙 표 준수). 각 서비스 1개 이상.
 - `ssm_kms_key_arn`(선택): 파라미터를 전용 고객 키로 암호화했을 때만 그 키의 정확한 ARN. 기본 키면 비운다.
 - `secretsmanager_kms_key_arns`(선택): 옛 Secrets Manager 비밀이 고객 관리형 키를 쓰면 그 키들의 정확한 ARN.
+- 입력 후 대조(필수, 비밀값이 아니라 이름과 ARN만 본다): 옛 비밀 ARN은 각 서비스의 현재 작업 정의 `secrets` 항목이 가리키는 비밀과 한 개씩 맞춘다(JSON 키 접미사는 뗀다). SSM 이름은 이전 계획의 이름과 한 개씩 맞춘다. 입력 검사는 모양만 보므로 다른 서비스의 정확한 ARN이나 이름을 막지 못한다. 대조가 한 개라도 안 맞으면 plan 전에 멈춘다.
 
 ## 적용 순서 (단계마다 별도 Owner 승인, 모두 NOT_RUN)
 

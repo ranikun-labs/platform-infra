@@ -18,7 +18,7 @@
 
 1. `scripts/dev-terraform`의 허용 루트에 `document-hub`가 없다(`case "$root"` 목록). PR 175가 병합돼 루트가 허용된 뒤에만 `scripts/dev-terraform` 명령이 돈다.
 2. 호출 워크플로(`ranikun-labs/platform-services`), 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`, 배포 역할 `DEV_LAMBDA_RELEASER_ROLE_ARN`, 버킷 `DEV_LAMBDA_ARTIFACT_BUCKET`, environment `dev-lambda-document-hub`(필수 검토자, 배포 브랜치 `dev`만), 신뢰 정책과 S3 접두사 권한은 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절에 따라 Owner가 만든다. 이번 변경에서는 만들지 않았다.
-3. 릴리스 도구의 초록 결과만으로 성공이라고 보지 않는다. 실행 결과의 `deploy_state`와 두 별칭의 버전을 직접 확인한다(5절, 7절). `deployed_unverified`, `failed_manual_required`, `reverted`, `superseded`는 성공이 아니다.
+3. 릴리스 도구의 초록 결과만으로 성공이라고 보지 않는다. 실행 결과의 `deploy_state`와 두 별칭의 버전을 직접 확인한다(5절, 7절). `deployed_unverified`, `failed_manual_required`, `reverted`, `superseded`는 성공이 아니다. 단 document-hub는 공개 확인 주소가 없어 `deployed_unverified`가 정상 결과일 수 있다. 이때는 5절의 해시·버전 대조로 판단한다.
 4. Terraform 적용과 별칭 이동은 각각 별도 Owner 승인이 있어야 한다.
 
 ## 2. 경로 고르기
@@ -75,6 +75,17 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 - 두 별칭을 읽어 모두 N이고, N의 `State`가 `Active`인지 확인한다.
 - 그다음 6.3절의 쓰기 거부·읽기 허용 확인을 두 별칭 모두에서 한다.
 
+공개 확인 주소가 없는 document-hub에서 `deploy_state=deployed_unverified`(실패 표시, exit 1)가 나오면 도구는 되돌리지 않은 상태다. 이 값은 `docs/dev-lambda-release.md`의 표와 12.3절에 따른 정상 결과일 수 있다. 다음 대조로 판단한다. 모든 조회 명령은 버전 번호와 해시·상태만 출력하게 한다(환경 값, 계정 번호, 비밀 출력 금지).
+
+1. 별칭별 버전 번호를 각각 읽는다(출력은 버전 번호만). 예: `aws lambda get-alias --function-name <함수> --name web --query FunctionVersion --output text`, 같은 방식으로 `--name mcp`.
+2. 두 별칭이 가리키는 버전의 `State`와 `CodeSha256`(base64)을 읽는다. 출력은 상태와 해시만. 예: `aws lambda get-function-configuration --function-name <함수> --qualifier <버전> --query '[State,CodeSha256]' --output text`
+3. 배포한 ZIP의 해시를 도구와 같은 형식으로 계산한다. `CodeSha256`은 원시 SHA-256 다이제스트의 base64다(`scripts/dev-lambda-release/lib.sh`의 `hex_to_b64`). 예: `openssl dgst -sha256 -binary <zip> | openssl base64 -A` (macOS에서도 동작한다. `base64 -w0`은 쓰지 않는다)
+4. 판단(이 절차의 정본, 6.2절 4단계도 같다):
+   - 두 별칭이 같은 버전이고, 그 버전의 `State`가 `Active`이고, `CodeSha256`이 ZIP의 base64와 같으면 진행한다. 공개 확인 실패는 확인 주소가 없어서이므로 성공으로 쓰지 않고, 이 대조 결과를 Owner에게 보고한다.
+   - 해시가 다르면 멈추고 보고한다. 되돌리기 목표는 Owner가 정한다. 목표는 릴리스 직전 버전이다. 릴리스 도구 로그의 `previous alias version recorded: <번호>` 값을 쓴다(`scripts/dev-lambda-release/release.sh`). 되돌리기는 `mode=rollback`, `rollback_version=<그 번호>`로 한다. 목표 버전의 설정이 살아 있는 버전과 다르면 `rollback.sh`가 멈추므로, 사람이 확인한 뒤에만 `rollback_confirm_config_diff=true`를 준다. 이때 4절 M1의 해시 일치 확인은 적용하지 않는다. 새 코드가 살아 있는 상태에서는 M1이 맞지 않기 때문이다.
+   - 두 별칭의 버전이 서로 다르면 `rollback.sh`가 "aliases do not point at the same version"으로 거절한다(`scripts/dev-lambda-release/rollback.sh`). 이때는 `docs/dev-lambda-release.md` 8.2절 수동 복구를 따른다.
+   - 하나라도 읽지 못하면 멈추고 보고한다. 별칭을 옮기지 않는다.
+
 ## 6. ZIP(함수 코드)도 바뀌는 경우 (M2)
 
 ### 6.1 최초 생성
@@ -87,9 +98,9 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 1. 환경 값만 Terraform으로 적용한다(3절, Owner 승인). 별칭은 그대로 둔다. 결과 버전 N은 옛 코드와 새 값의 조합이다.
 2. N은 별칭으로 옮기지 않는다. 옛 코드에 새 값을 붙인 버전을 살아 있는 별칭에 연결하지 않는다.
 3. 새 ZIP을 릴리스 도구로 배포한다: `mode=release`, `release_confirm_config_diff=true`(설정이 다르다는 사람의 확인). 릴리스 도구는 ZIP을 검사하고 `update-function-code`로 올린 뒤 새 버전 N+1을 게시하고 `web`, `mcp`를 차례로 옮긴다(3절 8~12단계).
-4. 새 코드가 실제로 들어갔는지 해시로 확인한다. N+1의 `CodeSha256`이 ZIP의 SHA-256(base64)과 같아야 하고, 두 별칭이 N+1을 가리키고 `Active`여야 한다. 다르면 멈추고 보고한다.
+4. 새 코드가 실제로 들어갔는지 5절의 대조(버전, State, CodeSha256 대 ZIP base64)로 확인한다. 두 별칭이 N+1을 가리키고 `Active`이고 해시가 같으면 진행한다. 해시가 다르면 멈추고 보고한다. 되돌리기 목표와 절차는 5절 4번과 같다(해시 불일치 때는 M1을 적용하지 않는다).
 5. 5절과 6.3절 확인을 한다.
-- `deploy_state=deployed_unverified`는 별칭이 새 버전을 가리키지만 공개 확인이 정의되지 않았거나 응답을 받지 못했다는 뜻이다. 도구는 되돌리지 않고 실패(exit 1)로 끝낸다. 결과를 성공으로 보고하지 않고, 두 별칭 버전과 CodeSha256을 직접 확인한 뒤 Owner에게 알린다(`docs/dev-lambda-release.md` 12.2절).
+- `deploy_state=deployed_unverified`는 별칭이 새 버전을 가리키지만 공개 확인이 정의되지 않았거나 응답을 받지 못했다는 뜻이다. 도구는 되돌리지 않고 실패(exit 1)로 끝낸다. document-hub는 공개 확인 주소가 없어 이 값이 정상 결과일 수 있다(`docs/dev-lambda-release.md` 표·12.3절). 결과를 성공으로 보고하지 않고, 5절의 대조로 판단한다. 해시가 맞으면 진행하고 Owner에게 알린다. 해시가 다르면 멈추고 보고한다(되돌리기 목표는 Owner가 정하고 5절 4번 절차). 확인하지 못하면 멈춘다.
 - ZIP이 바뀌지 않은 한도 변경은 6.2 대신 3·4절을 쓴다(M1 확인 뒤 별칭 이동).
 
 ### 6.3 쓰기 거부·읽기 허용 확인 (두 별칭 모두)
