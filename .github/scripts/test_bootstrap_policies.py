@@ -195,6 +195,7 @@ class GitHubSettingsRoleStateScopeTest(unittest.TestCase):
 # The boundary caps the CI role (AdministratorAccess ∩ boundary). Checked against the rendered document only.
 ACCOUNT = "123456789012"
 CI_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/ranikun-dev-terraform-ci"
+SSM_PARAMETER_ARN = f"arn:aws:ssm:ap-northeast-2:{ACCOUNT}:parameter"
 DEV_BOUNDARY_POLICIES = f"arn:aws:iam::{ACCOUNT}:policy/dev-boundary/*"
 CI_BOUNDARY_POLICIES = f"arn:aws:iam::{ACCOUNT}:policy/ci-boundary/*"  # RPL-404 MAJOR-3: the CI boundary path
 POLICY_EDIT_ACTIONS = sorted([
@@ -259,7 +260,23 @@ class CiRoleBoundaryTest(unittest.TestCase):
                 continue
             for resource in as_list(st["Resource"]):
                 self.assertNotEqual(resource, "*")
-                self.assertTrue(resource.startswith(f"arn:aws:iam::{ACCOUNT}:"), resource)
+                self.assertTrue(resource.startswith((f"arn:aws:iam::{ACCOUNT}:", SSM_PARAMETER_ARN)), resource)
+
+    def test_runtime_parameter_reads_are_denied_by_name_and_by_path(self):
+        # RPL-636: GetParametersByPath is authorized on the parent path, so it needs its own statement.
+        by_name = self.statements["DenyRuntimeParameterReads"]
+        self.assertEqual((by_name["Effect"], by_name["Action"]), ("Deny", "ssm:GetParameter*"))
+        self.assertEqual(by_name["Resource"], f"{SSM_PARAMETER_ARN}/ranikun/dev/*")
+        by_path = self.statements["DenyParameterReadsByPath"]
+        self.assertEqual((by_path["Effect"], by_path["Action"]), ("Deny", "ssm:GetParametersByPath"))
+        self.assertEqual(by_path["Resource"], f"{SSM_PARAMETER_ARN}*")
+
+    def test_ci_applied_roots_own_no_parameter_under_the_denied_path(self):
+        # A parameter there would fail its refresh in the apply job.
+        root = Path(__file__).resolve().parents[2] / "environments" / "dev"
+        for name in ("platform", "shared"):
+            for path in (root / name).glob("*.tf"):
+                self.assertNotIn('"/ranikun/dev/', path.read_text(encoding="utf-8"), str(path))
 
     def test_boundary_denies_nothing_on_the_ci_role_except_its_own_boundary_and_policies(self):
         # Guard: the self-role Deny must not grow to cover actions the shared/platform roots need (e.g. CreateRole, TagRole).

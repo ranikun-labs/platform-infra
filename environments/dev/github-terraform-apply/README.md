@@ -175,6 +175,7 @@ The CI role carries the permissions boundary `policy/ci-boundary/ranikun-dev-ter
 - `Allow *` on `*`: nothing the shared and platform roots need is narrowed.
 - Denied on `policy/dev-boundary/*` and `policy/ci-boundary/*`: `iam:CreatePolicy`, `CreatePolicyVersion`, `DeletePolicy`, `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`, `UntagPolicy`. The release boundaries and the CI boundary itself are covered.
 - Denied on the CI role itself (`role/ranikun-dev-terraform-ci`): `PutRolePermissionsBoundary`, `DeleteRolePermissionsBoundary`, `AttachRolePolicy`, `DetachRolePolicy`, `PutRolePolicy`, `DeleteRolePolicy`, `UpdateAssumeRolePolicy`.
+- Denied parameter reads (RPL-636): `ssm:GetParameter*` on `parameter/ranikun/dev/*`, and `ssm:GetParametersByPath` on every parameter path. The CI-applied roots (`platform`, `shared`) own no parameter there. `/dev/platform/devai-grant/*` stays readable.
 - Checked with `aws iam simulate-custom-policy` on the rendered document (`tests/rendered/ci_boundary.json`). The policy-edit Deny and the self-role Deny are `explicitDeny`. `CreateRole`, `AttachRolePolicy` on another role, `ecs:UpdateService` and `s3:GetObject` are `allowed`.
 - The shared and platform roots create no policy under `/dev-boundary/` or `/ci-boundary/`, and they touch the CI role only as a reader. No action they need hits a Deny.
 
