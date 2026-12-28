@@ -4,15 +4,18 @@
 # not overwrite the live table). This role runs the re-delete tool (platform-services scripts/dev_ai_account_restore_redelete.py)
 # against that restored table, before the restored table is connected to the service.
 #
-# Permissions are exactly the DynamoDB calls that tool makes (file:line list in docs/runbooks/dev-document-hub-apply-and-restore.md
-# section 4). Restored table: read, write of account rows only. Live table: DescribeTable, DescribeTimeToLive and a read-only Scan.
-# Account status table: GetItem and ConditionCheckItem only, plus the TransactWriteItems envelope (writes need a per-item action it
-# does not have).
+# Permissions are the calls that tool makes (file:line list in docs/runbooks/dev-document-hub-apply-and-restore.md section 4):
+#   - restored table: Query, GetItem, Scan (digest), and PutItem, UpdateItem, DeleteItem on account rows only;
+#   - live table: DescribeTable, DescribeTimeToLive and a read-only Scan;
+#   - account status table: GetItem and ConditionCheckItem only;
+#   - the five SSM parameters the tool reads at connect time: exact ARNs, ssm:GetParameter only (no path read, no write, no decryption).
+# The tool's transactional writes are not granted as a separate action: IAM judges each write in a transaction by its per-item action
+# above, so no TransactWriteItems statement is needed (and none is added).
 #
 # Not here, on purpose: creating, deleting or restoring tables (PITR is an administrator action in the runbook), IAM, Lambda, any
-# write to the live table or the status table, and the STS and SSM calls the tool makes at connect time. Like the erasure role, this
-# role alone does not run the tool.
-#
+# write to the live table or the status table, and STS (GetCallerIdentity needs no permission). The erasure role is not changed here,
+# and it does not read the SSM parameters either.
+
 # Who may assume the role is an Owner decision (no default). The permissions boundary is created by the administrator path
 # (release-boundaries root, document-hub-restore-boundary.tf), never here.
 
@@ -151,19 +154,17 @@ locals {
         }
       },
       {
-        # The tool sends its writes as transactions (close, counters, one document with its body and mark). The per-item actions above
-        # still decide each write. The envelope needs no key condition.
-        Sid      = "DocumentHubTransactionEnvelope"
-        Effect   = "Allow"
-        Action   = ["dynamodb:TransactWriteItems"]
-        Resource = [local.document_hub_restored_table_arn, local.document_hub_status_table_arn]
-      },
-      {
         # read_status (GetItem) and the status check inside close_document_hub (ConditionCheckItem). No write action on this table.
         Sid      = "AccountStatusReadAndCheck"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
         Resource = [local.document_hub_status_table_arn]
+      },
+      {
+        Sid      = "ToolConnectSsmParamRead"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/aws-account-id", "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/region", "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/identity-table", "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/account-status-table", "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/dev/platform/devai-grant/handoff-table"]
       },
     ]
   }

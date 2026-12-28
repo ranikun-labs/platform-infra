@@ -73,15 +73,16 @@
 | PutItem (지움 표시 DEL#) | 복원 표 | `restore:177-181`, 거래 `restore:196-216` | RestoredDocumentHubWriteAccountRows |
 | UpdateItem (사용량·분류 개수) | 복원 표 | `restore:206`, `restore:212`, `restore:270`, `restore:277` | RestoredDocumentHubWriteAccountRows |
 | DeleteItem (DOC#·BODY#, 행 삭제) | 복원 표 | `restore:201`, `restore:204`, `erasure:670` | RestoredDocumentHubDeleteAccountRows |
-| TransactWriteItems | 복원 표·상태 표 | `restore:220`, `restore:280`, `erasure:602`(transact, 종료 표시 `erasure:643-655`) | DocumentHubTransactionEnvelope |
 | ConditionCheckItem | 상태 표 | `erasure:575`(status_guard, 조건 확인만) | AccountStatusReadAndCheck |
+| GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | 설정 | `erasure:165` | ToolConnectSsmParamRead (정확한 ARN 5개, 조회만) |
+
+거래(`transact_write_items`, `restore:220`·`restore:280`·`erasure:602`)는 별도 IAM 작업이 아니다. 거래 안의 쓰기는 PutItem·UpdateItem·DeleteItem·ConditionCheckItem 개별 작업으로 판정되므로, 역할에 거래 작업 이름을 넣지 않았다.
 
 이 역할에 **없는** 호출(도구가 부르지만 이 역할이 맡지 않는 것):
 
 | 호출 | 위치 | 이 변경의 처리 |
 |---|---|---|
 | STS GetCallerIdentity | `erasure:159` | 별도 권한이 필요 없다. 호출 주체 확인용 |
-| SSM GetParameter ×5 (`/dev/platform/devai-grant/` 아래 aws-account-id, region, identity-table, account-status-table, handoff-table) | `erasure:165` | **역할에 넣지 않았다.** 이 역할만으로는 도구가 연결 단계에서 멈춘다. Owner 결정 필요(§8) |
 | 운영 표 쓰기, 표 생성·삭제·복원, IAM, Lambda | 없음 | 넣지 않았다. 표 복원은 관리자 작업(§5 R2) |
 | identity·handoff·oauth 표 | 복원 실행 경로에서 호출하지 않는다 | 넣지 않았다 |
 
@@ -91,7 +92,7 @@
 |---|---|---|---|---|
 | R0 | **서비스 닫기**: `document-hub` `reserved_concurrency=0`, `platform` 웹 경로 끄기, MCP 호출 끄기 | 관리자 + Owner 승인 | 웹 요청이 거부된다(throttle), MCP 호출이 거부된다 | 닫힘을 확인하지 못하면 중단 (사람 확인 `TRAFFIC_CLOSED`) |
 | R1 | **운영 표 TTL 끄기**(재삭제 도구의 trust 조건은 옛 표 TTL `DISABLED`). Terraform 관리 중인 값이라 방법을 Owner가 정한다(§8) | Owner 결정 후 관리자 | TTL 상태 `DISABLED` | 방법이 정해지지 않으면 중단 |
-| R2 | **새 이름으로 PITR 복원**(관리자 작업, 콘솔 또는 `restore-table-to-point-in-time`). 대상 이름은 `document_hub_restore_table_name`과 같아야 한다 | 관리자 | 상태 `ACTIVE`, 원본 ARN이 운영 표 ARN, 복원 중 아님, 복원 시점이 도구 기준 `MARK_DAYS`(40일) 이내 | 복원 실패, 시점이 40일을 넘음(도구가 `RESTORE_TOO_OLD_FOR_MARKS`로 거부) |
+| R2 | **새 이름으로 PITR 복원**(관리자 작업, 콘솔 또는 `restore-table-to-point-in-time`). 대상 이름은 `document_hub_restore_table_name`과 같아야 한다 | 관리자 | 상태 `ACTIVE`, 원본 ARN이 운영 표 ARN, 복원 중 아님, 복원 시점이 PITR 백업 한도 35일 이내 | 복원 실패, 시점이 35일 한도를 넘음(도구는 40일 초과를 `RESTORE_TOO_OLD_FOR_MARKS`로 거부하지만, 백업 한도 기준으로 먼저 막는다) |
 | R3 | **복원 표 보호 설정**: PITR 켜기, TTL 켜기(속성 `ttl`), 삭제 방지 켜기. Terraform 밖에서 한다 | 관리자 | `DescribeContinuousBackups`에서 PITR 켜짐, `DescribeTimeToLive`에서 `ENABLED` | 도구가 `RESTORED_PITR_OR_TTL_OFF`로 거부하면 중단 |
 | R4 | **점검(dry-run)**: 복원 역할을 맡고 `--execute` 없이 실행 | 운영자 | 출력의 `accounts`(탈퇴 계정 수), `marks`(지움 표시 수), `confirm` 문구, `tool_checks`, `human_checks` 5개 | 예상 건수와 다르면 중단. `LEDGER_ENTRY_NEEDS_REVIEW`·`LEDGER_STATUS_MISMATCH`면 중단 |
 | R5 | **사람 확인 5개** 기록: `TRAFFIC_CLOSED`, `IDENTITY_RECONCILED`, `BACKUP_RETENTION_35_DAYS`, `OLD_TABLE_INTACT`, `DH13_CONDITIONS` | Owner 또는 지정된 운영자 | 5개 모두 근거와 함께 기록 | 하나라도 빠지면 중단 |
@@ -133,17 +134,15 @@
 | 표 전환 방식 (R8) | **방식 A(이름 전환)**: 허브 함수 환경 변수와 여러 루트의 표 ARN을 복원 표 이름으로 바꾼다. 운영 표는 그대로 둬서 감사 자료로 보존하고, 데이터를 옮기지 않으므로 되돌리기가 이름 설정을 되돌리는 것으로 끝난다 | 여러 루트를 함께 바꾸는 작업, 복원 표가 Terraform 밖에 남는 drift, 함수 새 버전 배포가 필요하다 |
 | 방식 B(되옮기기) | 채택하지 않는다. 운영 표를 비운 뒤 복사하는 파괴적 작업이고, 복사 도구에 쓰기 권한을 새로 줘야 한다. 복사 중 쓰기 손실 위험이 있다 | — |
 | 옛 표 TTL 끄는 방법 (R1) | Terraform의 `ttl` 블록(`document-hub/main.tf:111-114`)을 복원 기간 동안만 끄는 변경을 Owner가 승인하고, 끝난 뒤 되돌린다. 바깥에서 끄면 다음 plan이 되돌린다 | Terraform 변경이 한 번 더 필요하다 |
-| 복원 시점 기준 | 도구 상수 `MARK_DAYS=40`(`restore:33`, 복원 시점 검사 `restore:101`)과 계약 §10의 35일 기준이 다르다. 한 값으로 맞춘다. 추천: 계약 기준(35일)에 맞춰 도구 상수를 줄이는 변경을 따로 연다 | 복원 가능 시점이 짧아진다 |
-| 재삭제 도구의 SSM 읽기 | 복원 역할에 `ssm:GetParameter`를 **정확한 파라미터 5개 ARN**으로만 추가한다. 비밀값이 아니다(`WithDecryption=False`). 이 결정 전에는 도구가 연결 단계에서 멈춘다 | 역할 권한이 조금 늘어난다 |
+| 백업 기간과 표시 기간 | 복원 가능 시점은 PITR 백업 한도 35일이다. 지움 표시는 지운 시각 뒤 40일 남긴다(35일 + 복원 작업 여유 5일). 40일은 Owner 조건부 승인(DH-13) 상태라 활성화 전에 계약 §10.1의 조건 9개를 모두 확인해야 한다. 도구 상수 `MARK_DAYS=40`(`restore:33`)과 복원 시점 검사(`restore:101`)는 이 기준과 같다 | — (변경 없음, 조건 확인 대기) |
+| 재삭제 도구의 SSM 읽기 | 복원 역할에 `ssm:GetParameter`를 정확한 파라미터 5개 ARN으로만 넣었다(와일드카드·경로 조회·복호화·쓰기 없음). 삭제 역할은 건드리지 않았다 | 복원 역할의 권한이 SSM 조회 5개만큼 늘어난다 |
 | 허브 동시 실행 상한과 Identity 상한 | 허브가 Identity를 부르는 만큼 Identity 상한을 올린다. 올리지 않으면 로그인이 밀린다 | Identity 상한 증가 비용 |
-| 삭제 역할 권한 | `TransactWriteItems`가 삭제 역할 정책에 없다. 도구의 `transact_write_items` 호출이 거부될 수 있으니 IAM 시뮬레이션으로 먼저 확인한다 | 확인 작업 1회 |
-| 같은 계정의 넓은 호출 권한 | `mcp` 별칭을 부를 수 있는 넓은 권한의 주체를 정리하거나 SCP로 막는다. 아니면 다른 이용자의 계정을 지정할 수 있다 | 정리 작업 |
 | 별칭 소유권(§6) | 추천 A(릴리스 도구가 코드 버전과 별칭을 소유, Terraform은 `ignore_changes`) — PR 170 방향과 같다 | Terraform 되돌리기가 느려진다 |
 | 계약 발효·DH-13 조건 | 계약 발효와 DH-13의 세 조건(35일 대조 포함)을 확인한 뒤에만 R0를 시작한다 | 시작이 늦어진다 |
 
 ## 9. 실행하지 않은 것과 확인하지 못한 것
 
 - NOT_RUN: 실제 AWS Plan·Apply, PITR 복원, 재삭제 도구 실행(점검 포함), 표 전환, 서비스 열기, GitHub 설정, 배포 역할, 공개 경로 확인.
-- NOT_RUN: 복원 역할 정책이 실제 AWS에서 도구의 호출을 허용하는지(IAM 시뮬레이션). 조건 키(`dynamodb:Attributes`, `dynamodb:LeadingKeys`)가 Scan·TransactWriteItems에서 어떻게 평가되는지 확인하지 못했다.
-- 확인하지 못함: 같은 AWS 계정에서 `mcp` 별칭을 부를 수 있는 다른 주체, 백업 계획과 수동 백업의 보존 기간, 재삭제 도구가 들어 있는 platform-services 변경의 병합 상태.
+- NOT_RUN: 복원 역할 정책이 실제 AWS에서 도구의 호출을 허용하는지(IAM 시뮬레이션). 조건 키(`dynamodb:Attributes`, `dynamodb:LeadingKeys`)가 Scan·Query·PutItem에서 어떻게 평가되는지 확인하지 못했다.
+- 확인하지 못함: 백업 계획과 수동 백업의 보존 기간, 재삭제 도구가 들어 있는 platform-services 변경의 병합 상태. 보안 점검 세부는 공개 문서에 적지 않고 비공개 보안 기록에서 다룬다.
 - 시험: `terraform fmt`, `validate`, `test`(두 루트)는 이 변경에서 실행했다. 결과는 작업 보고에 적었다.

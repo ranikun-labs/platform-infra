@@ -105,16 +105,16 @@ locals {
         }
       },
       {
-        Sid      = "DocumentHubTransactionEnvelope"
-        Effect   = "Allow"
-        Action   = ["dynamodb:TransactWriteItems"]
-        Resource = [local.document_hub_restore_restored_arn, local.document_hub_restore_status_arn]
-      },
-      {
         Sid      = "AccountStatusReadAndCheck"
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
         Resource = [local.document_hub_restore_status_arn]
+      },
+      {
+        Sid      = "ToolConnectSsmParamRead"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/aws-account-id", "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/region", "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/identity-table", "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/account-status-table", "arn:aws:ssm:${local.region}:${local.acct}:parameter/dev/platform/devai-grant/handoff-table"]
       },
     ]
   }

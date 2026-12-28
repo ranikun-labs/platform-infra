@@ -150,16 +150,16 @@ run "exact_boundary" {
           }
         },
         {
-          Sid      = "DocumentHubTransactionEnvelope"
-          Effect   = "Allow"
-          Action   = ["dynamodb:TransactWriteItems"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check", "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
-        },
-        {
           Sid      = "AccountStatusReadAndCheck"
           Effect   = "Allow"
           Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+        },
+        {
+          Sid      = "ToolConnectSsmParamRead"
+          Effect   = "Allow"
+          Action   = ["ssm:GetParameter"]
+          Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/aws-account-id", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/region", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/identity-table", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/handoff-table"]
         },
       ]
     }))
@@ -243,4 +243,36 @@ run "refuses_the_status_table_name" {
   }
 
   expect_failures = [aws_iam_policy.document_hub_restore]
+}
+
+run "tool_policy_has_no_transaction_action" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_policy.document_hub_restore[0].policy, "TransactWriteItems") && !strcontains(aws_iam_policy.document_hub_restore[0].policy, "BatchWriteItem")
+    error_message = "The role names per-item actions only. TransactWriteItems is not an IAM action of this role."
+  }
+}
+
+run "tool_ssm_read_is_exact" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+  }
+
+  assert {
+    condition     = toset(flatten([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : s.Resource if s.Sid == "ToolConnectSsmParamRead"])) == toset(["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/aws-account-id", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/region", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/identity-table", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/handoff-table"]) && length([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : s if s.Sid == "ToolConnectSsmParamRead" && s.Action == ["ssm:GetParameter"]]) == 1
+    error_message = "The SSM read must be exactly the five tool parameters with ssm:GetParameter only."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_policy.document_hub_restore[0].policy, "kms:") && !strcontains(aws_iam_policy.document_hub_restore[0].policy, "ssm:Put") && !strcontains(aws_iam_policy.document_hub_restore[0].policy, "ssm:Describe") && !strcontains(aws_iam_policy.document_hub_restore[0].policy, "GetParametersByPath") && !strcontains(aws_iam_policy.document_hub_restore[0].policy, "ssm:GetParameters\"")
+    error_message = "No decryption, path read, describe or write on SSM."
+  }
 }
