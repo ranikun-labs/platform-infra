@@ -417,19 +417,19 @@ IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 �
 - 배포 도구도 Terraform도 이 별칭을 옮기지 않는다(`ignore_changes`). 자동으로 옮기는 주체가 없다.
 - `live`를 옮길 때마다 이 별칭도 옮길지 운영자가 확인한다. 옮기면 같은 버전으로 옮기고 허브 본인 확인을 1회 시험한다. 별칭 이동은 공통 인프라 담당, 시험은 제품 담당이다. 실행은 매번 Owner 승인을 받는다.
 - 허브를 열기 전에 담당을 정한다(미결정이면 열지 않는다).
-- 되돌릴 때는 허브 쓰기를 먼저 멈춘다. 이전 버전에 허브 확인 코드가 있을 때만 별칭도 되돌린다. 없으면 허브를 동시 실행 0으로 닫는다.
+- 되돌릴 때는 허브 쓰기를 먼저 멈춘다. 되돌릴 버전에 허브 확인 코드가 있고 `PLATFORM_IDENTITY_DOCUMENTHUBACCOUNTCHECK_ENABLED`가 `true`일 때만 별칭도 되돌린다. 없으면 허브를 동시 실행 0으로 닫는다.
 - 별칭은 손으로 만들지 않는다. 허브 확인 설정을 켜는 Terraform 적용에서 처음 만든다(12.8절 4번). 손으로 만들면 나중에 Terraform 생성과 충돌해 가져오기가 필요해진다.
 
 ### 12.8 Terraform 순서 (identity는 fix/RPL-633-identity-release-ownership에 넣었다)
 
 1. 문서 허브의 Terraform 계획을 먼저 머지한다(별도 작업).
-2. identity-lambda의 `ignore_changes`는 이 브랜치에 넣었다. 대상: `aws_lambda_function.identity`(`filename`, `s3_bucket`, `s3_key`, `source_code_hash`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 코드를 배포하지 않고 별칭을 옮기지 않는다. 환경 변수·메모리·역할·동시 실행은 계속 Terraform이 관리한다. `tests/release_ownership.tftest.hcl`이 코드 필드 무시와 환경·메모리 변경 계획을 확인한다. 별칭 무시는 mock 제공자로 확인할 수 없어 시험에 넣지 않았다(NOT_RUN).
+2. identity-lambda의 `ignore_changes`는 이 브랜치에 넣었다. 대상: `aws_lambda_function.identity`(`filename`, `s3_bucket`, `s3_key`, `source_code_hash`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 코드를 배포하지 않고 별칭을 옮기지 않는다. 환경 변수·메모리·역할·동시 실행은 계속 Terraform이 관리한다. `tests/release_ownership.tftest.hcl`이 코드 필드 무시와 환경·메모리 변경 계획을 확인한다. 별칭 무시는 두 블록에 설정이 있는지만 `tests/release_ownership.tftest.hcl`의 소스 검사로 확인한다. 실제 동작(AWS에서 apply가 별칭을 옮기지 않는지)은 NOT_RUN이다.
 3. 환경·메모리·역할을 바꾼 apply는 새 버전만 게시한다. `live`는 옛 설정을 계속 쓴다. 그래서 가입 닫기 같은 설정 변경은 `live` 이동 전에는 이용자에게 닿지 않는다. 배포 도구를 켜기 전의 반영 순서(Owner 승인):
    - a. `live` 버전과 RevisionId를 기록한다(`aws lambda get-alias --function-name <이름> --name live`).
    - b. apply한다. 새 버전만 게시되고 `live`는 옮겨지지 않는다.
-   - c. 새 버전과 옛 `live`의 CodeSha256이 같은지 확인한다. 다르면 중지하고 보고한다(코드가 바뀌었으므로 이동하지 않는다).
+   - c. 새 버전과 옛 `live`의 CodeSha256이 같은지 확인한다. 새 버전 번호는 `aws lambda list-versions-by-function --function-name <이름> --query 'Versions[].Version' --output text`에서 가장 큰 숫자다. CodeSha256은 `aws lambda get-function-configuration --function-name <이름> --qualifier <새 버전> --query CodeSha256 --output text`로 읽는다. `--query` 없이 실행하지 않는다(환경 변수 값이 출력된다). 다르면 이동하지 않고 중지한다(코드가 바뀌었다). 가입은 아직 열려 있으므로 마지막 수단의 승인을 이때 함께 요청한다(e2e 10절).
    - d. `aws lambda update-alias --function-name <이름> --name live --function-version <새 버전> --revision-id <a에서 기록한 값>`을 1회 실행한다.
-   - e. `live` 설정과 로그인을 확인한다. 실패하면 기록한 이전 버전과 RevisionId로 1회 되돌린다.
+   - e. `live` 설정과 로그인을 확인한다. 실패하면 `get-alias`로 현재 RevisionId를 다시 읽고, `live`가 방금 옮긴 새 버전을 가리키는지 확인한 뒤, 기록한 이전 버전으로 1회 되돌린다. 이동 전에 기록한 RevisionId는 이동 뒤에 쓸 수 없다. 되돌리면 가입이 다시 열릴 수 있으므로 e2e 10절의 마지막 수단을 함께 본다.
    - IAM이 함께 바뀌면 옛 권한을 둔 채 새 권한을 먼저 더하고, `live`를 옮긴 뒤 옛 권한을 뺀다.
 4. `document-hub` 별칭은 로그인 서버 배포(3번 d·e)를 끝내고, 새로 읽은 plan에서 코드와 `live` 변경이 0임을 확인한 뒤, 허브 확인 설정을 켜는 Terraform 적용에서 처음 만든다. 손으로 만들지 않는다.
    - 적용 전: 새로 읽은 plan에서 코드와 `live` 변경이 0이다. 게시될 코드는 입력 파일이 아니라 그때의 `$LATEST`이므로, `$LATEST`의 CodeSha256이 허브 확인을 포함한 빌드와 같은지 확인한다.
