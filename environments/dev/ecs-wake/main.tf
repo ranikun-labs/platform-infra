@@ -1,12 +1,17 @@
 # DEV wake Lambda: the Worker calls it when the upstream is unavailable, and it sets desiredCount=1 for the
 # gateway, core and one product service. No ALB. Nothing is created while ecs_wake_enabled is false.
 #
-# Auth: HMAC-SHA256 over "<X-Wake-Timestamp>.<raw body>" with the secret in Secrets Manager (value set out-of-band).
+# Auth: HMAC-SHA256 over "<X-Wake-Timestamp>.<raw body>" with the key set out-of-band. The key lives in Secrets Manager
+# (default) or, with hmac_secret_source = "ssm", in one SSM SecureString at /ranikun/dev/ecs-wake/hmac. Only the
+# selected store is read; a failed read rejects the request, never falls back.
 # Skew window 60 seconds. The function URL is auth NONE by design, so the HMAC check is the only gate; reserved
 # concurrency 2 caps abuse and cost.
 #
-# Permissions: ecs:DescribeServices and ecs:UpdateService on exactly four service ARNs, one GetSecretValue on the
-# one secret, and log writes to the one log group. An exact dev-boundary policy ARN is optional (DEV lean setup: null attaches none).
+# Permissions: ecs:DescribeServices and ecs:UpdateService on exactly four service ARNs, log writes to the one log
+# group, and one key read: GetSecretValue on the one secret (secretsmanager), or GetParameter on the one parameter
+# plus kms:Decrypt on the SSM key scoped by ViaService and encryption context (ssm). Only one key read is granted.
+# An exact dev-boundary policy ARN is optional (DEV lean setup: null attaches none). A boundary must also allow
+# ssm:GetParameter and kms:Decrypt when the ssm source is used (see README).
 
 locals {
   on   = var.ecs_wake_enabled ? 1 : 0
