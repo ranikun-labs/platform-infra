@@ -192,11 +192,11 @@ resource "aws_lambda_alias" "live" {
 
 숨은 비용: Terraform이 코드 드리프트를 더 이상 잡지 못한다. 현재 배포 상태의 근거는 S3 키, Lambda 버전 기록, 워크플로 로그로 옮겨간다. 감사 추적은 이 세 곳에서 확인해야 한다.
 
-### 8.1 문서 허브(RPL-633)의 소유권 충돌 (확인함, 해결하지 않음)
+### 8.1 문서 허브(RPL-633)의 소유권 충돌 (추천 A를 이 변경으로 적용해 해결)
 
-`environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경은 Terraform을 고치지 않았다(Owner 결정 대상).
+`environments/dev/document-hub/main.tf`에서 확인했다. Terraform은 두 별칭(`web`, `mcp`)의 버전을 `coalesce(var.<alias>_alias_version, 최신 게시 버전)`으로 관리하고, 함수 코드도 `s3_key`·`source_code_hash`로 관리한다. 릴리스 도구가 별칭을 옮기면 다음 `terraform plan`이 변수 값(없으면 최신 게시 버전)으로 되돌리려 한다. finance·carelog도 같은 충돌이며 8절이 이미 같은 결론을 낸다. 이번 변경으로 `ignore_changes`를 두어 Terraform이 별칭 버전과 함수 코드를 되돌리지 않게 했다(Owner 결정 대상이었던 추천 A).
 
-- 주석 주의: `environments/dev/document-hub/main.tf`의 주석은 두 별칭이 각자 되돌아간다고 쓰여 있다. 이 도구는 두 별칭을 함께 옮기고 함께 되돌린다. 소유권을 정할 때 그 주석도 함께 고친다(이번 변경은 Terraform 파일을 고치지 않았다).
+- 주석: `main.tf`의 별칭 주석은 "두 별칭이 각자 되돌아간다"에서 "릴리스 도구가 두 별칭을 함께 옮기고 함께 되돌린다"로 고쳤다. 도구는 두 별칭을 함께 옮기고 함께 되돌린다.
 
 추천 A: 릴리스 도구가 코드 버전과 두 별칭을 소유한다. Terraform은 별칭에 `ignore_changes = [function_version]`, 함수에 `ignore_changes = [s3_key, source_code_hash]`를 둔다. 되돌리기가 즉시 된다. 숨은 비용: `*_alias_version` 변수는 최초 생성 때만 의미가 있고, 현재 배포 상태의 근거는 S3 키·게시 버전·워크플로 로그로 옮겨간다.
 - 선택지 B: Terraform이 계속 소유하고 릴리스 도구는 쓰지 않는다. 버전 변경은 변수 PR과 apply로 한다. 되돌리기가 느려지고, 릴리스 경로에 plan 자격 증명이 들어간다.
