@@ -16,8 +16,8 @@ variable "document_hub_restore_table_name" {
   type        = string
   default     = null
   validation {
-    condition     = var.document_hub_restore_table_name == null || (can(regex("^[A-Za-z0-9_.-]{3,255}$", var.document_hub_restore_table_name)) && var.document_hub_restore_table_name != "dev-platform-document-hub")
-    error_message = "document_hub_restore_table_name must be one exact DynamoDB table name (3-255 letters, digits, _ . -) and must not be the live table name."
+    condition     = var.document_hub_restore_table_name == null || can(regex("^dev-platform-document-hub-restored-[a-z0-9-]{1,40}$", var.document_hub_restore_table_name))
+    error_message = "document_hub_restore_table_name must be dev-platform-document-hub-restored- followed by 1-40 lowercase letters, digits or hyphens. Other tables (live, status, identity, handoff, oauth) are refused by this format."
   }
 }
 

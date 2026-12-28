@@ -63,7 +63,7 @@ run "exact_role_and_boundary" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -89,7 +89,7 @@ run "exact_policy" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -116,13 +116,13 @@ run "exact_policy" {
           Sid      = "RestoredDocumentHubDescribe"
           Effect   = "Allow"
           Action   = ["dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive", "dynamodb:DescribeContinuousBackups"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
         },
         {
           Sid      = "RestoredDocumentHubScanDigest"
           Effect   = "Allow"
           Action   = ["dynamodb:Scan"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion"] }
             Null                        = { "dynamodb:Attributes" = "false" }
@@ -132,7 +132,7 @@ run "exact_policy" {
           Sid      = "RestoredDocumentHubQueryAccountRows"
           Effect   = "Allow"
           Action   = ["dynamodb:Query"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount"] }
@@ -143,7 +143,7 @@ run "exact_policy" {
           Sid      = "RestoredDocumentHubGetAccountRow"
           Effect   = "Allow"
           Action   = ["dynamodb:GetItem"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
             Null                      = { "dynamodb:LeadingKeys" = "false" }
@@ -153,7 +153,7 @@ run "exact_policy" {
           Sid      = "RestoredDocumentHubWriteAccountRows"
           Effect   = "Allow"
           Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
             StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
@@ -164,7 +164,7 @@ run "exact_policy" {
           Sid      = "RestoredDocumentHubDeleteAccountRows"
           Effect   = "Allow"
           Action   = ["dynamodb:DeleteItem"]
-          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
             StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
@@ -196,7 +196,7 @@ run "no_wildcard" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -216,7 +216,7 @@ run "live_and_status_are_not_written" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -239,7 +239,7 @@ run "needs_a_trusted_role" {
   variables {
     document_hub_restore_role_enabled             = true
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   expect_failures = [aws_iam_role.document_hub_restore]
@@ -251,7 +251,7 @@ run "needs_a_boundary" {
   variables {
     document_hub_restore_role_enabled     = true
     document_hub_restore_trusted_role_arn = "arn:aws:iam::111122223333:role/example-operator"
-    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name       = "dev-platform-document-hub-restored-check"
   }
 
   expect_failures = [aws_iam_role.document_hub_restore]
@@ -292,7 +292,7 @@ run "refuses_the_status_table_name" {
     document_hub_restore_table_name               = "dev-platform-account-status"
   }
 
-  expect_failures = [aws_iam_role.document_hub_restore]
+  expect_failures = [var.document_hub_restore_table_name]
 }
 
 run "refuses_a_wildcard_table_name" {
@@ -312,7 +312,7 @@ run "refuses_another_account_role" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::000000000000:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   expect_failures = [aws_iam_role.document_hub_restore]
@@ -345,7 +345,7 @@ run "tool_policy_has_no_transaction_action" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -361,7 +361,7 @@ run "tool_ssm_read_is_exact" {
     document_hub_restore_role_enabled             = true
     document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
     document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
-    document_hub_restore_table_name               = "dev-platform-document-hub-restore-check"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-check"
   }
 
   assert {
@@ -372,4 +372,95 @@ run "tool_ssm_read_is_exact" {
     condition     = !strcontains(aws_iam_role_policy.document_hub_restore[0].policy, "kms:") && !strcontains(aws_iam_role_policy.document_hub_restore[0].policy, "ssm:Put") && !strcontains(aws_iam_role_policy.document_hub_restore[0].policy, "ssm:Describe") && !strcontains(aws_iam_role_policy.document_hub_restore[0].policy, "GetParametersByPath") && !strcontains(aws_iam_role_policy.document_hub_restore[0].policy, "ssm:GetParameters\"")
     error_message = "No decryption, path read, describe or write on SSM."
   }
+}
+
+run "refuses_identity_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-identity"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_handoff_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-identity-handoff"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_oauth_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-oauth-state"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_account_status_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-account-status"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_empty_restored_suffix" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_suffix_with_upper_case" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-document-hub-restored-Check"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_a_name_outside_the_prefix" {
+  command = plan
+
+  variables {
+    document_hub_restore_role_enabled             = true
+    document_hub_restore_trusted_role_arn         = "arn:aws:iam::111122223333:role/example-operator"
+    document_hub_restore_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-document-hub-restore"
+    document_hub_restore_table_name               = "dev-platform-document-hub-copy"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
 }

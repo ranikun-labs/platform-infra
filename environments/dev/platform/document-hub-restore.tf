@@ -46,15 +46,16 @@ variable "document_hub_restore_permissions_boundary_arn" {
   }
 }
 
-# The exact name of the restored table (the point-in-time restore target). Not a pattern: one name, no wildcard. The live name is
-# refused here for the same value and again in the role precondition (the live name is not a variable, so validation cannot see it).
+# The exact name of the restored table (the point-in-time restore target). One name, no wildcard, and a fixed format: the prefix
+# dev-platform-document-hub-restored- plus 1-40 lowercase letters, digits or hyphens. The format keeps the role away from the live,
+# status, identity, handoff and oauth tables. The role precondition repeats the live and status refusal.
 variable "document_hub_restore_table_name" {
   description = "Exact name of the restored document hub table (one name, no wildcard). Required when the switch is on. Must differ from the live table name. Owner decision."
   type        = string
   default     = null
   validation {
-    condition     = var.document_hub_restore_table_name == null || (can(regex("^[A-Za-z0-9_.-]{3,255}$", var.document_hub_restore_table_name)) && var.document_hub_restore_table_name != "dev-platform-document-hub")
-    error_message = "document_hub_restore_table_name must be one exact DynamoDB table name (3-255 letters, digits, _ . -) and must not be the live table name."
+    condition     = var.document_hub_restore_table_name == null || can(regex("^dev-platform-document-hub-restored-[a-z0-9-]{1,40}$", var.document_hub_restore_table_name))
+    error_message = "document_hub_restore_table_name must be dev-platform-document-hub-restored- followed by 1-40 lowercase letters, digits or hyphens. Other tables (live, status, identity, handoff, oauth) are refused by this format."
   }
 }
 
