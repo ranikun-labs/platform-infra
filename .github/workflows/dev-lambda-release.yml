@@ -9,7 +9,7 @@ on:
   workflow_call:
     outputs:
       deploy_state:
-        description: Outcome of this run. deployed or already_deployed = live; any other value or empty = NOT deployed (superseded, skipped_db_migration, reverted, already_at_target, rolled_back, or the gate was off).
+        description: Outcome of this run. deployed or already_deployed = live (success). superseded and already_at_target = skipped (a newer commit descends from test_sha; nothing to do). blocked_db_migration, failed_manual_required (failure, no automatic revert), reverted and rolled_back = failure. Empty = nothing ran (gate off or refused before any write).
         value: ${{ jobs.release.outputs.deploy_state || jobs.rollback.outputs.deploy_state }}
     inputs:
       product:
@@ -47,6 +47,22 @@ on:
       db_applied_sha_ssm_parameter:
         description: SSM String parameter name (/...) that holds the confirmed applied DB SHA. Preferred. Read with the release role; a read failure blocks the release.
         default: ''
+        type: string
+      db_or_format_change:
+        description: 'true or false. Set true when the release changes the DB or a stored format (for example DynamoDB item shape). A failed check then stops for a person (no automatic revert). Changes found by migration_path_regex also stop the automatic revert.'
+        default: 'false'
+        type: string
+      route_api_id:
+        description: API Gateway HTTP API id that serves the product publicly. Required for identity, devai-oauth and devai-mcp; the release stops when the API does not call the alias.
+        default: ''
+        type: string
+      route_integration_id:
+        description: Integration id on that API whose IntegrationUri must end with function:<name>:live/invocations. Read-only check (apigatewayv2 get-integration).
+        default: ''
+        type: string
+      rollback_confirm_config_diff:
+        description: 'true or false. Rollback mode only. Needed when the target version configuration differs from the live version (explicit confirmation by a person).'
+        default: 'false'
         type: string
 
 permissions: {}
@@ -169,6 +185,9 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           EXPECTED_SHA256: ${{ inputs.artifact_sha256 }}
           ARTIFACT_BUCKET: ${{ vars.DEV_LAMBDA_ARTIFACT_BUCKET }}
+          DB_OR_FORMAT_CHANGE: ${{ inputs.db_or_format_change }}
+          ROUTE_API_ID: ${{ inputs.route_api_id }}
+          ROUTE_INTEGRATION_ID: ${{ inputs.route_integration_id }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: bash scripts/dev-lambda-release/release.sh
 
@@ -223,5 +242,6 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+          ROLLBACK_CONFIRM_CONFIG_DIFF: ${{ inputs.rollback_confirm_config_diff }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: bash scripts/dev-lambda-release/rollback.sh

@@ -41,9 +41,48 @@ resolve_product() {
       RELEASE_ALIASES="web mcp"
       # No database: the DB migration gate is declared off for this product (see db_gate), not switched off by an empty input.
       PRODUCT_HAS_DB="no"
+      ROUTE_REQUIRED="no"
+      ;;
+    identity)
+      # RPL-446 login Lambda. Moves only alias live: the document-hub alias (RPL-633) is not moved (see docs, Owner decision).
+      FUNCTION_NAME="ranikun-platform-dev-identity"
+      ALLOWED_REPO="ranikun-labs/platform-services"
+      RELEASE_ALIASES="live"
+      PRODUCT_HAS_DB="yes"
+      # The API must be verified to point at alias live before any write (route inputs, see route_check).
+      ROUTE_REQUIRED="yes"
+      ;;
+    devai-oauth)
+      # OAuth Lambda. Today the API integration targets the unqualified function ARN ($LATEST) and no alias exists.
+      FUNCTION_NAME="dev-platform-oauth"
+      ALLOWED_REPO="ranikun-labs/oh-my-ai"
+      RELEASE_ALIASES="live"
+      PRODUCT_HAS_DB="yes"
+      ROUTE_REQUIRED="yes"
+      ;;
+    devai-mcp)
+      # Public MCP Lambda. Same state as devai-oauth: the API integration targets $LATEST and no alias exists.
+      FUNCTION_NAME="dev-platform-mcp-resource"
+      ALLOWED_REPO="ranikun-labs/oh-my-ai"
+      RELEASE_ALIASES="live"
+      PRODUCT_HAS_DB="yes"
+      ROUTE_REQUIRED="yes"
       ;;
     *)
-      die "product is not on the allowlist (finance, carelog, document-hub)"
+      die "product is not on the allowlist (finance, carelog, document-hub, identity, devai-oauth, devai-mcp)"
+      ;;
+  esac
+  # Read-only public checks after the switch: METHOD|URL|expected HTTP code|body regex (empty = not checked).
+  # Only addresses found in the code (evidence in docs/dev-lambda-release.md 12절). No write request is sent.
+  PUBLIC_CHECKS=()
+  case "$1" in
+    devai-oauth)
+      # server/oauth/lambda-entry.mjs: oidc-provider serves AS metadata at this path.
+      PUBLIC_CHECKS=("GET|https://oauth.devai.ranikunlabs.com/.well-known/oauth-authorization-server|200|\"issuer\"")
+      ;;
+    devai-mcp)
+      # server/src/request-guard.mjs: POST /mcp without a token is denied with 401 before the app runs.
+      PUBLIC_CHECKS=("POST|https://mcp.devai.ranikunlabs.com/mcp|401|")
       ;;
   esac
 }
@@ -112,6 +151,12 @@ check_dev_tip() {
     || die "unable to read the current tip of dev (nothing deployed; fail closed)"
   [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || die "invalid tip response for dev (nothing deployed)"
   if [[ "$tip" != "$TEST_SHA" ]]; then
+    # Skip (superseded) only when the newer commit descends from the tested one. Anything else is a failure.
+    local status
+    status="$(gh api "repos/${CALLER_REPOSITORY}/compare/${TEST_SHA}...${tip}" --jq '.status' 2>/dev/null)" \
+      || die "unable to compare dev with test_sha (nothing deployed; fail closed)"
+    [[ "$status" == "ahead" ]] \
+      || die "dev moved to a commit that does not descend from test_sha (status $status); this is a failure, not a skip (nothing deployed)"
     SUPERSEDED_BY="$tip"
     return 10
   fi
@@ -309,4 +354,92 @@ print_alias_states() {
       echo "alias $a: version unknown (read failed)" >&2
     fi
   done
+}
+
+# ---- RPL-647 (2026-12-28): configuration fingerprint, route check, public checks, DB hold.
+
+# config_fp [qualifier]: prints hashes only: env-name hash, env-value hash, memory, timeout. Values never leave jq.
+config_fp() {
+  local qualifier="${1:-}" json names values mem timeout
+  local -a q=()
+  if [[ -n "$qualifier" ]]; then q=(--qualifier "$qualifier"); fi
+  json="$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" ${q[@]+"${q[@]}"} --output json 2>/dev/null)" \
+    || die "cannot read the configuration of ${qualifier:-\$LATEST} (nothing changed)"
+  names="$(jq -r '(.Environment.Variables // {}) | keys | sort | join(",")' <<<"$json" | sha256sum | cut -c1-16)" \
+    || die "cannot parse the configuration (nothing changed)"
+  values="$(jq -r '(.Environment.Variables // {}) | to_entries | sort_by(.key) | map(.key + "=" + .value) | join("\n")' <<<"$json" | sha256sum | cut -c1-16)" \
+    || die "cannot parse the configuration (nothing changed)"
+  mem="$(jq -r '.MemorySize' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
+  timeout="$(jq -r '.Timeout' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
+  runtime="$(jq -r '.Runtime // ""' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
+  handler="$(jq -r '.Handler // ""' <<<"$json")" || die "cannot parse the configuration (nothing changed)"
+  echo "names=$names values=$values memory=$mem timeout=$timeout runtime=$runtime handler=$handler"
+}
+
+# config_same LABEL_A FP_A LABEL_B FP_B: 0 when equal. Prints only the field names that differ, never values.
+config_same() {
+  [[ "$2" == "$4" ]] && return 0
+  local f
+  for f in names values memory timeout runtime handler; do
+    if [[ "$(tr ' ' '\n' <<<"$2" | grep "^$f=")" != "$(tr ' ' '\n' <<<"$4" | grep "^$f=")" ]]; then
+      echo "configuration differs between $1 and $3 in: $f" >&2
+    fi
+  done
+  return 1
+}
+
+# route_check: the public API must already call alias RELEASE_ALIASES of this function (read-only get-integration).
+# Required when ROUTE_REQUIRED=yes. A missing ROUTE_API_ID/ROUTE_INTEGRATION_ID, an unreadable integration or an
+# integration on the unqualified ARN ($LATEST) stops the release before any write.
+route_check() {
+  [[ "${ROUTE_REQUIRED:-no}" == "yes" ]] || return 0
+  [[ "${ROUTE_API_ID:-}" =~ ^[a-z0-9]{6,12}$ && "${ROUTE_INTEGRATION_ID:-}" =~ ^[a-z0-9]{6,12}$ ]] \
+    || die "route check not configured for $PRODUCT (route_api_id / route_integration_id): the public API may call \$LATEST, so a code update would go live at once (nothing changed)"
+  local uri
+  uri="$(aws apigatewayv2 get-integration --api-id "$ROUTE_API_ID" --integration-id "$ROUTE_INTEGRATION_ID" \
+      --query IntegrationUri --output text 2>/dev/null)" \
+    || die "cannot read the API integration (fail closed; nothing changed)"
+  [[ "$uri" == *"function:${FUNCTION_NAME}:${RELEASE_ALIASES}/invocations" ]] \
+    || die "the API integration does not call alias $RELEASE_ALIASES of $FUNCTION_NAME (it may call \$LATEST); nothing changed"
+  info "route check ok: the API integration calls alias $RELEASE_ALIASES"
+}
+
+# public_checks: read-only requests after the switch. PUBLIC_RESULT = passed | failed | none. Prints codes only, never bodies.
+public_checks() {
+  PUBLIC_RESULT="none"
+  if (( ${#PUBLIC_CHECKS[@]} == 0 )); then
+    info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed read-only address in the code)"
+    return 0
+  fi
+  local item method url code body_re got total=0 pass=0 host
+  for item in "${PUBLIC_CHECKS[@]}"; do
+    IFS='|' read -r method url code body_re <<<"$item"
+    total=$((total + 1))
+    if [[ "$method" == "POST" ]]; then
+      got="$(curl -sS --max-time 15 -o "$WORK/pc-body" -w '%{http_code}' -X POST \
+          -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$url" 2>/dev/null)" || got="error"
+    else
+      got="$(curl -sS --max-time 15 -o "$WORK/pc-body" -w '%{http_code}' "$url" 2>/dev/null)" || got="error"
+    fi
+    if [[ "$got" == "$code" ]] && { [[ -z "$body_re" ]] || grep -qE -- "$body_re" "$WORK/pc-body"; }; then
+      pass=$((pass + 1))
+    fi
+    host="${url#https://}"; host="${host%%/*}"
+    info "public check $total: $method $host (path checked) -> HTTP $got (expected $code)"
+  done
+  if (( pass == total )); then PUBLIC_RESULT="passed"; else PUBLIC_RESULT="failed"; fi
+}
+
+# db_hold_needed: 0 = hold (no automatic revert), 1 = automatic revert allowed.
+# Hold when the caller says the release changes DB or stored format, or when MIGRATION_PATH_REGEX matches a path changed
+# since the previous live commit. An unknown previous commit with the regex set holds too (fail closed).
+db_hold_needed() {
+  [[ "${DB_OR_FORMAT_CHANGE:-false}" == "true" ]] && return 0
+  [[ -z "${MIGRATION_PATH_REGEX:-}" ]] && return 1
+  [[ "${PREV_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  git -C "$REPO_DIR" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null || return 0
+  local changed rc=0
+  changed="$(git -C "$REPO_DIR" diff --name-only --no-renames "$PREV_COMMIT" "$TEST_SHA" 2>/dev/null)" || return 0
+  grep -E -- "$MIGRATION_PATH_REGEX" >/dev/null <<<"$changed" || rc=$?
+  (( rc == 0 ))
 }
