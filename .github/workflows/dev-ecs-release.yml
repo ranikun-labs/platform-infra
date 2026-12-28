@@ -47,7 +47,7 @@ on:
         description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
         value: ${{ jobs.deploy.outputs.deploy_mode }}
       deploy_outcome:
-        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant, starts on next wake), woken_unverified (woken during release, not verified), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed). Added in RPL-249; deploy_mode keeps its values."
+        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant, starts on next wake), woken_unverified (woken during release, not verified), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed), cancelled (publish or deploy was cancelled, not failed), unknown (deploy succeeded but reported no reason; the outcome job fails). Added in RPL-249; deploy_mode keeps its values."
         value: ${{ jobs.outcome.outputs.deploy_outcome }}
 
 permissions:
