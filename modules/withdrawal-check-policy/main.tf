@@ -1,5 +1,6 @@
 # Permission statements of the withdrawal check. Exact: no write, no delete, no table administration, no other table or parameter.
-#   account-status table  dynamodb:Scan, projection accountId, accountStatus, withdrawnAt (key is accountId). No dynamodb:Select condition:
+#   account-status table  dynamodb:Scan, projection accountId, accountStatus, withdrawnAt (key is accountId). Null dynamodb:Attributes = false
+#                         makes a scan without a projection fail. No dynamodb:Select condition:
 #                         the tool does not send Select with Scan, so a Select condition would refuse every scan.
 #   document hub table    dynamodb:DescribeTable (shape check), dynamodb:Query with projection pk, sk, type, schemaVersion, status
 #                         on partitions ACCT#* and RL#* only (the account id is known only at run time; the wildcard is the only one).
@@ -17,11 +18,14 @@ locals {
 
   read_statements = [
     {
-      Sid       = "AccountStatusScanProjection"
-      Effect    = "Allow"
-      Action    = ["dynamodb:Scan"]
-      Resource  = [local.status_arn]
-      Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] } }
+      Sid      = "AccountStatusScanProjection"
+      Effect   = "Allow"
+      Action   = ["dynamodb:Scan"]
+      Resource = [local.status_arn]
+      Condition = {
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }
+        "Null"                      = { "dynamodb:Attributes" = "false" } # a request without a projection is refused
+      }
     },
     {
       Sid      = "DocumentHubDescribe"
@@ -36,6 +40,7 @@ locals {
       Resource = [local.hub_arn]
       Condition = {
         "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
+        "Null"                      = { "dynamodb:Attributes" = "false" } # a request without a projection is refused
         "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
       }
     },

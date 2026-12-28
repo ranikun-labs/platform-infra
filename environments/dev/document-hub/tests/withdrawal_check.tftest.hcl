@@ -2,6 +2,7 @@
 mock_provider "aws" {}
 
 variables {
+  document_hub_enabled                                = true
   aws_account_id                                      = "111122223333"
   max_write_request_units                             = 100
   max_read_request_units                              = 50
@@ -88,9 +89,9 @@ run "enabled_without_schedule" {
   }
   assert {
     condition = jsondecode(output.withdrawal_check_summary.read_policy).Statement == [
-      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] } } },
+      { Sid = "AccountStatusScanProjection", Effect = "Allow", Action = ["dynamodb:Scan"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }, Null = { "dynamodb:Attributes" = "false" } } },
       { Sid = "DocumentHubDescribe", Effect = "Allow", Action = ["dynamodb:DescribeTable"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"] },
-      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
+      { Sid = "DocumentHubQueryProjection", Effect = "Allow", Action = ["dynamodb:Query"], Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"], Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }, Null = { "dynamodb:Attributes" = "false" }, "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] } } },
       { Sid = "DevAiGrantStatusTableName", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table"] },
     ]
     error_message = "Read grant must be exactly these four statements: no write, no other table, no other parameter."
@@ -139,8 +140,8 @@ run "enabled_with_schedule" {
     error_message = "The scheduler role may invoke this one function and nothing else."
   }
   assert {
-    condition     = length(output.withdrawal_check_summary.alarms) == 5 && output.withdrawal_check_summary.alarms["completed-missing"].metric == "WithdrawalCheckCompleted" && output.withdrawal_check_summary.alarms["completed-missing"].missing == "breaching" && output.withdrawal_check_summary.alarms["completed-missing"].statistic == "Sum" && output.withdrawal_check_summary.alarms["completed-missing"].period == 86400 && output.withdrawal_check_summary.alarms["completed-missing"].operator == "LessThanThreshold"
-    error_message = "Missing Completed must alarm: Sum below 1 over one UTC day, missing data counts as breaching."
+    condition     = length(output.withdrawal_check_summary.alarms) == 5 && output.withdrawal_check_summary.alarms["completed-missing"].metric == "WithdrawalCheckCompleted" && output.withdrawal_check_summary.alarms["completed-missing"].missing == "breaching" && output.withdrawal_check_summary.alarms["completed-missing"].statistic == "Sum" && output.withdrawal_check_summary.alarms["completed-missing"].period == 3600 && output.withdrawal_check_summary.alarms["completed-missing"].evaluation_periods == 26 && output.withdrawal_check_summary.alarms["completed-missing"].operator == "LessThanThreshold"
+    error_message = "Missing Completed must alarm: Sum below 1 in every hour of 26 hours, missing data counts as breaching."
   }
 }
 
@@ -245,5 +246,42 @@ run "no_write_action" {
       toset(["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems", "dynamodb:ConditionCheckItem", "dynamodb:CreateTable", "dynamodb:DeleteTable", "dynamodb:UpdateTable", "dynamodb:PutItem", "lambda:*", "ssm:PutParameter", "iam:*"])
     )) == 0
     error_message = "The read grant must contain no write, table admin, Lambda or IAM action."
+  }
+}
+
+# ---- Review (RPL-633, MAJOR): every attribute-limited statement must also refuse a request without a projection.
+run "every_attribute_condition_has_null_guard" {
+  command = plan
+
+  variables {
+    withdrawal_check_enabled          = true
+    withdrawal_check_schedule_enabled = true
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(output.withdrawal_check_summary.read_policy).Statement : s if strcontains(jsonencode(s), "dynamodb:Attributes")]) == 2 && length([for s in jsondecode(output.withdrawal_check_summary.read_policy).Statement : s if strcontains(jsonencode(s), "dynamodb:Attributes") && try(s.Condition.Null["dynamodb:Attributes"], "") != "false"]) == 0
+    error_message = "Each dynamodb:Attributes statement needs Null dynamodb:Attributes = false, or a scan or query without a projection passes."
+  }
+}
+
+# ---- Review (RPL-633, MAJOR): the function cannot be on without the hub table, and without an alert topic.
+run "function_refused_without_hub_switch" {
+  command         = plan
+  expect_failures = [var.withdrawal_check_enabled]
+
+  variables {
+    withdrawal_check_enabled = true
+    document_hub_enabled     = false
+  }
+}
+
+run "function_refused_without_alert_topic" {
+  command         = plan
+  expect_failures = [var.withdrawal_check_enabled, check.alarms_reach_someone]
+
+  variables {
+    withdrawal_check_enabled = true
+    document_hub_enabled     = true
+    alarm_topic_arns         = []
   }
 }
