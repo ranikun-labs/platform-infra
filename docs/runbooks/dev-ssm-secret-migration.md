@@ -2,14 +2,14 @@
 
 ## 목적
 
-DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반 비밀값을 Secrets Manager에서 SSM Parameter Store Standard로 옮긴다. 옮긴 뒤 AWS가 관리하는 Aurora 관리자 비밀 1개만 Secrets Manager에 남긴다. 목표는 Secrets Manager 비밀 보관료(비밀 1개당 월 약 0.40달러)를 줄이는 것이다.
+DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반 비밀값을 Secrets Manager에서 SSM Parameter Store Standard로 옮긴다. 이번 이전 뒤에도 아래 표에서 유지로 표시한 비밀은 Secrets Manager에 남는다. 목표는 Secrets Manager 비밀 보관료(비밀 1개당 월 약 0.40달러)를 줄이는 것이다.
 
-이 런북은 적용 절차만 다룬다. Terraform은 비밀값을 만들거나 읽지 않는다. 값은 Owner가 AWS 콘솔이나 CLI로 직접 넣는다.
+이 런북은 적용 절차만 다룬다. Terraform은 비밀값을 만들거나 읽지 않는다. 값은 Owner가 `scripts/dev-ssm-secret-copy.sh`로 직접 옮긴다. 이 도구는 값을 화면에 내지 않는다.
 
 ## 원칙
 
 - 파라미터 종류는 반드시 SecureString이다. String이나 StringList로 만들지 않는다.
-- 파라미터 이름은 `/`로 시작한다. 예: `/ranikun/dev/shared/<이름>`, `/ranikun/dev/<서비스>/<이름>`.
+- 파라미터 이름은 `/`로 시작한다. 예: `/ranikun/dev/shared/<이름>`, `/ranikun/dev/<서비스>/<이름>`. 서비스는 gateway, core, carelog, finance만 쓴다.
 - 값을 옮기는 동안 값 자체를 바꾸지 않는다(회전하지 않는다). 옮김과 회전을 한 번에 하지 않는다.
 - 값은 명령줄 인자, 채팅, PR, 이슈, Terraform state, 셸 기록에 남기지 않는다.
 - 값이 같다는 확인을 통과한 뒤에만 참조를 바꾼다. 값을 바꾸지 않으므로 순서는 로그인에 영향을 주지 않는다.
@@ -37,7 +37,7 @@ DEV ECS 서비스 4개(gateway, core, carelog-api, finance-api)가 읽는 일반
 | 7 | `carelog/enrollment-tls/server-bundle` | carelog-api의 tls-proxy 컨테이너(3) | 3 (Carelog). 크기 확인 필요(아래 참고) | 0.40달러 |
 | 8 | `finance/trusted-context` | finance-api(2), gateway(5) | 5 (Gateway·공용) | 0.40달러 |
 | 9 | `cloudflare/tunnel-token` | gateway의 cloudflared 컨테이너(5) | 5 (Gateway·공용) | 0.40달러 |
-| 10 | `finance/db-runtime` | finance-api 작업 정의 5(등록만 되고 서비스는 가리키지 않음), release 작업 `finance-runtime-db-role`(`:48-53`, Secrets Manager 주소만 받는다) | 옛 비밀 유지. 등록 리비전 정리와 release 작업의 주소 전환 후에만 예약한다 | 0달러 (이번 이전에서는 줄지 않음) |
+| 10 | `finance/db-runtime` | finance-api 작업 정의 5(등록만 되고 서비스는 가리키지 않음), release 작업 `finance-runtime-db-role`(`:48-53`, Secrets Manager 주소만 받는다) | 옛 비밀 유지. Finance 서비스가 SSM으로 옮겨진 뒤, 등록 리비전 정리와 release 작업의 주소 전환까지 끝나야 예약한다 | 0달러 (이번 이전에서는 줄지 않음) |
 | 11 | `carelog/migrate-db` | carelog migrate 작업(일회성 release 작업, ECS 서비스 아님) | 별도 release 작업 전환 후(3 Carelog 범위 밖, Owner 확인) | 0.40달러 |
 
 - 비용은 비밀 1개가 삭제 예약까지 끝난 뒤에만 줄어든다. 삭제 예약 기간(최소 7일)에도 보관료가 나간다.
@@ -51,41 +51,61 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 1. 조사: 계정 안에서 다음 액션 권한을 가진 역할과 사용자를 모두 찾는다(IAM 정책 목록과 정책 시뮬레이션). 대상 액션은 `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath`, `ssm:GetParameterHistory`와 `ssm:Get*` 전체다. 필요한 실행 역할은 조사 결과에서 제외한다.
 2. 거부 적용: 1에서 찾은 주체 중 이 경로를 읽을 필요가 없는 주체에 대해 `parameter/ranikun/dev/*` 자원의 위 액션을 명시적 거부(Deny)로 적용하고, 정책 시뮬레이션으로 적용됐는지 확인한다. 필요한 실행 역할은 거부 대상에서 제외한다.
    - `GetParametersByPath`의 자원 단위(경로 ARN인지 파라미터 ARN인지)는 이 세션에서 확인하지 못했다(UNKNOWN). 확인 전에는 경로 전체와 파라미터 ARN 두 형태를 모두 거부 대상에 넣는다.
-3. 전용 키: 2를 확인할 수 없으면 고객 관리형 KMS 키를 쓴다. 키 정책은 해당 실행 역할과 Owner만 허용하고, 키 ARN은 서비스의 `execution_kms_key_arns`에 넣는다. 전용 키가 적용됐는지 확인한다.
+3. 전용 키: 2를 확인할 수 없으면 고객 관리형 KMS 키를 쓴다. 키 정책은 해당 실행 역할과 Owner만 허용하고, 키 ARN은 서비스의 `execution_kms_key_arns`에 넣는다. 값을 옮길 때 `--kms-key-id <키 ID>`를 반드시 준다. 빠뜨리면 기본 키로 저장된다. 여기서는 키 정책이 적용됐는지 확인하고, 옮긴 뒤에는 파라미터의 키 ID가 전용 키인지 확인한다(`describe-parameters`는 값을 보여주지 않는다).
 
 - 추천: 기본 키 + 읽기 주체 정리(2). 추가 비용이 없다.
 - 고객 관리형 키(3): 키당 월 요금이 든다. 제시된 값은 1달러/월이며 공식 가격 페이지 확인은 UNKNOWN이다. 읽기 주체를 정리할 수 없을 때만 쓴다.
-- 멈출 조건: 조사 완료만으로는 통과하지 않는다. (1 조사 완료 그리고 2 불필요한 주체의 거부 적용 확인) 또는 (1 조사 완료 그리고 3 전용 키 적용 확인) 둘 중 하나가 확인되기 전에는 값을 넣지 않는다.
+- 멈출 조건: 조사 완료만으로는 통과하지 않는다. (1 조사 완료 그리고 2 불필요한 주체의 거부 적용 확인) 또는 (1 조사 완료 그리고 3 전용 키 적용 확인) 둘 중 하나가 확인되기 전에는 값을 넣지 않는다. 도구의 `--readers-confirmed`는 이 확인을 마쳤다는 표시다. 도구가 대신 조사하지는 않는다.
 - 되돌리기: 해당 없음(값을 넣기 전이다).
 
 ## 크기 확인 (SSM Standard 값은 1개당 4KB까지)
 
 - `carelog/enrollment-tls/server-bundle`은 인증서와 키 묶음이라 4KB를 넘을 수 있다.
-- 길이만 확인한다. 값을 출력하지 않고, 셸 기록을 끈 상태에서 길이만 계산한다.
+- 따로 재지 않아도 된다. `copy`가 쓰기 전에 크기를 재고, 4096바이트를 넘으면 크기만 알리고 아무것도 쓰지 않는다.
 - 4KB를 넘으면 Owner가 고른다: 인증서와 키를 파라미터 둘로 나누고 tls-proxy 설정을 바꾸거나, 이 비밀만 Secrets Manager에 남긴다(그러면 보관료는 남는다).
 
-## 값 비교 방법 (값을 출력하지 않는다)
+## 값 옮기기와 비교 (값을 출력하지 않는다)
 
-- JSON 키로 읽는 비밀은 해당 키만 꺼내서 비교한다. 나머지 키는 비교하지 않는다.
-- 값은 파이프로만 흘린다. 명령줄 인자, 환경 변수, 일반 파일에 두지 않는다.
-- 비교 형태(값과 해시는 화면, PR, 채팅, 기록에 남기지 않는다. 결과는 "같음" 또는 "다름"만 출력한다):
-  - 옛 쪽: `aws secretsmanager get-secret-value --secret-id <옛 이름> --query SecretString --output text | jq -j .<키> | sha256sum`
-  - 새 쪽: `aws ssm get-parameter --with-decryption --name <새 이름> --query Parameter.Value --output text | sha256sum`
-  - 두 해시를 비교해 "같음" 또는 "다름"만 낸다. JSON 키가 없는 비밀은 `jq` 단계를 뺀다.
-- 입력(a 단계): `file:///dev/stdin`은 조정자가 aws CLI 2.44.7에서 가짜 값과 로컬 주소로 확인했다. 표준 입력의 내용이 그대로 Value가 된다. 끝 줄바꿈도 값에 들어가므로 줄바꿈 없이 넘긴다(`printf '%s'` 또는 `jq -j`).
-  - 옛 비밀에서 새 파라미터로 바로 흘리는 예(사람이 값을 보지 않는다): `aws secretsmanager get-secret-value --secret-id <옛 이름> --query SecretString --output text | jq -j .<키> | aws ssm put-parameter --type SecureString --name <새 이름> --value file:///dev/stdin --overwrite=false`
-  - 실제 AWS 호출은 이 세션에서 하지 않았다(NOT_RUN). 위 동작은 로컬 확인 결과다.
-- 임시 파일이 꼭 필요할 때만: `umask 077`로 `/dev/shm` 아래에 만들고, 값을 넣은 뒤 바로 지운다. 어떤 방식이든 값을 명령 인자로 넘기지 않는다.
-- 줄바꿈 차이로 해시가 달라질 수 있다. 달라지면 값이 다른지 먼저 의심하지 말고, 두 쪽의 출력 형식(끝 줄바꿈 포함 여부)을 맞춰 다시 비교한다. 형식을 맞춰도 다르면 멈춘다.
+`aws` 명령을 직접 이어 붙이지 않고 `scripts/dev-ssm-secret-copy.sh`만 쓴다. 직접 이어 붙이면 양쪽 읽기가 모두 실패해도 "같음"이 나오거나, 없는 JSON 키가 `null`로 저장될 수 있다.
+
+```bash
+# 기대 계정 번호는 실행자가 준다. 저장소에 적지 않는다.
+export DEV_AWS_ACCOUNT_ID=<DEV 계정 번호>
+
+# 옮기기: 저장한 뒤 자동으로 비교한다
+scripts/dev-ssm-secret-copy.sh copy --old ranikun/dev/<옛 이름> --new /ranikun/dev/<서비스 또는 shared>/<새 이름> --json-key <키> --readers-confirmed
+
+# 전용 키를 선택했으면 키 ID를 함께 준다
+scripts/dev-ssm-secret-copy.sh copy --old ranikun/dev/<옛 이름> --new /ranikun/dev/<서비스 또는 shared>/<새 이름> --json-key <키> --kms-key-id <키 ID> --readers-confirmed
+
+# 비교만 다시 하기
+scripts/dev-ssm-secret-copy.sh compare --old ranikun/dev/<옛 이름> --new /ranikun/dev/<서비스 또는 shared>/<새 이름> --json-key <키>
+```
+
+- JSON 키로 읽는 비밀은 키마다 한 번씩 실행한다. JSON 키 없이 통째로 읽는 비밀은 `--json-key`를 뺀다.
+- 결과와 종료 코드:
+
+| 종료 코드 | 화면 | 뜻 | 다음 행동 |
+| --- | --- | --- | --- |
+| 0 | 같음 | 양쪽을 모두 읽었고 값이 정확히 같다 | 다음 단계로 간다 |
+| 1 | 다름 | 양쪽을 모두 읽었고 값이 다르다 | 멈춘다 |
+| 2 | (거부 이유) | 이름, 계정, 확인 표시, 크기 등이 맞지 않아 쓰지 않았다 | 이유를 고친다 |
+| 3 | 확인 실패 | 한쪽이라도 읽지 못했거나, 키가 없거나, 빈 값이다. "같음"이 아니다 | 권한과 이름을 확인한다. "아무것도 쓰지 않았다"가 나왔으면 `copy`를, 그 밖에는 `compare`를 다시 한다 |
+| 4 | (쓰기 실패 이유) | 이미 있는 이름이거나, 저장됐는지 알 수 없다 | `compare`로 확인한다 |
+
+- 도구가 막는 것: 허용 경로 밖 이름, 공용 DB 관리자 비밀, 기대와 다른 계정, 문자열이 아닌 값, 4096바이트 초과, CR(윈도 줄바꿈)이 있는 값, 이미 있는 이름 덮어쓰기, `set -x`, aws CLI의 `cli_history` 기록.
+- 도구가 막지 못하는 것: 관리자 비밀의 내용이 다른 이름의 비밀에 들어 있는 경우. 이름으로만 판단한다.
+- 끝 줄바꿈도 값의 일부로 그대로 옮기고 비교한다.
 - 이전 중 값 교체 금지: 비교가 맞지 않는다고 값을 새로 발급하거나 회전하지 않는다.
+- 도구는 가짜 `aws`로만 시험했다(`scripts/tests/test_dev_ssm_secret_copy.py`). 실제 AWS에서는 아직 실행하지 않았다(NOT_RUN).
 
 ## 단계 (RPL-636 0~7)
 
 각 단계 안의 서비스 절차는 아래 공통 절차 a~h를 따른다. 공통 절차에 멈출 조건과 되돌리기를 붙였다. 한 번에 한 서비스만 바꾼다.
 
 ### 공통 절차 (서비스마다 반복)
-- a. 값 입력: Owner가 SecureString 파라미터를 직접 넣는다(위 원칙과 읽기 주체 조사를 먼저 통과한 뒤). 멈출 조건: 이름이 허용 경로 밖이다. 같은 이름의 파라미터가 있고 값이 다르다(덮어쓰지 않는다). 되돌리기: 새 파라미터를 지운다. 옛 비밀은 그대로다.
-- b. 값 비교: 위 값 비교 방법으로 해시가 같은지 본다. 멈출 조건: 해시가 다르다. 되돌리기: 다른 쪽 값을 맞춘다. 서비스 설정은 아직 바뀌지 않았다.
+- a. 값 옮기기: 위 원칙과 읽기 주체 조사를 먼저 통과한 뒤 Owner가 도구의 `copy`를 실행한다. 멈출 조건: 종료 코드가 0이 아니다. 같은 이름이 이미 있으면(4) `compare`를 실행하고, "같음"일 때만 이어 간다. 덮어쓰지 않는다. 되돌리기: 이번에 새로 만든 파라미터만 지운다. 옛 비밀은 그대로다.
+- b. 값 비교: d 단계 직전에 도구의 `compare`를 다시 실행한다. 멈출 조건: "같음"(종료 코드 0)이 아니다. "확인 실패"도 멈춘다. 되돌리기: 이번에 새로 만든 파라미터를 지우고 a부터 다시 한다. 옛 비밀은 고치지 않는다. 서비스 설정은 아직 바뀌지 않았다.
 - c. 권한 상한 확인: 실행 역할 정책(`modules/ecs-service`)은 목록에 있는 ARN에만 `ssm:GetParameters`를 준다. 실행 역할 상한이 이를 막으면 기동이 실패한다. 멈출 조건: 상한 정책 본문을 확인할 수 없다. 되돌리기: 해당 없음(확인 단계다).
 - d. 서비스 설정 전환: `secrets` 값을 옛 Secrets Manager 주소에서 SSM 주소로 바꾸고, 같은 PR에서 실행 역할 목록(`execution_secret_arns`)에도 같은 주소를 넣는다. JSON 키 접미사가 있던 참조는 키마다 파라미터를 따로 만든다. 멈출 조건: plan에 서비스 설정 외의 변화가 있다. 되돌리기: 옛 주소로 되돌리고 새 배포를 낸다. 옛 주소 형식은 모듈이 계속 받는다.
 - e. 기동 확인: 서버를 켜서 정상 시작, 헬스 체크, 로그인과 인증(토큰 발급과 검증)을 확인한다. 멈출 조건: 기동 실패, 권한 거부 로그, 인증 실패. 되돌리기: d와 같다.
@@ -112,7 +132,7 @@ SecureString 값은 기본 키(AWS 관리형 `aws/ssm`)로 암호화하면 계�
 - 사용처가 모두 없어지기 전에는 `shared-db-admin`을 Secrets Manager에 유지한다.
 - 공통 절차 a~h는 finance-api의 #8 `finance/trusted-context` 전환에 적용한다(단계 5의 gateway 전환까지 끝나야 옛 비밀을 지운다).
 - finance 상한: `environments/dev/finance-bootstrap/main.tf:71-76`에 `ssm:GetParameters` 문장이 있다(PR 152, 기본 빈 목록). dev 브랜치에 병합되어 있다. 라이브 상한에 적용되었는지는 확인 필요(UNKNOWN). 적용 여부를 확인하기 전에는 finance에 SSM 주소를 넣지 않는다.
-- 등록만 된 작업 정의 5(#10 `finance/db-runtime`)는 리비전을 정리하고, release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`)이 옛 주소를 받지 않게 한 뒤에만 옛 비밀을 예약한다.
+- #10 `finance/db-runtime`은 RPL-343이 끝나면 Finance 서비스가 실제로 쓰는 비밀이 된다. 그래서 Finance 서비스가 SSM으로 옮겨진 뒤, 옛 주소를 가리키는 작업 정의 리비전(지금은 등록만 된 5)을 정리하고, release 작업 `finance-runtime-db-role`(`environments/dev/release/platform/finance-runtime-db-role.tf:48-53`)이 옛 주소를 받지 않게 한 뒤에만 옛 비밀을 예약한다.
 
 ### 3. Carelog
 - 공통 절차 a~h를 carelog-api에 적용한다. 대상 비밀은 #1, #3, #4, #5, #6, #7이다. #2 `shared-db-admin`은 여기서 옮기지 않는다. 단, #7 `server-bundle`은 크기 확인이 끝나야 한다.
