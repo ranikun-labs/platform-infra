@@ -408,7 +408,11 @@ A안(Owner 결정, RPL-499): dev 브랜치는 Owner가 GitHub UI에서 직접 �
 - 중단 조건: wait_timer 변경이 보이면 apply를 승인하지 않고 중단해 Owner가 확인한다. 이 PR은 wait_timer를 코드로 관리하지 않으므로 변경이 보이면 이상 신호다.
 - 근거(Owner 화면 확인, 2026-12-28): finance-harness-be의 `dev-finance-deploy` 허용 브랜치는 `dev`만이다. 이전 코드는 `main`도 허용하고, 정책 ID 67525321을 가져오기 목록에 두었다. 이 PR은 `main` 허용 항목과 그 ID 입력을 뺐다. dev 정책(70129395)과 publish 값은 그대로다.
 - 확인할 점: 화면에서 `main`이 이미 없다면 이 변경은 맞다. 화면에 `main`이 아직 있다면 Owner가 먼저 그 정책을 GitHub에서 지운 뒤 승인한다. 코드만 바꿔서는 live 정책이 지워지지 않는다.
-- 중단 조건(finance 정책): 옛 `main` 정책이 state와 GitHub에 둘 다 있을 때만 중단한다. 이때 코드에서 주소가 사라져 plan이 `prevent_destroy`로 실패한다. 옛 `main` 정책이 state에만 있고 GitHub에는 없으면 변경 0이 정상이다. dev 정책 ID가 바뀌었거나 publish 값이 다르면 create나 import가 실패로 나온다. 어느 경우든 승인하지 않고 멈춘다.
+- 중단 조건(finance 정책): 아래 중 하나면 승인하지 않고 멈춘다.
+  - (1) 옛 `main` 정책이 state와 GitHub에 둘 다 있다: plan이 `prevent_destroy`로 실패한다.
+  - (2) GitHub에만 있다: plan에는 나오지 않으므로 화면에서 확인하고, Owner가 먼저 지운다.
+  - (3) dev 정책 ID나 publish 값이 다르다: create가 보이거나 import가 실패한다.
+- 멈추지 않는 경우: 옛 `main` 정책이 state에만 있고 GitHub에 없으면 이 정책의 변경은 0이며 정상이다.
 - 기대 계획은 그대로다: import+update 1(`ai-review`), create 1(`ai-review` dev 정책), 삭제·교체 0, 다른 저장소 0.
 - 근거(코드): `variables.tf`의 `oh-my-ai.managed_environment_protection["ai-review"]`(reviewer 133094660, prevent_self_review false, can_admins_bypass false), `environment_branches["ai-review"] = ["dev"]`. 모듈 `managed_deployment_policies`는 관리 대상 environment의 정책을 ID 없이 만든다.
 - 요약 표 변경(RPL-541): 가져오기 행은 이전에 import만 셌고 제자리 변경이 가려졌다. 이제 `import+update`로 따로 센다(`.github/scripts/settings_plan_summary.sh`, 시험 `test_settings_plan_summary_import.py`).
