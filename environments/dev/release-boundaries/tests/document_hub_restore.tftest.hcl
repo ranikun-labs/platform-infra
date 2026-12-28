@@ -87,7 +87,7 @@ run "exact_boundary" {
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
           Condition = {
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status"] }
-            StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+            StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
             Null                        = { "dynamodb:Attributes" = "false" }
           }
         },
@@ -104,7 +104,7 @@ run "exact_boundary" {
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion", "status"] }
-            StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+            StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
             Null                        = { "dynamodb:Attributes" = "false" }
           }
         },
@@ -116,7 +116,7 @@ run "exact_boundary" {
           Condition = {
             "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
             "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount", "version"] }
-            StringEqualsIfExists        = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+            StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
             Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
           }
         },
