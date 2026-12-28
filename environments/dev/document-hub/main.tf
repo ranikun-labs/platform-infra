@@ -191,8 +191,12 @@ resource "aws_lambda_function" "document_hub" {
   s3_key           = var.lambda_s3_key
   source_code_hash = var.lambda_source_code_hash
 
-  snap_start {
-    apply_on = var.snap_start_enabled ? "PublishedVersions" : "None"
+  # Off = no block at all. A block with apply_on "None" is a no-op the provider still reports as a change on every plan (RPL-633).
+  dynamic "snap_start" {
+    for_each = var.snap_start_enabled ? [1] : []
+    content {
+      apply_on = "PublishedVersions"
+    }
   }
 
   environment {

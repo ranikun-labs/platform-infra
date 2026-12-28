@@ -116,7 +116,7 @@ run "table_and_function" {
     error_message = "Aliases must be exactly web and mcp, each with its own version."
   }
   assert {
-    condition     = aws_lambda_function.document_hub[0].runtime == "java21" && aws_lambda_function.document_hub[0].publish && aws_lambda_function.document_hub[0].reserved_concurrent_executions == 5 && aws_lambda_function.document_hub[0].snap_start[0].apply_on == "None" && length(aws_lambda_function.document_hub[0].vpc_config) == 0
+    condition     = aws_lambda_function.document_hub[0].runtime == "java21" && aws_lambda_function.document_hub[0].publish && aws_lambda_function.document_hub[0].reserved_concurrent_executions == 5 && length(aws_lambda_function.document_hub[0].snap_start) == 0 && length(aws_lambda_function.document_hub[0].vpc_config) == 0
     error_message = "Function must publish versions, keep the cap, and stay outside a VPC with SnapStart off."
   }
   assert {
