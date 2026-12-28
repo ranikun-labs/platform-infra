@@ -30,7 +30,7 @@
 ## 2. 단계 1: 별칭 `live` 만들기 (공개 영향 없음)
 
 1. `environments/dev/platform`의 입력에 `devai_oauth_live_alias_version = N`(또는 `devai_mcp_live_alias_version`)을 넣는다. 값은 게시 버전 번호만 가능하다. `$LATEST`와 0·음수·소수는 거부된다.
-2. `terraform plan`을 본다. 기대값: `aws_lambda_alias.devai_oauth_live[0]`(또는 MCP) 생성 1개뿐이다. 통합·권한·예약 호출 변경은 없어야 한다. 다른 변경이 보이면 적용하지 않는다(멈춤 조건 C).
+2. `terraform plan`을 본다. 기대값: `aws_lambda_alias.devai_oauth_live[0]`(또는 MCP) 생성 1개. OAuth이고 예약 호출이 켜져 있으면 역할 정책 `aws_iam_role_policy.m20_scheduler`의 `Resource`에 `:live` 추가 1건이 더 있다(예약 대상은 아직 바뀌지 않는다). 통합·옛 권한·예약 대상 변경은 없어야 한다. 다른 변경이 보이면 적용하지 않는다(멈춤 조건 C).
 3. Owner 승인 후 적용한다.
 4. 확인: `aws lambda get-alias --function-name <이름> --name live`가 버전 `N`을 가리키고, 공개 경로(통합 URI)는 여전히 `$LATEST`다.
 
@@ -42,7 +42,7 @@
 2. `terraform plan`을 본다. 기대값:
    - `aws_lambda_permission.*_live`(`qualifier = live`, statement `AllowDevaiOauthApiLive` 또는 `AllowDevaiMcpApiLive`) 생성.
    - API 통합 URI가 `…function:<이름>:live/invocations`로 바뀜. 권한은 옛 것 그대로다.
-   - OAuth만: 예약 호출 대상이 `…:live`로 바뀌고, 예약 역할 정책 `Resource`에 `:live`가 추가되며, `aws_lambda_function_event_invoke_config.m20_oauth_live` 생성.
+   - OAuth만: 예약 호출 대상이 `…:live`로 바뀌고, `aws_lambda_function_event_invoke_config.m20_oauth_live` 생성.
    - 옛 무한정자 권한(`AllowDevaiOauthApi`, `AllowDevaiMcpApi`)은 **아직 삭제되지 않아야 한다.**
 3. Owner 승인 후 적용한다.
 4. 확인:
@@ -55,7 +55,12 @@
 **문제 버전이 보이면 경로를 먼저 건드리지 않는다.** 먼저 할 일은 별칭 `live`를 이전 게시 버전으로 옮기는 것이다. 배포 도구의 되돌리기 실행(`mode=rollback`, `rollback_version` = 이전 게시 버전, `docs/dev-lambda-release.md` 4절)을 쓴다. 경로는 `live`를 그대로 가리키므로 공개 경로는 살아 있고, 이전 코드가 돈다.
 
 경로를 `$LATEST`로 되돌리는 것(입력 `false`)은 다음 조건을 **모두** 만족할 때만 한다. 하나라도 다르면 멈추고 Owner에게 보고한다(멈춤 조건 G).
-- `$LATEST`의 코드 해시(`CodeSha256`)가 현재 `live` 버전의 코드 해시와 같다.
+- `$LATEST`의 코드 해시(`CodeSha256`)가 현재 `live` 버전의 코드 해시와 같다. 두 값을 읽는다.
+  ```
+  aws lambda get-function-configuration --function-name <이름> --query CodeSha256 --output text
+  aws lambda get-function-configuration --function-name <이름> --qualifier live --query CodeSha256 --output text
+  ```
+  비교 직후 바로 되돌리기를 적용한다. 비교와 적용 사이에 배포(별칭 이동, 코드 게시)를 돌리지 않는다. 사이에 배포가 돌았으면 처음부터 다시 비교한다.
 - `$LATEST`의 설정 지문이 현재 `live` 버전의 설정 지문과 같다. 두 쪽 모두 `config_fp`로 해시만 비교한다(원문 출력 금지).
 
 Terraform은 경로를 한 번 켠 뒤 끈 사실을 알 수 없으므로 이 조건은 사람이 확인한다. 조건을 통과해 입력을 `false`로 되돌리면 통합 URI가 `$LATEST`로 돌아가고, 옛 권한은 살아 있으므로 요청이 끊기지 않는다. 그 뒤 `:live` 권한과 예약 호출 설정이 제거된다. 별칭은 그다음 단계 1 되돌리기로 지운다. 순서를 바꾸지 않는다.
