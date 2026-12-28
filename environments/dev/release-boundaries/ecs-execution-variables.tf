@@ -9,7 +9,7 @@ variable "ecs_execution_boundary_enabled" {
 
 # Names and exact ARNs only. Secret values never belong in this file or in tfvars committed to git.
 variable "ecs_execution_boundary_inputs" {
-  description = "Per-service inputs for the ECS execution ceilings. Keys: carelog (carelog-api), core, gateway. finance and migrate are out of scope. Required when the switch is on: gateway needs at least one additional ECR repository (its sidecar image repository, normally cloudflared). core and carelog may list the trust-init and tls-proxy repositories, or leave the list empty when those features are off; a feature that is on needs its repository listed. Every key needs at least one SSM parameter name. Secret values are never given here."
+  description = "Per-service inputs for the ECS execution ceilings. Keys: carelog (carelog-api), core, gateway. finance and migrate are out of scope. Required when the switch is on: gateway needs at least one additional ECR repository (its sidecar image repository; it must match the image in the live task definition, and may be the app repository itself). core and carelog may list the trust-init and tls-proxy repositories, or leave the list empty when those features are off; a feature that is on needs its repository listed. Every key needs at least one SSM parameter name. Secret values are never given here."
   type = map(object({
     ecr_repository_name             = string
     additional_ecr_repository_names = set(string)
@@ -40,7 +40,7 @@ variable "ecs_execution_boundary_inputs" {
   # check is format plus refusal of wildcards, Finance repositories and the other services' app repositories.
   validation {
     condition     = alltrue([for k, v in var.ecs_execution_boundary_inputs : k != "gateway" || length(v.additional_ecr_repository_names) > 0])
-    error_message = "The gateway ceiling needs at least one additional ECR repository (its sidecar image). An empty list would cut off the required sidecar."
+    error_message = "The gateway ceiling needs at least one additional ECR repository (its sidecar image; match the live task definition). An empty list would cut off the required sidecar."
   }
 
   validation {
