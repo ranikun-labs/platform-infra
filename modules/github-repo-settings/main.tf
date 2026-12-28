@@ -108,7 +108,7 @@ resource "github_repository_environment" "this" {
 # managed_environment_protection에 있는 environment만 여기서 만든다. 기존 this 리소스와 달리 아래 값을 실제로 맞춘다.
 # 배포 브랜치 정책(environment_branches)이 효과를 내려면 custom_branch_policies가 true여야 해서 여기서 켠다.
 # 기존 environment는 루트의 명시 import 블록(environments/dev/github-repo-settings/imports.tf, RPL-541)으로 가져온다.
-# 가져오지 않은 managed environment는 plan에서 "create"로 나온다(GitHub에 없으면 생성, 있으면 이름 충돌·덮어쓰기 위험).
+# 가져오지 않은 managed environment는 plan에서 "create"로 나온다(GitHub에 없으면 생성, 이미 있으면 provider가 PUT으로 덮어쓴다).
 # 그래서 plan에서 create가 managed environment에 보이면 import가 빠진 것이다. 승인하지 않는다.
 # 기존 environment를 가져오면 plan은 update 1건이다(reviewers 추가, 우회 끔, 배포 브랜치 정책 켬). reviewers 차이는 plan에서 확인한다.
 # 한계: 기존 environment를 다른 주소로 옮기려면 moved 블록이나 import가 필요하다.

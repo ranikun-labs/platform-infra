@@ -71,7 +71,7 @@ jq -r '
         | select(($b[$k]) != ($a[$k]))
         | "\($k) (\(hint($k; $b[$k]; $a[$k])))" ];
   [(.resource_changes // [])[] | select(.change.actions != ["read"])] as $rc
-  | ["import", "import+create", "import+update", "create", "update", "delete", "replace", "no-op", "other"] as $kinds
+  | ["import", "import+create", "import+update", "import+create+delete", "import+delete+create", "create", "update", "delete", "replace", "no-op", "other"] as $kinds
   | "### 구분별 리소스 수",
     "| 구분 | 리소스 수 |", "|---|---|",
     ($kinds[] as $k | "| \($k) | \([$rc[] | select(kind == $k)] | length) |"),
