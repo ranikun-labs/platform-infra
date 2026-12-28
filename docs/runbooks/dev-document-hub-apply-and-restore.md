@@ -34,7 +34,7 @@
 | 4 | DEV 시험 계정으로 재삭제 도구 1회 통과 (삭제 역할을 쓰기 전 필수) | 운영자 + Owner 확인 | 도구 결과 `tool_checks: PASSED`, 시험 계정 행 0건 | 실패하면 삭제 역할 스위치를 켜지 않는다 |
 | 5 | `platform`: `mcp_resource_permissions_boundary_arn`(먼저) → `mcp_document_hub_invoke_enabled`. `document_hub_erasure_role_enabled` + 신뢰 역할·경계 ARN | 관리자 | MCP 경계가 역할에 붙었는지 | MCP 경계 없이 MCP 호출을 켜면 precondition으로 실패(정상 멈춤) |
 | 6 | `document-hub` `reserved_concurrency`를 1 이상으로(Owner 값). 웹 경로는 아직 끔 | 관리자 | 함수 동시 실행 상한 값, 내부 호출만 가능 | 값 0 이하·50 초과(검증 실패) |
-| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, 공개 승인 뒤**) | 관리자 + Owner 공개 승인 | 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사 | 응답이 예상과 다르면 `document_hub_web_routes_enabled=false` |
+| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, 공개 승인 뒤**). 필수 값: `document_hub_web_cors_origin`과 `document-hub`의 `PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS`를 둘 다 `https://devai.ranikunlabs.com` 한 개로 둔다. 빈 값, 와일드카드, http, 끝 슬래시, 여러 주소는 Plan이 거부한다 | 관리자 + Owner 공개 승인 | 켜기 전 확인: 두 값이 같은지. 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사. 허용 주소로 OPTIONS를 보내면 `Access-Control-Allow-Origin`이 정확히 그 주소이고, 다른 주소는 헤더가 없어야 한다 | 응답이 예상과 다르면 `document_hub_web_routes_enabled=false` |
 
 복원 절차(서비스를 닫고 새 표를 다시 지운 뒤 연결하고, 옛 표를 지우는 것까지)는 §5에 따로 적었다. 복원 역할은 §2의 어느 단계에서도 켜지 않는다.
 

@@ -142,6 +142,13 @@ variable "environment" {
     error_message = "An environment value contains URL credentials. The value is not shown."
   }
 
+  # Web origin (RPL-633). Empty or the one approved origin only. The web routes on the platform root need the same value;
+  # that cross-root equality is checked by the runbook procedure, not by this root.
+  validation {
+    condition     = try(contains(["", "https://devai.ranikunlabs.com"], var.environment["PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS"]), true)
+    error_message = "PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS must be empty or the one approved https origin. The value is not shown."
+  }
+
   # Document hub limits and write switch (RPL-633). Required only while document_hub_enabled is true. The values are checked
   # against the same ceilings the server uses (platform-services DocumentHubUnitSettings). Error messages name settings, never values.
   validation {
