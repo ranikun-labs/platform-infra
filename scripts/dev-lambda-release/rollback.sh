@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # DEV Lambda rollback only (RPL-647, document-hub RPL-633): moves every release alias to one already published version. Never touches $LATEST or code.
+# No DB check: an old version may not fit the current schema or stored format. The person who runs it decides (docs 4절).
 # Default off: with LAMBDA_RELEASE_ENABLED != true this exits 0 before any AWS call.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +38,7 @@ if [[ "$PREV_VERSION" == "$TARGET" ]]; then
   record_state already_at_target
   exit 0
 fi
-# Configuration of the target version must equal the version now live (env names/values hash, memory, timeout). The
+# Configuration of the target version must equal the version now live (CONFIG_FIELDS in lib.sh). The
 # environment is part of each published version, so a different setting would come back with the old code. Differences
 # stop the rollback unless the caller gives an explicit confirmation (rollback_confirm_config_diff=true).
 FP_TARGET="$(config_fp "$TARGET")"
@@ -48,6 +49,9 @@ if ! config_same "target $TARGET" "$FP_TARGET" "live version $PREV_VERSION" "$FP
   info "configuration differs; continuing because rollback_confirm_config_diff=true was given"
 fi
 info "$(alias_subject): $PREV_VERSION -> $TARGET"
+# From here on every exit without a recorded state is failed_manual_required (review m1).
+install_exit_handler
+WRITE_STARTED=1
 for alias_name in $RELEASE_ALIASES; do
   ATTEMPTED+=("$alias_name")
   rc=0
