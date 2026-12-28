@@ -47,7 +47,7 @@ on:
         description: dormant (idle service, revision registered, starts on next wake), live (rollout verified), woken (service woken during release, not verified), skipped, or empty when deploy is disabled.
         value: ${{ jobs.deploy.outputs.deploy_mode }}
       deploy_outcome:
-        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant, starts on next wake), woken_unverified (woken during release, not verified), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed), cancelled (publish or deploy was cancelled, not failed), unknown (deploy succeeded but reported no reason; the outcome job fails). Added in RPL-249; deploy_mode keeps its values."
+        description: "Why the deploy did or did not run. deployed (live rollout verified), registered (dormant: revision registered but not running yet, starts on next wake; succeeds), woken_unverified (woken during release, not verified; the outcome job fails), superseded (a newer commit took over), blocked_migration (DB migration changed; the outcome job fails), publish_only (deploy disabled), failed (publish or deploy failed), cancelled (publish or deploy was cancelled or timed out, not failed), unknown (no reason, or a value outside this list; the outcome job fails). Added in RPL-249; deploy_mode keeps its values."
         value: ${{ jobs.outcome.outputs.deploy_outcome }}
 
 permissions:
@@ -510,8 +510,10 @@ jobs:
   # Runs after publish and deploy in every case. It has no environment and no secrets.
   #
   # Caller impact (read before bumping a pinned ref of this workflow):
-  # - A DB migration block makes this job fail, so the caller's release job (needs.<release>.result) becomes "failure"
-  #   instead of "success". Stale-commit skips, publish-only runs and successful deploys stay "success".
+  # - A DB migration block and an unverified woken deploy (woken_unverified) make this job fail, so the caller's release
+  #   job (needs.<release>.result) becomes "failure" instead of "success". An unlisted deploy_outcome value also fails
+  #   (recorded as unknown). Stale-commit skips, publish-only runs, dormant registrations (registered) and verified
+  #   deploys stay "success". A registered revision is not running yet: it starts on the next wake.
   # - Read needs.<release>.outputs.deploy_outcome to tell the reasons apart. deploy_mode keeps its old values.
   # - Callers that also fail on their own migration check (platform-services core-blocked job) then show two failures
   #   for one block. Their summary must map release "failure" with deploy_outcome blocked_migration to "막힘"
@@ -549,16 +551,38 @@ jobs:
             # Deploy succeeded but emitted no reason. Do not guess: record unknown and fail.
             outcome=unknown
           else
-            outcome="$DEPLOY_OUTCOME"
+            # Allowlist: only the values the deploy job emits. Any other value is unknown and fails (never guessed).
+            case "$DEPLOY_OUTCOME" in
+              deployed|registered|woken_unverified|superseded|blocked_migration) outcome="$DEPLOY_OUTCOME" ;;
+              *) outcome=unknown ;;
+            esac
           fi
           echo "deploy_outcome=$outcome" >> "$GITHUB_OUTPUT"
           echo "Deploy outcome: $outcome"
-          if [[ "$outcome" == blocked_migration ]]; then
-            # Re-running only the failed jobs does not run deploy again. Use "Re-run all jobs".
-            echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then use \"Re-run all jobs\" (re-running only the failed jobs does not run deploy again)." >&2
-            exit 1
-          fi
-          if [[ "$outcome" == unknown ]]; then
-            echo "::error title=Deploy outcome unknown::The deploy job succeeded but reported no deploy_outcome. Check the deploy job log before treating the release as done." >&2
-            exit 1
-          fi
+          # Fixed strings only: the summary never includes a value read from another job.
+          summary() {
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"; fi
+            return 0
+          }
+          case "$outcome" in
+            blocked_migration)
+              # Re-running only the failed jobs does not run deploy again. Use "Re-run all jobs".
+              summary "막힘: DB 변경 때문에 이미지를 배포하지 않았습니다. DB 마이그레이션을 적용하고 applied SHA를 확인한 뒤 'Re-run all jobs'로 전체를 다시 실행하세요."
+              echo "::error title=Deploy blocked by DB migration::A DB migration changed since the applied SHA, so the image was not deployed. Run the migration, confirm the applied SHA, then use \"Re-run all jobs\" (re-running only the failed jobs does not run deploy again)." >&2
+              exit 1 ;;
+            woken_unverified)
+              summary "확인 안 됨: 올렸지만 정상 동작을 확인하지 못했습니다. 서비스 상태를 확인한 뒤 같은 커밋으로 재실행하세요."
+              echo "::error title=Deploy not verified::The service was woken during the release, but the shared workflow did not verify it is working. Check the service state, then re-run the same commit." >&2
+              exit 1 ;;
+            unknown)
+              summary "확인 안 됨: 배포 작업은 성공했지만 결과 이유를 받지 못했습니다. 배포 작업 로그를 확인한 뒤 배포를 다시 실행하세요."
+              echo "::error title=Deploy outcome unknown::The deploy job succeeded but reported no usable deploy_outcome. Check the deploy job log before treating the release as done." >&2
+              exit 1 ;;
+            registered)
+              summary "등록만 함: 실행 중인 서비스가 없어 새 버전이 서비스에 반영되지 않았습니다. 다음 기동 때 반영됩니다."
+              echo "::notice title=Deploy registered only::The revision is registered; the service is not running it yet. It starts on the next wake." >&2 ;;
+            superseded)
+              summary "새 커밋에 밀림: 더 새 커밋이 있어 이 실행은 배포하지 않았습니다. 최신 실행의 결과를 확인하세요." ;;
+            cancelled)
+              summary "취소 또는 시간 초과: 배포 반영 여부를 확인하지 못했습니다. 배포 작업 로그를 확인한 뒤 필요하면 재실행하세요." ;;
+          esac

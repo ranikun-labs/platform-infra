@@ -95,10 +95,19 @@ class OutcomeLogicTest(unittest.TestCase):
         self.assertEqual((code, outcome), (0, "publish_only"))
 
     def test_successful_modes_do_not_fail(self):
-        for mode in ("deployed", "registered", "woken_unverified"):
+        for mode in ("deployed", "registered"):
             with self.subTest(mode=mode):
                 code, outcome, _ = run_outcome("success", "success", mode)
                 self.assertEqual((code, outcome), (0, mode))
+
+    def test_woken_unverified_fails_with_re_run_guidance(self):
+        code, outcome, text = run_outcome("success", "success", "woken_unverified")
+        self.assertEqual((code, outcome), (1, "woken_unverified"), text)
+        self.assertIn("not verified", text)
+
+    def test_unlisted_outcome_value_is_unknown_and_fails(self):
+        code, outcome, text = run_outcome("success", "success", "something_new")
+        self.assertEqual((code, outcome), (1, "unknown"), text)
 
     def test_failed_deploy_or_publish_is_failed_without_a_migration_claim(self):
         code, outcome, _ = run_outcome("success", "failure", "")
