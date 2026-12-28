@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # DEV Lambda release (RPL-647): verified zip -> immutable S3 key -> update code -> check CodeSha256 -> publish ->
-# move each release alias (live; web then mcp for document-hub) with RevisionId -> verify -> on failure move the moved aliases back.
+# move each release alias (live; web then mcp for document-hub) with RevisionId -> verify -> read-only public checks ->
+# on failure move the moved aliases back (not when the release changes DB or stored format: that stops for a human).
 # Default off: with LAMBDA_RELEASE_ENABLED != true this exits 0 before any AWS call.
-# Not done here: Terraform apply, secret values, Gateway routing, anything on production.
+# Not done here: Terraform apply, secret values, Gateway routing changes, anything on production.
+#
+# Order of writes: every read-only guard runs first (aliases, route, configuration, DB gate). Nothing is written before them.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -24,30 +27,75 @@ ARTIFACT_BUCKET="${ARTIFACT_BUCKET:-}"
 [[ "$ARTIFACT_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "artifact bucket name is invalid"
 [[ "${AWS_REGION:-}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS region is invalid"
 [[ "$(basename "$ZIP_PATH")" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || die "zip file name must match ^[A-Za-z0-9._-]+\\.zip$"
+[[ "${DB_OR_FORMAT_CHANGE:-false}" == "true" || "${DB_OR_FORMAT_CHANGE:-false}" == "false" ]] \
+  || die "db_or_format_change must be true or false"
 verify_zip "$ZIP_PATH" "$EXPECTED_SHA256"
 B64="$(hex_to_b64 "$EXPECTED_SHA256")"
+make_work_dir
 
 # ---- 1b. Guards before any write: newer commit on dev, and DB migrations not applied yet.
-# A superseded or DB-blocked run exits 0 with a non-deployed state. It never reports a deployment.
+# A superseded run (newer commit descends from test_sha) exits 0 with a skip state. A blocked run is a failure.
 rc=0
 check_dev_tip || rc=$?
 if (( rc == 10 )); then
-  info "SUPERSEDED: dev is at $SUPERSEDED_BY; this run tested $TEST_SHA. Nothing was uploaded or deployed."
+  info "SUPERSEDED: dev is at $SUPERSEDED_BY, which descends from $TEST_SHA; this run tested $TEST_SHA. Nothing was uploaded or deployed."
   record_state superseded
   exit 0
 fi
 rc=0
 db_gate || rc=$?
 if (( rc == 10 )); then
-  info "Nothing was uploaded or deployed. Run the DB migration for the changed path, confirm the applied SHA, then re-run."
-  record_state skipped_db_migration
-  exit 0
+  echo "FAIL: blocked by the DB migration gate. Nothing was uploaded or deployed. Run the migration, confirm the applied SHA, then re-run." >&2
+  record_state blocked_db_migration
+  exit 1
 fi
 KEY="${LAMBDA_RELEASE_KEY_PREFIX}/${PRODUCT}/${TEST_SHA}/${EXPECTED_SHA256}.zip"
 export AWS_REGION
 
+# ---- 1c. Read-only preflight (RPL-647 additions). Stops before the first write (S3 upload included).
+# Every release alias must exist (this tool never creates an alias) and start at one numeric version.
+declare -A ALIAS_REVS=()
+ATTEMPTED=()
+START_STATES=""
+PREV_VERSION=""
+for alias_name in $RELEASE_ALIASES; do
+  alias_read "$alias_name" \
+    || die "alias $alias_name is missing or unreadable on $FUNCTION_NAME. This tool never creates aliases; a published version and an alias must exist first (nothing changed)"
+  START_STATES+="$alias_name=$ALIAS_VERSION "
+  if [[ -z "$PREV_VERSION" ]]; then
+    PREV_VERSION="$ALIAS_VERSION"
+  fi
+  [[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
+    || die "aliases do not start at the same version ($START_STATES); not guessing (nothing changed)"
+done
+is_published_version "$PREV_VERSION" \
+  || die "alias points at a non-numeric version ($PREV_VERSION); no rollback target (nothing changed)"
+info "previous alias version recorded: $PREV_VERSION"
+
+# Route: the public API must already call the alias (route_check stops otherwise, see lib.sh).
+route_check
+
+# Configuration: the live version and $LATEST must have the same settings (env names/values hash, memory, timeout).
+# A changed setting would go live with the new code, so the release stops. Values are never printed.
+FP_PREV="$(config_fp "$PREV_VERSION")"
+FP_LATEST="$(config_fp "")"
+config_same "live-version $PREV_VERSION" "$FP_PREV" "\$LATEST" "$FP_LATEST" \
+  || die "the configuration of \$LATEST differs from live version $PREV_VERSION; not publishing (nothing changed)"
+info "configuration check ok: \$LATEST matches live version $PREV_VERSION"
+
+# Commit of the live version (from the description written at its publish). Used by the DB hold rule only.
+PREV_DESC="$(fn_config "$PREV_VERSION" Description 2>/dev/null || true)"
+PREV_COMMIT=""
+if [[ "$PREV_DESC" =~ commit=([0-9a-f]{40}) ]]; then
+  PREV_COMMIT="${BASH_REMATCH[1]}"
+fi
+HOLD=0
+if db_hold_needed; then
+  HOLD=1
+  info "DB or stored-format change in this release: automatic revert is off; a failed check stops for a human"
+fi
+
 # ---- 2. S3: immutable key (commit SHA + digest). Existing key is reused only when its digest matches.
-make_work_dir
 ERR="$WORK/err"
 META="$WORK/meta"
 if aws s3api head-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --query 'Metadata.sha256' --output text \
@@ -70,25 +118,7 @@ aws s3api head-object --bucket "$ARTIFACT_BUCKET" --key "$KEY" --version-id "$VE
   --query 'Metadata.sha256' --output text >"$META"
 [[ "$(<"$META")" == "$EXPECTED_SHA256" ]] || die "S3 object digest does not match after upload"
 
-# ---- 3. Record the previous alias version before any change (rollback target). Every alias must start at one version.
-declare -A ALIAS_REVS=()
-ATTEMPTED=()
-START_STATES=""
-PREV_VERSION=""
-for alias_name in $RELEASE_ALIASES; do
-  alias_read "$alias_name" || die "cannot read alias $alias_name before any change (nothing changed)"
-  START_STATES+="$alias_name=$ALIAS_VERSION "
-  if [[ -z "$PREV_VERSION" ]]; then
-    PREV_VERSION="$ALIAS_VERSION"
-  fi
-  [[ "$ALIAS_VERSION" == "$PREV_VERSION" ]] \
-    || die "aliases do not start at the same version ($START_STATES); not guessing (nothing changed)"
-done
-is_published_version "$PREV_VERSION" \
-  || die "alias points at a non-numeric version ($PREV_VERSION); no rollback target (nothing changed)"
-info "previous alias version recorded: $PREV_VERSION"
-
-# ---- 4. Update $LATEST from the pinned S3 object, guarded by RevisionId
+# ---- 3. Update $LATEST from the pinned S3 object, guarded by RevisionId
 FN_REV="$(fn_config "" RevisionId)" || die "cannot read function revision (nothing changed)"
 aws lambda update-function-code --function-name "$FUNCTION_NAME" --s3-bucket "$ARTIFACT_BUCKET" --s3-key "$KEY" \
   --s3-object-version "$VERSION_ID" --revision-id "$FN_REV" --output json >/dev/null 2>"$ERR" \
@@ -99,9 +129,10 @@ read -r UPDATE_STATUS CODE_SHA NEW_REV <<<"$(fn_config "" '[LastUpdateStatus,Cod
 [[ "$UPDATE_STATUS" == "Successful" ]] || die "function update status is not Successful; alias unchanged"
 [[ "$CODE_SHA" == "$B64" ]] || die "CodeSha256 does not match the verified zip; not published (alias unchanged)"
 
-# ---- 5. Publish a version, guarded by the digest and RevisionId
+# ---- 4. Publish a version with the commit and package digest in its description (env is copied with the version).
 NEW_VERSION="$(aws lambda publish-version --function-name "$FUNCTION_NAME" --code-sha256 "$B64" \
-  --revision-id "$NEW_REV" --query Version --output text 2>"$ERR")" \
+  --revision-id "$NEW_REV" --description "commit=$TEST_SHA package_sha256=$EXPECTED_SHA256" \
+  --query Version --output text 2>"$ERR")" \
   || die "publish-version failed; alias unchanged (not retried)"
 is_published_version "$NEW_VERSION" || die "publish-version returned a non-numeric version (alias unchanged)"
 [[ "$(fn_config "$NEW_VERSION" CodeSha256)" == "$B64" ]] || die "published version digest mismatch (alias unchanged)"
@@ -121,7 +152,12 @@ if (( NEW_VERSION == PREV_VERSION )); then
 fi
 (( NEW_VERSION > PREV_VERSION )) || die "new version is not above the previous version (alias unchanged)"
 
-# ---- 6. Move alias with RevisionId. A failed write is re-read once, never retried.
+# The published version must carry the same configuration as the live version before any switch.
+FP_NEW="$(config_fp "$NEW_VERSION")"
+config_same "live-version $PREV_VERSION" "$FP_PREV" "new-version $NEW_VERSION" "$FP_NEW" \
+  || die "the new version's configuration differs from live version $PREV_VERSION; alias not moved (nothing switched)"
+
+# ---- 5. Move alias with RevisionId. A failed write is re-read once, never retried.
 # Second latest-commit check right before the switch: a push may have landed during the upload and publish.
 rc=0
 check_dev_tip || rc=$?
@@ -190,17 +226,57 @@ for alias_name in $RELEASE_ALIASES; do
   info "alias $alias_name moved to $NEW_VERSION; verifying"
 done
 
-# ---- 7. Status check after the switch, for every alias. Any failure reverts the moved aliases to the recorded previous version.
+# ---- 6. Status check after the switch, then read-only public checks. Any failure reverts the moved aliases to the
+# recorded previous version, unless a hold applies (DB or stored-format change, or configuration differs).
+# fail_after_switch REASON: the hold or the configuration check stops with exit 2 (nothing reverted). Otherwise revert.
+fail_after_switch() {
+  echo "FAIL: $1" >&2
+  if (( HOLD == 1 )); then
+    echo "NO AUTOMATIC REVERT: this release changes DB or stored format. A person decides: alias is at $NEW_VERSION." >&2
+    print_alias_states
+    record_state failed_manual_required
+    exit 2
+  fi
+  local fp_cur rc=0
+  fp_cur="$(config_fp "$NEW_VERSION")"
+  if ! config_same "live-version $PREV_VERSION" "$FP_PREV" "current alias version $NEW_VERSION" "$fp_cur" 2>/dev/null; then
+    echo "NO AUTOMATIC REVERT: the configuration of version $NEW_VERSION differs from $PREV_VERSION. A person decides (rollback_confirm_config_diff)." >&2
+    print_alias_states
+    record_state failed_manual_required
+    exit 2
+  fi
+  echo "FAIL: reverting only if the alias is still at $NEW_VERSION" >&2
+  undo_attempted "$PREV_VERSION" "$NEW_VERSION" || rc=$?
+  finish_revert "$rc"
+}
+
 ok=1
 for alias_name in $RELEASE_ALIASES; do
   verify_live "$alias_name" "$NEW_VERSION" "$B64" || ok=0
 done
-if (( ok == 1 )); then
-  info "RELEASED: $(alias_subject) -> $NEW_VERSION (previous $PREV_VERSION)"
-  record_state deployed
-  exit 0
+if (( ok == 0 )); then
+  fail_after_switch "post-switch status check failed"
 fi
-echo "FAIL: post-switch check failed; reverting only if the alias is still at $NEW_VERSION" >&2
-rc=0
-undo_attempted "$PREV_VERSION" "$NEW_VERSION" || rc=$?
-finish_revert "$rc"
+FIRST_ALIAS="${RELEASE_ALIASES%% *}"
+alias_read "$FIRST_ALIAS" || fail_after_switch "post-switch read failed"
+LIVE_VERSION="$ALIAS_VERSION"
+LIVE_DESC="$(fn_config "$LIVE_VERSION" Description 2>/dev/null || echo unknown)"
+LIVE_SHA="$(fn_config "$LIVE_VERSION" CodeSha256 2>/dev/null || echo unknown)"
+if [[ "$LIVE_SHA" == "$B64" ]]; then LIVE_SHA_STATE="matches the verified zip"; else LIVE_SHA_STATE="DOES NOT MATCH"; fi
+info "live summary: $FIRST_ALIAS -> version $LIVE_VERSION, description: $LIVE_DESC, package digest $LIVE_SHA_STATE"
+[[ "$LIVE_SHA" == "$B64" ]] || fail_after_switch "live version digest does not match the verified zip"
+public_checks
+if [[ "$PUBLIC_RESULT" == "failed" ]]; then
+  fail_after_switch "public check failed (read-only request, see above)"
+fi
+info "RELEASED: $(alias_subject) -> $NEW_VERSION (previous $PREV_VERSION); public check: $PUBLIC_RESULT"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  {
+    echo "### $PRODUCT: released to version $NEW_VERSION"
+    echo "- commit: \`$TEST_SHA\`, package sha256: \`$EXPECTED_SHA256\`"
+    echo "- live alias: $RELEASE_ALIASES -> $NEW_VERSION (previous $PREV_VERSION)"
+    echo "- public check: $PUBLIC_RESULT"
+  } >>"$GITHUB_STEP_SUMMARY"
+fi
+record_state deployed
+exit 0

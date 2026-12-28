@@ -37,6 +37,16 @@ if [[ "$PREV_VERSION" == "$TARGET" ]]; then
   record_state already_at_target
   exit 0
 fi
+# Configuration of the target version must equal the version now live (env names/values hash, memory, timeout). The
+# environment is part of each published version, so a different setting would come back with the old code. Differences
+# stop the rollback unless the caller gives an explicit confirmation (rollback_confirm_config_diff=true).
+FP_TARGET="$(config_fp "$TARGET")"
+FP_CURRENT="$(config_fp "$PREV_VERSION")"
+if ! config_same "target $TARGET" "$FP_TARGET" "live version $PREV_VERSION" "$FP_CURRENT"; then
+  [[ "${ROLLBACK_CONFIRM_CONFIG_DIFF:-false}" == "true" ]] \
+    || die "configuration of version $TARGET differs from the live version $PREV_VERSION; not rolled back (nothing changed). A person must confirm with rollback_confirm_config_diff=true"
+  info "configuration differs; continuing because rollback_confirm_config_diff=true was given"
+fi
 info "$(alias_subject): $PREV_VERSION -> $TARGET"
 for alias_name in $RELEASE_ALIASES; do
   ATTEMPTED+=("$alias_name")
