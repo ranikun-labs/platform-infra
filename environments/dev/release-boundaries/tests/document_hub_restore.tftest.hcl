@@ -1,0 +1,246 @@
+# RPL-633 restore boundary for the document hub. Mock provider, plan only. No AWS call.
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+}
+
+# The eight release boundaries are import blocks, which a mock provider cannot import.
+override_resource {
+  target = aws_iam_policy.publish["carelog"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-publish" }
+}
+
+override_resource {
+  target = aws_iam_policy.deploy["carelog"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-carelog-dev-api-github-deploy" }
+}
+
+override_resource {
+  target = aws_iam_policy.publish["finance"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-publish" }
+}
+
+override_resource {
+  target = aws_iam_policy.deploy["finance"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-finance-dev-api-github-deploy" }
+}
+
+override_resource {
+  target = aws_iam_policy.publish["core"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-publish" }
+}
+
+override_resource {
+  target = aws_iam_policy.deploy["core"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-github-deploy" }
+}
+
+override_resource {
+  target = aws_iam_policy.publish["gateway"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-publish" }
+}
+
+override_resource {
+  target = aws_iam_policy.deploy["gateway"]
+  values = { arn = "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-github-deploy" }
+}
+
+variables {
+  aws_account_id        = "111122223333"
+  db_cluster_identifier = "dev-shared-aurora"
+}
+
+
+run "off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_policy.document_hub_restore) == 0 && output.document_hub_restore_boundary_arn == null
+    error_message = "The restore boundary must not exist while its switch is off, and its output must be null."
+  }
+}
+
+# Same statements as the role policy in environments/dev/platform (document-hub-restore.tf). Exact equality.
+run "exact_boundary" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.document_hub_restore[0].policy) == jsondecode(jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "LiveDocumentHubDescribe"
+          Effect   = "Allow"
+          Action   = ["dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
+        },
+        {
+          Sid      = "LiveDocumentHubScanMarks"
+          Effect   = "Allow"
+          Action   = ["dynamodb:Scan"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub"]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion"] }
+            Null                        = { "dynamodb:Attributes" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubDescribe"
+          Effect   = "Allow"
+          Action   = ["dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive", "dynamodb:DescribeContinuousBackups"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+        },
+        {
+          Sid      = "RestoredDocumentHubScanDigest"
+          Effect   = "Allow"
+          Action   = ["dynamodb:Scan"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "version", "contentVersion"] }
+            Null                        = { "dynamodb:Attributes" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubQueryAccountRows"
+          Effect   = "Allow"
+          Action   = ["dynamodb:Query"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Condition = {
+            "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "type", "schemaVersion", "status", "sizeBytes", "categoryId", "documentCount", "usedBytes", "categoryCount"] }
+            Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubGetAccountRow"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Condition = {
+            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+            Null                      = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubWriteAccountRows"
+          Effect   = "Allow"
+          Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Condition = {
+            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
+            StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
+            Null                      = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
+          Sid      = "RestoredDocumentHubDeleteAccountRows"
+          Effect   = "Allow"
+          Action   = ["dynamodb:DeleteItem"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check"]
+          Condition = {
+            "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["ACCT#*", "RL#*"] }
+            StringEqualsIfExists      = { "dynamodb:ReturnValues" = "NONE" }
+            Null                      = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
+          Sid      = "DocumentHubTransactionEnvelope"
+          Effect   = "Allow"
+          Action   = ["dynamodb:TransactWriteItems"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restore-check", "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+        },
+        {
+          Sid      = "AccountStatusReadAndCheck"
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
+          Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+        },
+      ]
+    }))
+    error_message = "The restore boundary must equal the restore role policy (the same calls, on the same tables)."
+  }
+  assert {
+    condition     = aws_iam_policy.document_hub_restore[0].path == "/dev-boundary/" && aws_iam_policy.document_hub_restore[0].name == "dev-platform-document-hub-restore"
+    error_message = "The boundary must be /dev-boundary/dev-platform-document-hub-restore."
+  }
+}
+
+run "no_wildcard" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : alltrue([for r in s.Resource : !strcontains(r, "*")]) && alltrue([for a in s.Action : !strcontains(a, "*")])])
+    error_message = "No wildcard in any Resource or Action of the restore boundary."
+  }
+}
+
+run "live_and_status_are_not_written" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restore-check"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : s if contains(s.Resource, "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub") && anytrue([for a in s.Action : contains(["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems", "dynamodb:CreateTable", "dynamodb:DeleteTable", "dynamodb:UpdateTable", "dynamodb:RestoreTableFromBackup"], a)])]) == 0
+    error_message = "The live document hub table is read only under the restore boundary."
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : s if contains(s.Resource, "arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status") && anytrue([for a in s.Action : contains(["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:CreateTable", "dynamodb:DeleteTable", "dynamodb:UpdateTable"], a)])]) == 0
+    error_message = "The account status table gets no write action under the restore boundary."
+  }
+}
+
+run "refuses_the_live_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "refuses_a_wildcard_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_table_name = "dev-platform-document-hub-*"
+  }
+
+  expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "needs_a_restored_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+  }
+
+  expect_failures = [aws_iam_policy.document_hub_restore]
+}
+
+run "refuses_the_status_table_name" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-account-status"
+  }
+
+  expect_failures = [aws_iam_policy.document_hub_restore]
+}
