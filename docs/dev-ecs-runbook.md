@@ -172,7 +172,7 @@ Core와 선택한 제품의 내부 상태·DB 접근부터 확인한다. ALB를 
 1. 출력 `boundary_arns`와 `finance_roles`를 보호 tfvars에 옮긴다(`preserve.*_permissions_boundary_arn`, `finance_roles`). 그 전에는 finance plan이 실패한다.
 2. `dev/finance` plan에서 역할 생성이 없고 인라인 정책 연결만 보이는지 확인한다.
 3. 아래 시뮬레이터 시나리오와 Access Analyzer 검사를 실행하고 결과를 비공개 보관소에 저장한다.
-4. Fable medium 최종 검수를 받는다.
+4. 저장소 검수 정책에 따른 독립 검수를 받는다.
 5. 검수 통과 후에만 `enabled = true` 이력을 남긴다. 이 이력이 enable의 근거다.
 
 **시뮬레이터 시나리오 템플릿** (`aws iam simulate-custom-policy`, 읽기 전용 호출)
