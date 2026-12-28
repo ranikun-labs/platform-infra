@@ -124,7 +124,7 @@ run "exact_boundary" {
           Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-document-hub-restored-check"]
           Condition = {
             "ForAllValues:StringLike"   = { "dynamodb:LeadingKeys" = ["ACCT#*"] }
-            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "status", "sizeBytes", "categoryId", "version"] }
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "status", "sizeBytes", "categoryId", "version"] }
             Null                        = { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
           }
         },
@@ -363,4 +363,24 @@ run "refuses_a_name_outside_the_prefix" {
   }
 
   expect_failures = [var.document_hub_restore_table_name]
+}
+
+run "attribute_lists_name_pk_and_sk" {
+  command = plan
+
+  variables {
+    document_hub_restore_boundary_enabled = true
+    document_hub_restore_table_name       = "dev-platform-document-hub-restored-check"
+  }
+
+  # Every dynamodb:Attributes list must name the primary key (pk and sk). Four statements carry such a list.
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : s if contains(try(s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], []), "pk")]) == 4
+    error_message = "Expected four statements with a dynamodb:Attributes list (live scan, digest scan, query, get)."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_policy.document_hub_restore[0].policy).Statement : length(try(s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], [])) == 0 || (contains(try(s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], []), "pk") && contains(try(s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"], []), "sk"))])
+    error_message = "Every dynamodb:Attributes list must include both pk and sk (the primary key), or AWS denies the read."
+  }
 }
