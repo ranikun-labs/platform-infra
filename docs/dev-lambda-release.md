@@ -417,13 +417,14 @@ IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 �
 - 그래서 release 도구는 identity에서 `live`만 옮긴다. `document-hub` 별칭을 옮길지는 Owner가 정한다(미결정, NOT_RUN).
 - Terraform도 이 별칭의 `function_version`을 최신 게시 버전으로 맞추려 하므로, 다음 `terraform apply`가 별칭을 옮길 수 있다. 12.8절의 ignore_changes 전에는 이 위험이 남는다.
 
-### 12.8 Terraform 순서 (이번 브랜치에 넣지 않았다)
+### 12.8 Terraform 순서 (identity는 fix/RPL-633-identity-release-ownership에 넣었다)
 
 1. 문서 허브의 Terraform 계획을 먼저 머지한다(별도 작업).
-2. identity-lambda의 `ignore_changes`를 별도 커밋으로 넣는다. 대상: `aws_lambda_function.identity`(`s3_key`, `source_code_hash`, `filename`, `s3_bucket`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 더 이상 코드나 별칭을 배포하지 않는다. 배포는 이 도구가 맡는다.
-3. `terraform plan`에서 identity 변경이 0인지, 기존 `live` 버전이 그대로인지 확인한다.
-4. 그 뒤에 12.4절의 첫 배포를 한다.
-5. oauth·mcp의 API 통합 변경(12.5절 2단계)은 Terraform 변수와 함께 맞춘다.
+2. identity-lambda의 `ignore_changes`는 이 브랜치에 넣었다. 대상: `aws_lambda_function.identity`(`filename`, `s3_bucket`, `s3_key`, `source_code_hash`), `aws_lambda_alias.live`와 `aws_lambda_alias.document_hub`(`function_version`). 효과: Terraform은 더 이상 코드나 별칭을 배포하지 않는다. 배포는 이 도구가 맡는다. 환경 변수·메모리·역할·동시 실행은 계속 Terraform이 관리한다(`tests/release_ownership.tftest.hcl`).
+3. `terraform plan`에서 identity 코드·별칭 변경이 나오지 않는지, 기존 `live` 버전이 그대로인지 확인한다. 실제 plan은 아직 만들지 않았다(UNKNOWN).
+4. `document_hub_account_check_enabled`를 처음 켤 때는 `document-hub` 별칭이 같은 apply에서 게시된 버전을 가리킨다. 그 버전이 문서 허브 검사를 아는 빌드인지 먼저 확인한 뒤에만 켠다. 이 조건은 Terraform이 검증하지 않는다.
+5. 그 뒤에 12.4절의 첫 배포를 한다.
+6. oauth·mcp의 API 통합 변경(12.5절 2단계)은 Terraform 변수와 함께 맞춘다.
 
 ### 12.9 확인되지 않은 것 (UNKNOWN)
 
