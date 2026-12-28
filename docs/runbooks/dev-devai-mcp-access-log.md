@@ -53,10 +53,10 @@ fields status
 
 ## 적용 역할 권한 (확인 결과)
 
-- 이 저장소에서 platform 적용 역할(`dev-infra-apply` environment의 역할)의 권한 정의를 찾지 못했다(UNKNOWN). 그래서 "정확히 무엇이 없는지"를 여기서 확정하지 못했다.
-- 이 변경이 요구하는 최소 권한(추정): `logs:CreateLogGroup`, `logs:PutRetentionPolicy`, `logs:TagResource`, `logs:ListTagsForResource`, `logs:DescribeLogGroups`, 되돌리기용 `logs:DeleteLogGroup`. 대상은 `arn:aws:logs:<region>:<계정>:log-group:/aws/apigateway/<name_prefix>-devai-mcp-domains`(및 `:*`)로 한정한다.
-- API Gateway가 이 로그 그룹에 쓰려면 로그 리소스 정책(`logs:PutResourcePolicy`)이 필요한지는 이 저장소에서 확인하지 못했다(UNKNOWN). 적용 때 거부되면 그 권한이 필요한지 본다.
-- 권한 추가는 이 PR에 넣지 않고 보고 후 결정한다.
+- 실제 platform 적용은 단일 적용 역할이 한다(결정 문서: `docs/decisions/0001-dev-ci-single-admin-role.md`).
+- 이 역할은 로그 그룹 생성·보관·태그, 로그 전달(`logs:CreateLogDelivery`, `logs:UpdateLogDelivery`), 로그 리소스 정책(`logs:PutResourcePolicy`, `logs:DescribeResourcePolicies`)을 이미 허용받았다. 따라서 이 변경에 IAM 추가는 없다.
+- 확인 방법: 정책 시뮬레이션(읽기 전용)으로 확인했다.
+- 실제 적용 결과는 아직 없다(NOT_RUN). 적용 때 이 권한으로 로그 그룹과 단계 설정이 만들어지는지 본다.
 
 ## 시험
 
