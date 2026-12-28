@@ -62,8 +62,8 @@ run "extra_alarms_on" {
     error_message = "Every metric must be SystemErrors of the hub table, namespace AWS/DynamoDB."
   }
   assert {
-    condition     = anytrue([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q.expression == "FILL(m0,0)+FILL(m1,0)+FILL(m2,0)+FILL(m3,0)+FILL(m4,0)+FILL(m5,0)" if q.expression != null])
-    error_message = "The total must be the sum of FILL(mN,0) over m0...m5, so an empty operation counts as 0."
+    condition     = anytrue([for q in aws_cloudwatch_metric_alarm.extra_table_system_errors[0].metric_query : q.expression == "m0+m1+m2+m3+m4+m5" if q.expression != null])
+    error_message = "The total must be the plain sum m0+...+m5 with no FILL."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.extra_table_system_errors[0].evaluation_periods == 3 && aws_cloudwatch_metric_alarm.extra_table_system_errors[0].datapoints_to_alarm == 1
