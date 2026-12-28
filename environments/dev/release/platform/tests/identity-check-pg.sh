@@ -82,7 +82,7 @@ grant_runtime() {
 }
 
 verdict() {  # verdict <expected_version> <expected_owner> <runtime_user>; sets rc and writes out.txt
-  "$P" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U identity_readonly -d platform_t \
+  PGOPTIONS="-c search_path=pg_catalog -c lock_timeout=3s -c default_transaction_read_only=on" "$P" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U identity_readonly -d platform_t \
     -v expected_version="$1" -v expected_owner="$2" -v runtime_user="$3" -f "$WORK/check.sql" >"$WORK/out.txt" 2>&1
   rc=$?
   if [ -n "${PG_TEST_DEBUG:-}" ] && [ "$rc" != 0 ]; then grep -m3 -E "ERROR|verdict|LINE" "$WORK/out.txt" >&2; fi
