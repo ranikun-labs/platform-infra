@@ -173,8 +173,8 @@ variable "log_retention_days" {
   type    = number
   default = 30
   validation {
-    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90], var.log_retention_days)
-    error_message = "log_retention_days must be 1, 3, 5, 7, 14, 30, 60 or 90."
+    condition     = contains([1, 3, 5, 7, 14, 30], var.log_retention_days)
+    error_message = "log_retention_days must be 1, 3, 5, 7, 14 or 30."
   }
 }
 

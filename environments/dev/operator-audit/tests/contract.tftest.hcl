@@ -234,3 +234,54 @@ run "rejects_other_region" {
   }
   expect_failures = [var.aws_region]
 }
+
+# RPL-633 document hub: off by default, so the three existing services keep their exact lists.
+run "default_service_list_has_no_hub" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+  }
+  assert {
+    condition = toset(keys(data.aws_iam_role.service)) == toset([
+      "ranikun-platform-dev-identity-exec", "dev-platform-oauth-exec", "dev-platform-mcp-resource-exec",
+    ])
+    error_message = "With the hub switch off the root must look up exactly the three service roles."
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      toset(f.starts_with) == toset([for n in ["ranikun-platform-dev-identity", "dev-platform-oauth", "dev-platform-mcp-resource"] :
+      "arn:aws:lambda:ap-northeast-2:111122223333:function:${n}"]) if f.field == "resources.ARN"
+    ])
+    error_message = "With the hub switch off the direct-call selector must name exactly the three functions."
+  }
+}
+
+# RPL-633 document hub: on, the hub function and its role are part of both selectors and the role lookup.
+# If the hub were left out of the list, these assertions fail.
+run "hub_switch_adds_function_and_role" {
+  command = plan
+  variables {
+    operator_audit_enabled = true
+    log_reader_role_name   = "ExampleLogReader"
+    include_document_hub   = true
+  }
+  assert {
+    condition = toset(keys(data.aws_iam_role.service)) == toset([
+      "ranikun-platform-dev-identity-exec", "dev-platform-oauth-exec", "dev-platform-mcp-resource-exec", "dev-platform-document-hub-exec",
+    ])
+    error_message = "With the hub switch on the root must look up the hub execution role as well as the three service roles."
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[0].field_selector :
+      contains(coalesce(f.not_starts_with, []), "arn:aws:sts::111122223333:assumed-role/dev-platform-document-hub-exec/")
+    if f.field == "userIdentity.arn"])
+    error_message = "With the hub switch on the hub execution role must be left out of the table trail, like the other services."
+  }
+  assert {
+    condition = anytrue([for f in aws_cloudtrail.access[0].advanced_event_selector[1].field_selector :
+      contains(f.starts_with, "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-document-hub")
+    if f.field == "resources.ARN"])
+    error_message = "With the hub switch on the direct-call selector must name the hub function."
+  }
+}

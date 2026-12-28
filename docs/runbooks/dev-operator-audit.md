@@ -61,6 +61,16 @@
 
 켠 뒤에는 plan마다 위 변수를 똑같이 넣는다. 스위치를 빠뜨리면 전부 삭제하는 plan이 되고, `prevent_destroy`가 막는다.
 
+## 문서 허브 추가 순서
+
+문서 허브 함수(`dev-platform-document-hub`)와 실행 역할(`dev-platform-document-hub-exec`)은 기본으로 포함하지 않는다. 포함하려면 아래 순서를 지킨다.
+
+1. `environments/dev/document-hub`를 적용해 허브 실행 역할이 DEV에 있는지 확인한다.
+2. `TF_VAR_include_document_hub=true`를 넣어 이 루트를 plan·apply 한다. 이 plan은 생성 0개, 삭제 0개다. 접근 추적의 필터 규칙이 바뀌는 변경만 있다.
+3. 이용자의 허브 요청 경로를 연다. 2번이 끝나기 전에는 열지 않는다.
+
+켠 뒤에는 plan마다 `TF_VAR_include_document_hub=true`를 함께 넣는다.
+
 ## 적용 뒤 확인 시험
 
 접근 시험은 Owner가 따로 승인한 뒤 시험 계정으로만 한다. 기록은 보통 몇 분 뒤 도착하므로 바로 안 보여도 실패로 보지 않는다.

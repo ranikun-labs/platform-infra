@@ -54,6 +54,13 @@ variable "record_direct_invocations" {
   nullable    = false
 }
 
+variable "include_document_hub" {
+  description = "Also record the document hub function and its execution role. Default false: the root does not look up the hub role. Turn on only after the hub role exists in DEV."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "tags" {
   type = map(string)
   default = {
