@@ -19,6 +19,20 @@ variables {
   withdrawal_check_package_s3_object_version          = "3VersionIdExample"
   withdrawal_check_package_source_code_hash           = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
   withdrawal_check_scheduler_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-check-scheduler"
+
+  # Approved hub settings (RPL-633). The hub is on in most runs here, so the plan needs the full set (limits_env.tftest.hcl).
+  environment = {
+    PLATFORM_DOCUMENT_HUB_MAX_STORAGE_BYTES     = "10485760"
+    PLATFORM_DOCUMENT_HUB_MAX_CATEGORIES        = "30"
+    PLATFORM_DOCUMENT_HUB_MAX_DOCUMENTS         = "200"
+    PLATFORM_DOCUMENT_HUB_MAX_CONTENT_BYTES     = "102400"
+    PLATFORM_DOCUMENT_HUB_READS_PER_MINUTE      = "60"
+    PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_MINUTE = "20"
+    PLATFORM_DOCUMENT_HUB_WEB_WRITES_PER_DAY    = "500"
+    PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_MINUTE = "10"
+    PLATFORM_DOCUMENT_HUB_AI_CREATES_PER_DAY    = "100"
+    PLATFORM_DOCUMENT_HUB_WRITES                = "enabled"
+  }
 }
 
 # ---- Off: nothing is created, and no output shows a resource.
