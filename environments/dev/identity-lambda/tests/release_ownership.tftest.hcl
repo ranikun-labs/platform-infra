@@ -105,3 +105,18 @@ run "environment_change_is_planned" {
     error_message = "Memory must still be planned on the function."
   }
 }
+
+# Source check (mock providers do not model a publish, so a plan cannot show an alias moving). Each alias block must carry
+# ignore_changes = [function_version] by itself: the check reads the block text, not a phrase found anywhere in the file.
+run "alias_blocks_ignore_function_version" {
+  command = plan
+
+  assert {
+    condition     = length(aws_lambda_alias.live) == 1 && length(regexall("(?s)resource \"aws_lambda_alias\" \"live\" \\{.*?\\n\\}\\n", file("main.tf"))) == 1 && strcontains(one(regexall("(?s)resource \"aws_lambda_alias\" \"live\" \\{.*?\\n\\}\\n", file("main.tf"))), "ignore_changes = [function_version]")
+    error_message = "The live alias block must have its own lifecycle ignore_changes = [function_version] (docs/dev-lambda-release.md 12.8)."
+  }
+  assert {
+    condition     = length(aws_lambda_alias.document_hub) == 1 && length(regexall("(?s)resource \"aws_lambda_alias\" \"document_hub\" \\{.*?\\n\\}\\n", file("main.tf"))) == 1 && strcontains(one(regexall("(?s)resource \"aws_lambda_alias\" \"document_hub\" \\{.*?\\n\\}\\n", file("main.tf"))), "ignore_changes = [function_version]")
+    error_message = "The document_hub alias block must have its own lifecycle ignore_changes = [function_version] (docs/dev-lambda-release.md 12.7, 12.8)."
+  }
+}
