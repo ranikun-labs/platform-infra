@@ -30,7 +30,7 @@
 ## 2. 단계 1: 별칭 `live` 만들기 (공개 영향 없음)
 
 1. `environments/dev/platform`의 입력에 `devai_oauth_live_alias_version = N`(또는 `devai_mcp_live_alias_version`)을 넣는다. 값은 게시 버전 번호만 가능하다. `$LATEST`와 0·음수·소수는 거부된다.
-2. `terraform plan`을 본다. 기대값: `aws_lambda_alias.devai_oauth_live[0]`(또는 MCP) 생성 1개. OAuth이고 예약 호출이 켜져 있으면 역할 정책 `aws_iam_role_policy.m20_scheduler`의 `Resource`에 `:live` 추가 1건이 더 있다(예약 대상은 아직 바뀌지 않는다). 통합·옛 권한·예약 대상 변경은 없어야 한다. 다른 변경이 보이면 적용하지 않는다(멈춤 조건 C).
+2. `terraform plan`을 본다. 기대값: `aws_lambda_alias.devai_oauth_live[0]`(또는 MCP) 생성 1개. OAuth이고 예약 호출이 켜져 있으면 역할 정책 `aws_iam_role_policy.m20_scheduler`의 `Resource`에 `:live` 추가 1건이 더 있다(예약 대상은 아직 바뀌지 않는다). 같은 변경이 출력값 `m20_scheduler_policy_json`에도 보이며, 이것도 정상이다(예약이 켜져 있을 때만 출력이 있다). 통합·옛 권한·예약 대상 변경은 없어야 한다. 다른 변경이 보이면 적용하지 않는다(멈춤 조건 C).
 3. Owner 승인 후 적용한다.
 4. 확인: `aws lambda get-alias --function-name <이름> --name live`가 버전 `N`을 가리키고, 공개 경로(통합 URI)는 여전히 `$LATEST`다.
 
