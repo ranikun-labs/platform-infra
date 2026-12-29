@@ -339,7 +339,17 @@ jobs:
 | identity | `ranikun-platform-dev-identity` | `platform-services` | `live`만 옮긴다 | `api.devai.ranikunlabs.com` | 토큰 없는 `POST /api/v1/auth/dev-ai/consent/token`이 401과 `UNAUTHENTICATED` | 켜지 않음. 12.4절 순서 필요 |
 | devai-oauth | `dev-platform-oauth` | `oh-my-ai` | `live` 없음 | `oauth.devai.ranikunlabs.com` | `GET /.well-known/oauth-authorization-server`가 200과 `issuer`, 파라미터 없는 `GET /disconnect/start`가 400과 `invalid_request` | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
 | devai-mcp | `dev-platform-mcp-resource` | `oh-my-ai` | `live` 없음 | `mcp.devai.ranikunlabs.com` | `POST /mcp`가 토큰 없이 401, 가짜 access token으로 401(둘 다 앱 오류 코드 `-32001`) | 쓰기 전 거절. 12.5절 AWS 변경 전까지 불가 |
-| finance·carelog·document-hub | 기존 | 기존 | 기존 | 확인 안 함 | 없음 | 배포해도 `deployed_unverified`(실패)로 끝난다. 의도된 동작이다. 근거 있는 확인 주소를 `lib.sh`에 추가하면 성공할 수 있다 |
+| finance·carelog | 기존 | 기존 | 기존 | 확인 안 함 | 없음 | 배포해도 `deployed_unverified`(실패)로 끝난다. 의도된 동작이다. 근거 있는 확인 주소를 `lib.sh`에 추가하면 성공할 수 있다 |
+| document-hub (RPL-647) | `dev-platform-document-hub` | `platform-services` | `web`, `mcp` (같은 버전) | 없음(도메인 확인 안 함) | 별칭 전환 뒤 `web` 별칭을 인증 없이 1회 호출(12.3.1절). **`mcp`는 보증하지 않는다** | 권한 `invoke_web_alias`를 Owner가 켜고 경계에도 같은 값을 줄 때만 확인된다. 그 전에는 `deployed_unverified`(실패) |
+
+#### 12.3.1 문서 허브 web 별칭 확인 (RPL-647, 기본 꺼짐)
+
+- 전환 뒤 `web` 별칭을 `lambda invoke`로 1회 부른다. 이벤트는 `GET /api/v1/document-hub/documents`이고 `Authorization` 헤더가 없다. 응답 본문은 임시 파일에만 두고 로그·요약에 쓰지 않으며 곧바로 지운다.
+- 통과 조건: HTTP 401과 본문 `error=UNAUTHENTICATED`이고, 호출 응답의 `ExecutedVersion`이 방금 게시한 버전과 같다. 근거: `DocumentHubController.java`의 인증 판정이 데이터 접근(한도 DynamoDB) 전에 실행되고, `IdentityCurrentAccount.java`가 헤더가 없으면 Identity를 부르지 않고 거절한다.
+- 확인 못 함(실패 아님, 되돌리지 않음, `deployed_unverified`): 호출 거부(권한 없음), 제한(동시 실행 0이면 429), 전달 오류.
+- 확인 실패(기존 규칙을 따른다): 함수 오류, 다른 버전(`ExecutedVersion`이 다름), 401 외의 응답.
+- **한계: `mcp` 별칭은 이 확인이 보증하지 않는다.** 버전 전환 전 버전 번호로 호출하는 방식은 불가능하다(핸들러가 별칭 `web`·`mcp`만 받는다, `DocumentHubLambdaHandler.java`의 `aliasOf`).
+- 켜기 조건(Owner 승인 전 적용하지 않는다): (1) 문서 허브 동시 실행 상한을 1 이상으로 정한다(`reserved_concurrency`, Owner 값). (2) `environments/dev/release-iam`의 `document_hub_invoke_web_alias = true`와 `environments/dev/release-boundaries`의 같은 값을 함께 설정한다. 경계를 넓히지 않고 역할만 켜면 경계가 막는다. (3) 권한은 `web` 별칭 ARN 하나의 `lambda:InvokeFunction`뿐이다.
 
 경로 확인(새 제품만, 읽기 전용, 첫 쓰기 전과 코드 갱신 직전 두 번):
 

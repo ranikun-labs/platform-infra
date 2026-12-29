@@ -73,7 +73,7 @@ locals {
     PLATFORM_GATEWAY_MANAGEMENT_PORT = "9091"
     PLATFORM_GATEWAY_AUTH_URI        = "http://${var.name_prefix}-core.${var.namespace_name}:8081"
   })
-  gateway_container_secrets   = merge(var.gateway_runtime.secrets, local.gateway_dual_secrets)
+  gateway_container_secrets   = merge(var.gateway_runtime.secrets, local.gateway_dual_secrets, local.gateway_internal_secret_override)
   gateway_container_execution = setunion(var.gateway_runtime.execution_secret_arns, toset(values(local.gateway_dual_secrets)), local.gateway_execution_ssm_arns)
   # Migrations run separately from app start. The release workflow requires this explicit non-secret value on the active TD.
   # Literal map is last, so it overrides any core_runtime.environment value.

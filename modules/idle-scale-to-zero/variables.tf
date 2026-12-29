@@ -64,3 +64,17 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# Opt-in (RPL-201). The idle alarm misses a product started without the Gateway. This separate alarm covers that case.
+# Off (default) creates no alarm, so the plan does not change.
+variable "gateway_absent_scale_to_zero" {
+  description = "Opt-in, default false. Creates a separate alarm that sets every service to 0 when the Gateway has no running tasks and no probe lines while another service has running tasks for idle_evaluation_minutes of idle_evaluation_minutes + 2 periods."
+  type        = bool
+  default     = false
+}
+
+variable "gateway_service_key" {
+  description = "Key in services that names the Gateway service. Used only when gateway_absent_scale_to_zero is true."
+  type        = string
+  default     = "gateway"
+}

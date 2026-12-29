@@ -1733,3 +1733,34 @@ run "u10_oauth_code_issue_and_handoff_permissions" {
     error_message = "TransactWriteItems is not an IAM action and Scan is not used at runtime."
   }
 }
+
+run "idle_scale_to_zero_gateway_absent_off_by_default" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled = true
+  }
+
+  assert {
+    condition     = output.idle_scale_to_zero_gateway_absent_alarm_name == null && module.idle_scale_to_zero.gateway_absent_alarm_name == null
+    error_message = "Gateway-absent alarm must not exist unless the DEV opt-in is set."
+  }
+}
+
+run "idle_scale_to_zero_gateway_absent_opt_in_wires_through" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled                = true
+    idle_scale_to_zero_gateway_absent_enabled = true
+  }
+
+  assert {
+    condition     = module.idle_scale_to_zero.gateway_absent_alarm_name == "test-dev-gateway-absent-scale-to-zero" && output.idle_scale_to_zero_alarm_name == "test-dev-idle-scale-to-zero"
+    error_message = "The DEV opt-in must create the separate alarm and keep the idle alarm name."
+  }
+  assert {
+    condition     = module.idle_scale_to_zero.alarm_evaluation_periods == 10
+    error_message = "The idle alarm must keep its 10-minute window when the opt-in is on."
+  }
+}

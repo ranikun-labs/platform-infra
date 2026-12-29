@@ -144,3 +144,71 @@ resource "aws_cloudwatch_metric_alarm" "idle" {
     return_data = true
   }
 }
+
+# Gateway-absent path (opt-in, RPL-201). The idle alarm above stays unchanged. It is silent while the Gateway is stopped,
+# so a product service started alone never reaches ALARM. This separate alarm covers that case only.
+# ECS publishes AWS/ECS CPUUtilization per service only while its tasks run, so SampleCount > 0 means "has running tasks".
+locals {
+  gateway_absent_enabled      = var.enabled && var.gateway_absent_scale_to_zero
+  gateway_absent_product_keys = [for k in sort(keys(local.services)) : k if k != var.gateway_service_key]
+  gateway_absent_queries = local.gateway_absent_enabled ? merge(
+    { gw_samples = local.services[var.gateway_service_key] },
+    { for i, k in local.gateway_absent_product_keys : "product_${i}" => local.services[k] },
+  ) : {}
+  gateway_absent_product_sum = length(local.gateway_absent_product_keys) > 0 ? join(" + ", [for i, _ in local.gateway_absent_product_keys : "FILL(product_${i}, 0)"]) : "0"
+  # Idle = no Gateway tasks and no probe lines, while at least one product service has tasks.
+  gateway_absent_expression = "IF((FILL(gw_samples, 0) + FILL(health_probes, 0)) == 0 AND (${local.gateway_absent_product_sum}) > 0, 1, 0)"
+}
+
+# M of N (RPL-201 review). Evaluation periods are idle_evaluation_minutes + 2 and datapoints_to_alarm is
+# idle_evaluation_minutes. The 2 spare periods absorb late-arriving ECS task metrics, which can be missing for a
+# minute or two. Missing data is still notBreaching, so a late or silent metric never counts as idle by itself.
+resource "aws_cloudwatch_metric_alarm" "gateway_absent" {
+  count               = local.gateway_absent_enabled ? 1 : 0
+  alarm_name          = "${var.name_prefix}-gateway-absent-scale-to-zero"
+  alarm_description   = "Gateway has no running tasks and no probe lines while a product service still runs for ${var.idle_evaluation_minutes} of ${var.idle_evaluation_minutes + 2} minutes. Sets services to 0 tasks. Never scales up."
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  evaluation_periods  = var.idle_evaluation_minutes + 2
+  datapoints_to_alarm = var.idle_evaluation_minutes
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = var.alarm_actions_enabled
+  alarm_actions       = [for k in keys(aws_appautoscaling_policy.scale_to_zero) : aws_appautoscaling_policy.scale_to_zero[k].arn]
+  tags                = var.tags
+
+  dynamic "metric_query" {
+    for_each = local.gateway_absent_queries
+    content {
+      id          = metric_query.key
+      return_data = false
+      metric {
+        metric_name = "CPUUtilization"
+        namespace   = "AWS/ECS"
+        period      = 60
+        stat        = "SampleCount"
+        dimensions = {
+          ClusterName = local.cluster_name
+          ServiceName = metric_query.value
+        }
+      }
+    }
+  }
+
+  metric_query {
+    id          = "health_probes"
+    return_data = false
+    metric {
+      metric_name = local.health_metric_name
+      namespace   = var.metric_namespace
+      period      = 60
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id          = "idle"
+    expression  = local.gateway_absent_expression
+    label       = "Gateway absent with a running product service"
+    return_data = true
+  }
+}

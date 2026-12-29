@@ -84,6 +84,16 @@ locals {
         Condition = { StringLikeIfExists = { "s3:prefix" = ["dev-lambda/${var.product}/*"] } }
       },
     ],
+    var.invoke_web_alias ? [
+      {
+        # RPL-647: the post-switch check calls the web alias once (unauthenticated, expects 401 UNAUTHENTICATED).
+        # Exact alias ARN only. Not the version number and not mcp: the check proves nothing about mcp.
+        Sid      = "InvokeWebAliasAuthCheck"
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = ["${local.fn_arn}:web"]
+      },
+    ] : [],
     local.route_on ? [
       {
         # apigatewayv2 get-api-mappings (domain), get-routes (API), get-integration (exact integration IDs only).

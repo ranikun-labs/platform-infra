@@ -148,3 +148,18 @@
 - 기본 키 복호화 필요 여부는 UNKNOWN이다(마 단계에서 확인한다).
 - 로그 그룹 권한은 `log-group:<이름>:*`(스트림 접미사)이며 자기 로그 그룹에만 걸린다.
 - CI는 이 루트를 적용하지 않는다. 관리자 로컬 apply만 한다.
+
+## Gateway 내부 비밀을 SSM에서 읽기 (RPL-636, 기본 꺼짐)
+
+- 대상: Gateway 컨테이너의 `PLATFORM_GATEWAY_INTERNAL_SECRET` 하나. 이 값의 `valueFrom`만 `/ranikun/dev/shared/gateway-internal` SSM ARN으로 바뀐다(`gateway-internal-ssm.tf`). 다른 비밀과 옛 읽기 권한은 그대로다.
+- 스위치: platform 루트의 `gateway_internal_from_ssm_enabled`(기본 false). 켜려면 `gateway_execution_ssm_enabled = true`가 먼저 켜져 있어야 한다. 아니면 계획 단계에서 거부된다. `dev-pinned.tfvars`에는 아직 켜지 않는다.
+- 켜는 순서:
+  1. 실행 역할 권한(`gateway_execution_ssm_enabled`)과 상한 입력이 적용되어 있는지 확인한다(위 바 단계).
+  2. 파라미터 값을 한 번 복사한다(Owner 승인된 일회성 작업, 이 PR은 복사하지 않는다).
+  3. 사 단계의 일회성 읽기 확인이 성공한 뒤에만 스위치를 켠다(Owner 승인 PR, `dev-pinned.tfvars`에 한 줄).
+  4. plan의 기대 변경은 Gateway 작업 정의 교체 1건(추가 1, 변경 0, 삭제 1로 표시)이다. `skip_destroy`라서 옛 리비전은 AWS에 남고, 삭제 검사도 이 경우를 허용한다. 교체 안에서 바뀌는 것은 `PLATFORM_GATEWAY_INTERNAL_SECRET`의 `valueFrom` 1개뿐이어야 한다. 출력 `gateway_container_secrets`도 바뀐 것으로 보인다. 그 밖의 변경이 있으면 멈춘다.
+- 배포 필요 여부: 필요하다. platform apply는 새 기준(baseline) 리비전을 만들지만, 서비스는 `task_definition`을 무시하도록 되어 있어 실행 중인 리비전을 바꾸지 않는다. 새 리비전은 `dev-ecs-release`(기준 리비전을 새로 고른 릴리스)로 서비스에 올라간 뒤에만 적용된다. 기동·헬스·인증을 확인한다.
+  `registered`는 완료가 아니다. 서비스를 깨워 새 리비전이 기동하고 인증이 되는 것을 확인해야 완료다. 적용한 뒤에는 다음 Gateway 배포가 무엇이든 SSM 참조를 함께 내보내므로, 배포할 준비가 된 때에만 켠다.
+- 되돌리기: 배포 직전 서비스가 쓰던 작업 정의 리비전을 기록한다. 기동이 실패하면 Owner 승인 뒤 서비스를 그 리비전으로 먼저 되돌린다. 이어서 스위치를 `false`로 적용해 기준 정의도 되돌린다. 기준 정의를 되돌리지 않으면 다음 배포가 다시 SSM 참조를 쓴다. 옛 Secrets Manager 참조는 `gateway_runtime.secrets`에 그대로 있으므로 되돌릴 값이 남아 있다. 실행 역할 권한 스위치는 SSM을 참조하는 리비전을 서비스가 더 이상 쓰지 않는 것을 확인할 때까지 끄지 않는다. 먼저 끄면 다음 기동이 권한 거부로 실패한다.
+- 옛 비밀을 지우기 전 남은 소비자: Core의 `PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET`(`dev_dual_auth.product_claims_secret_arn`, 비공개 tfvars 값이 같은 비밀을 가리키는지 UNKNOWN), Carelog의 `GATEWAY_INTERNAL_SECRET`(carelog 루트, 비공개 값), Finance와 Lambda(저장소 안에서 참조 없음, UNKNOWN). 모두 옮기고 관찰한 뒤에만 옛 비밀 삭제를 예약한다(별도 Owner 승인).
+- 모든 소비자를 옮기기 전에는 이 비밀 값을 교체하지 않는다. 급히 교체해야 하면 두 저장소를 같은 값으로 함께 바꾸고, 이 비밀을 쓰는 서비스를 모두 다시 기동한다.

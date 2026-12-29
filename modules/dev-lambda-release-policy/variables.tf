@@ -49,3 +49,9 @@ variable "ssm_parameter_arn" {
     error_message = "ssm_parameter_arn must be one exact parameter ARN (no wildcard)."
   }
 }
+
+variable "invoke_web_alias" {
+  description = "document-hub only (RPL-647). Default false. true adds lambda:InvokeFunction on the web alias ARN only, for the unauthenticated 401 check after the switch. Any other product with true is refused at plan. The permissions boundary (release-boundaries) must get the same value, or it blocks this grant."
+  type        = bool
+  default     = false
+}

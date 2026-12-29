@@ -316,3 +316,93 @@ run "rejects_enabled_without_log_group" {
 
   expect_failures = [var.enabled]
 }
+
+run "gateway_absent_off_creates_no_alarm_and_keeps_idle_rule" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.gateway_absent) == 0 && output.gateway_absent_alarm_name == null
+    error_message = "Opt-in off must create no Gateway-absent alarm."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]) == "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    error_message = "The idle alarm expression must stay byte-identical to the original rule."
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.idle[0].metric_query) == 3 && aws_cloudwatch_metric_alarm.idle[0].evaluation_periods == 5
+    error_message = "The idle alarm must keep its original metric queries and period count."
+  }
+}
+
+run "gateway_absent_on_creates_separate_m_of_n_alarm" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    gateway_absent_scale_to_zero = true
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.gateway_absent) == 1 && output.gateway_absent_alarm_name == "test-dev-gateway-absent-scale-to-zero"
+    error_message = "Opt-in on must create exactly one separate Gateway-absent alarm named after name_prefix."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.gateway_absent[0].evaluation_periods == 7 && aws_cloudwatch_metric_alarm.gateway_absent[0].datapoints_to_alarm == 5
+    error_message = "M of N must be 5 of 7 for idle_evaluation_minutes 5 (evaluation_periods = minutes + 2, datapoints = minutes)."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.gateway_absent[0].treat_missing_data == "notBreaching" && aws_cloudwatch_metric_alarm.gateway_absent[0].actions_enabled == true
+    error_message = "Gateway-absent alarm must be notBreaching and follow alarm_actions_enabled."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.gateway_absent[0].metric_query : q.expression if q.id == "idle"]) == "IF((FILL(gw_samples, 0) + FILL(health_probes, 0)) == 0 AND (FILL(product_0, 0) + FILL(product_1, 0) + FILL(product_2, 0)) > 0, 1, 0)"
+    error_message = "Gateway-absent expression must require no Gateway tasks, no probe lines, and a product service with tasks."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.idle[0].metric_query : q.expression if q.id == "idle"]) == "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    error_message = "Turning the opt-in on must not change the idle alarm expression."
+  }
+  assert {
+    condition     = one([for q in aws_cloudwatch_metric_alarm.gateway_absent[0].metric_query : q.metric[0].dimensions["ServiceName"] if q.id == "gw_samples"]) == "test-dev-gateway" && alltrue([for q in aws_cloudwatch_metric_alarm.gateway_absent[0].metric_query : q.metric[0].stat == "SampleCount" && q.metric[0].namespace == "AWS/ECS" if startswith(q.id, "product_") || q.id == "gw_samples"])
+    error_message = "Sample queries must read AWS/ECS SampleCount for the Gateway and each product service."
+  }
+  assert {
+    condition     = alltrue([for q in aws_cloudwatch_metric_alarm.gateway_absent[0].metric_query : q.return_data == false if q.id != "idle"]) && one([for q in aws_cloudwatch_metric_alarm.gateway_absent[0].metric_query : q.return_data if q.id == "idle"]) == true
+    error_message = "Only the Gateway-absent idle expression may return data."
+  }
+}
+
+run "gateway_absent_hold_pauses_its_actions" {
+  command = plan
+
+  variables {
+    enabled                      = true
+    gateway_absent_scale_to_zero = true
+    alarm_actions_enabled        = false
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.gateway_absent[0].actions_enabled == false && aws_cloudwatch_metric_alarm.idle[0].actions_enabled == false
+    error_message = "The hold switch must pause both alarms' actions."
+  }
+}
+
+run "gateway_absent_flag_without_enable_creates_nothing" {
+  command = plan
+
+  variables {
+    enabled                      = false
+    services                     = {}
+    gateway_log_group_name       = null
+    gateway_absent_scale_to_zero = true
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.gateway_absent) == 0 && length(aws_cloudwatch_metric_alarm.idle) == 0
+    error_message = "The opt-in flag alone must create nothing while the module is disabled."
+  }
+}
