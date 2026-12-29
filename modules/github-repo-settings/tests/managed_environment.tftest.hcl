@@ -206,3 +206,79 @@ run "flag_with_reviewers_refused" {
 
   expect_failures = [var.repositories]
 }
+
+# RPL-647 보강: 승인자 0명 환경은 우회 허용, 다른 배포 브랜치 추가, 브랜치 누락을 거절한다.
+run "zero_reviewers_refused_when_admin_bypass_allowed" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = true
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_with_extra_branch" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev", "main"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_when_branch_missing" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = {}
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
