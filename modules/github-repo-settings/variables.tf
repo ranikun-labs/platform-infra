@@ -95,6 +95,13 @@ variable "repositories" {
     error_message = "allow_no_reviewers=true는 reviewer_user_ids가 빈 목록일 때만 쓴다(둘을 같이 쓰면 의도가 모호하다)."
   }
 
+  # 승인자 0명 환경은 관리자 우회가 꺼져 있고 배포 브랜치가 정확히 ["dev"] 하나일 때만 통과한다(RPL-647 보강).
+  # 값이 없거나, 순서·추가 항목이 다르거나, 우회를 허용하면 거절한다.
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : !p.allow_no_reviewers || (!p.can_admins_bypass && tolist(lookup(v.environment_branches, env, [])) == tolist(["dev"]))])])
+    error_message = "allow_no_reviewers=true(승인자 0명)는 can_admins_bypass=false이고 environment_branches가 정확히 [\"dev\"] 하나여야 한다(RPL-647)."
+  }
+
   validation {
     condition = alltrue([for k, v in var.repositories : alltrue([
       for name, rs in v.extra_rulesets : length(rs.include) > 0
