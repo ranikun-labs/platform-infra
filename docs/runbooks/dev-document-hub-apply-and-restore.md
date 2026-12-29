@@ -150,7 +150,7 @@
   - 허브 별칭 `web`·`mcp`는 `ignore_changes = [function_version]`이라 **Terraform apply는 별칭을 옮기지 않는다**(`environments/dev/document-hub/main.tf:240-250`). 별칭은 생성 때만 `coalesce(var.<별칭>_alias_version, 최신 게시 버전)`을 쓴다.
   - 환경 변수 변경은 apply로 새 버전만 게시한다. 실제 트래픽에 반영되는 것은 배포 도구가 별칭을 새 버전으로 옮긴 뒤다(6-1절과 같다).
   - 옛 버전으로 되돌리면 옛 환경 변수(표 이름, Identity ARN, CORS)도 함께 돌아온다. 이 절차서의 확인 단계는 "별칭이 옮겨진 뒤 반영을 확인한다"를 따른다.
-  - 배포 도구와 Terraform의 별칭 소유 충돌(`docs/dev-lambda-release.md` §8.1)은 이 설정으로 해소됐다. 별칭 소유 기준은 §8을 본다.
+  - 별칭 소유는 코드에 반영됐다(배포 도구가 옮기고 Terraform은 옮기지 않는다). Owner 결정 기록은 찾지 못했다. 상태는 §8을 본다(`docs/dev-lambda-release.md` §8.1은 추천 A로 적혀 있다).
 
 ### 6-1. SnapStart 켜기 (RPL-633)
 
