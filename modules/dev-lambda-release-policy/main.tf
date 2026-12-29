@@ -5,35 +5,15 @@
 # Writes (UpdateFunctionCode, PublishVersion, UpdateAlias, PutObject) use exact resources only. No delete action.
 
 locals {
-  # Function and aliases from scripts/dev-lambda-release/lib.sh resolve_product. route_domain = the public domain the script checks.
+  # RPL-647 single list. The root reads config/dev-lambda-products.json and passes the release products in var.products.
+  # A module cannot read ../../config itself: Terraform copies a local module into .terraform/modules.
+  # alias_by_function_arn: RPL-633 hub-only grant (function ARN added next to the alias ARNs). Review before a new hub alias.
   products = {
-    identity = {
-      function              = "ranikun-platform-dev-identity"
-      aliases               = ["live"]
-      route_domain          = "api.devai.ranikunlabs.com"
-      alias_by_function_arn = false # identity's function also holds document-hub's alias (12.7): never the wider grant.
-    }
-    devai-oauth = {
-      function              = "dev-platform-oauth"
-      aliases               = ["live"]
-      route_domain          = "oauth.devai.ranikunlabs.com"
-      alias_by_function_arn = false
-    }
-    devai-mcp = {
-      function              = "dev-platform-mcp-resource"
-      aliases               = ["live"]
-      route_domain          = "mcp.devai.ranikunlabs.com"
-      alias_by_function_arn = false
-    }
-    # RPL-633: GetAlias and UpdateAlias take the alias NAME. AWS reference material lists the function as the target, so an
-    # alias-only grant may be refused (not confirmed against real AWS). Only the hub gets the function ARN added (its alias
-    # ARNs stay). Only the hub: other products keep the alias ARNs alone. Review this value again before a new alias is
-    # created on the hub.
-    document-hub = {
-      function              = "dev-platform-document-hub"
-      aliases               = ["web", "mcp"]
-      route_domain          = null
-      alias_by_function_arn = true
+    for k, p in var.products : k => {
+      function              = p.function_name
+      aliases               = p.aliases
+      route_domain          = p.public_host
+      alias_by_function_arn = p.alias_by_function_arn
     }
   }
 

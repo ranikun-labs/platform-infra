@@ -31,8 +31,13 @@ variable "release_roles_enabled" {
   type        = set(string)
   default     = []
   validation {
-    condition     = length(setsubtract(var.release_roles_enabled, toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    condition     = length(setsubtract(var.release_roles_enabled, toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false)]))) == 0
     error_message = "release_roles_enabled may contain only: identity, devai-oauth, devai-mcp, document-hub."
+  }
+  validation {
+    # The first term only makes this block refer to var.release_roles_enabled (Terraform requires it); it is always true.
+    condition     = length(var.release_roles_enabled) >= 0 && length(distinct([for p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : p.function_name])) == length(keys(jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products))
+    error_message = "config/dev-lambda-products.json: two products share one function_name."
   }
 }
 
@@ -53,7 +58,7 @@ variable "job_workflow_ref_by_product" {
   type        = map(string)
   default     = {}
   validation {
-    condition     = length(setsubtract(keys(var.job_workflow_ref_by_product), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    condition     = length(setsubtract(keys(var.job_workflow_ref_by_product), toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false)]))) == 0
     error_message = "job_workflow_ref_by_product may contain only the four product keys."
   }
   validation {
@@ -79,7 +84,7 @@ variable "github_ids" {
   }))
   default = {}
   validation {
-    condition     = length(setsubtract(keys(var.github_ids), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    condition     = length(setsubtract(keys(var.github_ids), toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false)]))) == 0
     error_message = "github_ids may contain only the four product keys."
   }
   validation {
@@ -96,7 +101,7 @@ variable "route_targets" {
   }))
   default = {}
   validation {
-    condition     = length(setsubtract(keys(var.route_targets), toset(["identity", "devai-oauth", "devai-mcp"]))) == 0
+    condition     = length(setsubtract(keys(var.route_targets), toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false) && p.public_host != null]))) == 0
     error_message = "route_targets may contain only identity, devai-oauth, devai-mcp (document-hub has no public route check)."
   }
   validation {
@@ -110,7 +115,7 @@ variable "ssm_parameter_arns" {
   type        = map(string)
   default     = {}
   validation {
-    condition     = length(setsubtract(keys(var.ssm_parameter_arns), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    condition     = length(setsubtract(keys(var.ssm_parameter_arns), toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false)]))) == 0
     error_message = "ssm_parameter_arns may contain only the four product keys."
   }
   validation {

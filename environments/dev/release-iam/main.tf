@@ -10,17 +10,15 @@ locals {
   bucket_arn    = "arn:aws:s3:::${local.bucket_name}"
   oidc_provider = "arn:aws:iam::${var.aws_account_id}:oidc-provider/token.actions.githubusercontent.com"
 
+  # RPL-647 single list (config/dev-lambda-products.json): only dev_lambda_release products.
+  release_catalog = { for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k => p if try(p.dev_lambda_release, false) }
+
   # Caller repository name per product (PR 172 lib.sh ALLOWED_REPO). Owner is ranikun-labs.
   # RPL-647 C안: every product calls the release workflow from the ONE shared environment `dev-lambda` of its repository.
-  repo_name = {
-    identity     = "platform-services"
-    devai-oauth  = "oh-my-ai"
-    devai-mcp    = "oh-my-ai"
-    document-hub = "platform-services"
-  }
+  repo_name = { for k, p in local.release_catalog : k => split("/", p.repository)[1] }
 
   # Products whose release runs the public route check (lib.sh ROUTE_REQUIRED=yes). Each needs an API ID and integration IDs.
-  route_products = ["identity", "devai-oauth", "devai-mcp"]
+  route_products = [for k, p in local.release_catalog : k if p.public_host != null]
 
   tags = {
     Environment = "dev"
@@ -114,6 +112,7 @@ module "policy" {
   for_each = var.release_roles_enabled
 
   product           = each.key
+  products          = local.release_catalog
   aws_account_id    = var.aws_account_id
   aws_region        = var.aws_region
   bucket_name       = local.bucket_name

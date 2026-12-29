@@ -9,7 +9,7 @@ variable "lambda_release_boundaries_enabled" {
   type        = set(string)
   default     = []
   validation {
-    condition     = length(setsubtract(var.lambda_release_boundaries_enabled, toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    condition     = length(setsubtract(var.lambda_release_boundaries_enabled, toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false)]))) == 0
     error_message = "lambda_release_boundaries_enabled may contain only: identity, devai-oauth, devai-mcp, document-hub."
   }
 }
@@ -22,7 +22,7 @@ variable "release_route_targets" {
   }))
   default = {}
   validation {
-    condition     = length(setsubtract(keys(var.release_route_targets), toset(["identity", "devai-oauth", "devai-mcp"]))) == 0
+    condition     = length(setsubtract(keys(var.release_route_targets), toset([for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k if try(p.dev_lambda_release, false) && p.public_host != null]))) == 0
     error_message = "release_route_targets may contain only identity, devai-oauth, devai-mcp."
   }
   validation {
@@ -49,11 +49,17 @@ variable "document_hub_invoke_web_alias" {
   default     = false
 }
 
+# RPL-647 single list: only products with dev_lambda_release = true get a boundary (config/dev-lambda-products.json).
+locals {
+  release_catalog = { for k, p in jsondecode(file("${path.module}/../../../config/dev-lambda-products.json")).products : k => p if try(p.dev_lambda_release, false) }
+}
+
 module "lambda_release_policy" {
   source   = "../../../modules/dev-lambda-release-policy"
   for_each = var.lambda_release_boundaries_enabled
 
   product           = each.key
+  products          = local.release_catalog
   aws_account_id    = var.aws_account_id
   aws_region        = var.aws_region
   bucket_name       = "ranikun-dev-lambda-artifacts-${var.aws_account_id}"

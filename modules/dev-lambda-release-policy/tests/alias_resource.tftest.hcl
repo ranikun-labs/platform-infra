@@ -6,6 +6,7 @@ variables {
   aws_account_id = "111122223333"
   aws_region     = "ap-northeast-2"
   bucket_name    = "example-dev-lambda-artifacts"
+  products       = { for k, p in jsondecode(file("../../config/dev-lambda-products.json")).products : k => p if try(p.dev_lambda_release, false) }
 }
 
 run "document_hub_alias_statement_adds_the_function_arn_and_keeps_aliases" {
