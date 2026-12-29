@@ -76,7 +76,7 @@ variable "alarm_topic_arns" {
 }
 
 variable "mode" {
-  description = "preview: count and report only. execute: delete document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline."
+  description = "preview: count and report only. execute: delete document rows of withdrawn accounts from +24h after withdrawal, and keep erasing after the deadline until none is left (0 accounts)."
   type        = string
   default     = "preview"
   validation {
@@ -96,21 +96,21 @@ variable "schedule_expression" {
   default     = "cron(0 11 * * ? *)"
 }
 
-# TEMPORARY environment names. Confirm them against the Product implementation before any apply.
+# Environment names are the platform-services PR 256 tool names (dev_ai_withdrawal_hub_erase.py).
 variable "start_after_hours" {
-  description = "Hours after withdrawal before the first erase run may start (DEV_AI_HUB_ERASE_START_HOURS, temporary name)."
+  description = "Hours after withdrawal before the first erase run may start (DEV_AI_HUB_ERASE_START_HOURS)."
   type        = number
   default     = 24
 }
 
 variable "deadline_hours" {
-  description = "Hours after withdrawal by which erasure must finish (DEV_AI_HUB_ERASE_DEADLINE_HOURS, temporary name). Owner target: 5 days, 120 hours."
+  description = "Hours after withdrawal by which erasure must finish (DEV_AI_HUB_ERASE_DEADLINE_HOURS). Owner target: 5 days, 120 hours."
   type        = number
   default     = 120
 }
 
 variable "batch_size" {
-  description = "Accounts handled per run (DEV_AI_HUB_ERASE_BATCH_SIZE, temporary name)."
+  description = "Accounts handled per run (DEV_AI_HUB_ERASE_BATCH_SIZE)."
   type        = number
   default     = 10
 }
