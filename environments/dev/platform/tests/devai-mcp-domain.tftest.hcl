@@ -294,7 +294,66 @@ run "mcp_verify_route_on_adds_exactly_one_path_and_permission" {
   }
 
   assert {
-    condition     = strcontains(file("devai-mcp-verify-route.tf"), "source_arn    = \"$${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET$${local.devai_mcp_verify_path}\"") && aws_lambda_permission.devai_mcp_verify[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
-    error_message = "The verify permission allows only this GET path on the approved MCP function."
+    condition     = strcontains(file("devai-mcp-verify-route.tf"), "\"$${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET$${local.devai_mcp_verify_path}\"") && aws_lambda_permission.devai_mcp_verify[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+    error_message = "The verify permission allows only this GET path on the approved MCP function (source ARN from the single local)."
   }
+}
+
+# Verify path + live route on: the unqualified permission and the :live permission each appear once (1 and 1).
+run "mcp_verify_with_live_adds_one_permission_each" {
+  command = plan
+  variables {
+    devai_api_domains_enabled      = true
+    devai_oauth_route_enabled      = true
+    devai_mcp_domains_enabled      = true
+    devai_mcp_route_enabled        = true
+    devai_mcp_live_alias_version   = 5
+    devai_mcp_live_route_enabled   = true
+    devai_mcp_verify_route_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_mcp_verify) == 1 && length(aws_lambda_permission.devai_mcp_verify_live) == 1
+    error_message = "Verify on with live on: one unqualified verify permission and one :live verify permission (1 and 1)."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.devai_mcp_verify_live[0].qualifier == "live" && aws_lambda_permission.devai_mcp_verify_live[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource" && aws_apigatewayv2_integration.devai_mcp[0].integration_uri == "arn:aws:apigateway:ap-northeast-2:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource:live/invocations"
+    error_message = "The verify :live permission must have qualifier live on the approved MCP function; the integration calls :live."
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_mcp) == 1 && length(aws_lambda_permission.devai_mcp_live) == 1 && length(aws_apigatewayv2_route.devai_mcp_verify) == 1
+    error_message = "Verify on does not remove the existing MCP permissions; the old unqualified one stays until its own step 3."
+  }
+}
+
+# Legacy unqualified permission removed after live: verify keeps only the :live permission (0 and 1).
+run "mcp_verify_legacy_removed_after_live" {
+  command = plan
+  variables {
+    devai_api_domains_enabled           = true
+    devai_mcp_domains_enabled           = true
+    devai_mcp_route_enabled             = true
+    devai_mcp_live_alias_version        = 5
+    devai_mcp_live_route_enabled        = true
+    devai_mcp_legacy_permission_removed = true
+    devai_mcp_verify_route_enabled      = true
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.devai_mcp_verify) == 0 && length(aws_lambda_permission.devai_mcp_verify_live) == 1 && length(aws_lambda_permission.devai_mcp) == 0 && length(aws_lambda_permission.devai_mcp_live) == 1
+    error_message = "After step 3: verify unqualified permission removed (0), verify :live kept (1); MCP keeps only the :live permission."
+  }
+}
+
+# Verify path enabled without the MCP route must be refused by validation.
+run "mcp_verify_without_mcp_route_refused" {
+  command = plan
+  variables {
+    devai_mcp_domains_enabled      = true
+    devai_mcp_route_enabled        = false
+    devai_mcp_verify_route_enabled = true
+  }
+  expect_failures = [var.devai_mcp_verify_route_enabled]
 }
