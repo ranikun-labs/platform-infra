@@ -43,7 +43,7 @@
 
 1. 권한 상한 두 개를 관리자가 로컬에서 적용한다 (`environments/dev/release-boundaries`, `withdrawal_erase_boundary_enabled = true`, `withdrawal_erase_scheduler_boundary_enabled = true`). CI는 이 루트를 적용하지 않는다.
 2. 출력 `withdrawal_erase_boundary_arn`과 `withdrawal_erase_scheduler_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_erase_permissions_boundary_arn`, `withdrawal_erase_scheduler_permissions_boundary_arn`에 넣는다.
-3. 검수된 ZIP을 S3에 올리기 전에(S3 업로드 전) 같은 HEAD에서 묶음 명령을 다시 돌려 세 해시를 확인한다. 올린 뒤 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
+3. 검수된 ZIP을 S3에 올리기 전에(S3 업로드 전) 같은 HEAD에서 묶음 명령을 다시 돌려 두 해시를 확인한다. 올린 뒤 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
 4. `withdrawal_erase_enabled = true`만 켜고 적용한다. 모드는 `preview`, 일정은 끈다. 승인 번호는 넣지 않는다.
 5. 함수를 손으로 한 번 실행한다 (§6의 명령). 결과의 개수와 오류를 확인한다. 쓰기는 없다.
 6. §7의 필수 조건 4개가 모두 확인되고 Owner가 승인 번호를 주면 `withdrawal_erase_mode = "execute"`와 `withdrawal_erase_execute_approval_id`를 넣는다. 이때 환경 변수와 역할 정책(쓰기 권한 3개)이 함께 바뀌므로 적용은 정책 변경으로 보인다.
@@ -61,7 +61,7 @@
 
 | 항목 | 값 | 근거 |
 |---|---|---|
-| 한 번 실행 처리 가능 수 | **최대 10계정** | 작업 지시 M2. 도구 쪽 상한이며 이 저장소에서 확인하지 않았다(UNKNOWN). |
+| 한 번 실행 처리 가능 수 | **최대 10계정** | 작업 지시 M2. 도구 상수 MAX_CAP = 10으로 확인됨(platform-services 코드). |
 | 기한 전 실행 횟수 | 기본값(시작 24h·기한 120h)에서 **4번**, 도구 최소 **3번** 보장 | 매일 11:00 UTC 한 번. 시작부터 기한까지 96시간 구간 |
 | 같은 날 묶음 최대 | **40계정** = 10 × 4번 | 4번 모두 처리 가능할 때의 합 |
 | 11계정 이상 같은 날 | 나머지는 다음 날 처리 | 10 초과를 전부 거부하지 않는다 (도구 요구 조건 R-a) |
@@ -90,7 +90,6 @@
 
 경보 평가 창: 기한 임박은 1시간 창 12개 중 1개 이상, 기한 초과는 1개 중 1개, 백로그는 12개 중 1개 이상(10 초과), 하트비트는 26시간 동안 신호가 없으면 울린다. 매일 다시 울리는 것은 설계상 기대이며 AWS에서 미확인이다. OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
 
-OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
 기한 임박 기준: 기한까지 48시간 이하 남은 미삭제 계정이 있으면 임박이다 (도구 NEAR_SECONDS = 2일, platform-services PR 256 42e2c7fc).
 기한을 넘겨 지운 날: DeadlineExceeded 1과 함께 함수가 오류로 끝나 errors 경보도 같이 울릴 수 있다. 다음 날에는 정상으로 돌아온다. 도구는 기한이 지난 계정도 계속 지운다.
 로그에는 계정 번호를 남기지 않는다. 확인은 개수와 결과 코드로만 한다.
@@ -132,7 +131,7 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name dev-platform-withdrawal-hub
 
 - 시작은 정확히 24시간, 기한은 96~120시간(기본 120, 5일)이 Owner 목표다. 계약 개정 PR 281은 병합됐다(6695aeadb7dad8c531d201a52db83d2d377a1312). 병합은 발효나 삭제 켜기 승인이 아니다. 더 짧은 법적 기한이 확인되면 Product 계약에 따라 시작 시점을 앞당긴다.
 - 하루 1회와 2회 비교 (추천 1개: 하루 2회, 11:00·23:00 UTC): 1회는 기한 전 실행이 4번뿐이라 마지막 실행이 기한 직전에 올 수 있고, 실패 재시도 여지가 없다. 2회는 8번 기회를 주며 마지막 실행 여유가 크다. 비용은 일정 식과 경보 평가 수를 다시 계산하고 별도 계획을 받는 것이다. 이 PR에는 적용하지 않았다.
-- 기존 탈퇴 확인 함수의 기한 값은 설정이 아니라 코드 상수다. platform-services `scripts/dev_ai_withdrawal_deadline_check.py` 46행 `DEADLINE_SECONDS = 7 * erase.DAY`, 47행 `SOON_SECONDS = erase.DAY`(due-soon은 기한 1일 전). 같은 값이 고정 커밋 204d209f에도 있다. 인프라의 `modules/withdrawal-check/main.tf` 189~203행 설명 문구는 "7일"이다. 5일로 맞추려면 이 상수 두 곳과 설명을 바꾼다 (이번 작업에서는 바꾸지 않음). 새 확인 도구는 120시간 기준이고 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 확인 함수는 7일 기준이다.
+- 운영 중인 확인 함수는 아직 7일 기준이다(고정 커밋 204d209f의 코드 상수). dev의 새 확인 도구(5948e7c1)는 기본 120시간이고 DEV_AI_HUB_ERASE_DEADLINE_HOURS로 96~120만 받는다. 모듈의 경보 설명도 5일로 고쳤다. 새 ZIP과 경보 설명은 아직 AWS에 반영되지 않았다.
 - 백업 보존: 운영 표의 PITR은 35일로 설정돼 있다. 되돌릴 수 있는 구간은 표를 만든 시점(2026-12-28 08:30Z)부터 시작하므로 지금은 약 1일이다. 35일 구간이 쌓이기 전에는 그 밖의 복원 근거가 없다. 복원 전용 실행서의 "백업 35일" 확인은 설정이 아니라 되돌릴 수 있는 구간을 본다.
 - 지움 표시 40일 TTL은 운영 표에서 켜져 있다. 복원 때는 옛 표의 TTL을 끄는 단계가 필요하다(복원 실행서 R1, Owner 결정 전).
 - 자동 재시도가 없다. 실패한 날은 다음 날 같은 확인을 다시 한다. 기한을 넘기는 계정이 생기면 기한 위험 경보가 먼저 울린다.
