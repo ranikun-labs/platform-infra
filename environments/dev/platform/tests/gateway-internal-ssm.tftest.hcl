@@ -145,3 +145,88 @@ run "wiring_and_parameter_name_match_their_sources" {
     error_message = "The Gateway secret override must be the only change in services.tf, and use the same parameter as the execution grant."
   }
 }
+
+# With dual auth on, only the internal secret changes. The dual-auth secrets keep their Secrets Manager references.
+run "dual_auth_on_changes_only_the_internal_secret" {
+  command = plan
+  variables {
+    gateway_execution_ssm_enabled        = true
+    gateway_internal_from_ssm_enabled    = true
+    carelog_enrollment_origin            = "https://dev-carelog.dev.internal:8443"
+    carelog_claims_origin                = "https://dev-carelog.dev.internal:8443"
+    carelog_registration_allowed_origins = ["https://carelog-fe-dev.ranikunlabs.workers.dev"]
+    core_truststore = {
+      trust_init_image   = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core-trust-init@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core-trust-init"
+    }
+    core_runtime = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/core@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/core"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        PLATFORM_IDENTITY_REDIS_HOST     = "platform-valkey.dev.internal"
+        PLATFORM_IDENTITY_REDIS_PORT     = "6379"
+        PLATFORM_IDENTITY_DATASOURCE_URL = "jdbc:postgresql://platform-db.dev.internal:5432/platform"
+      }
+      secrets = {
+        PLATFORM_IDENTITY_DATASOURCE_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-user-AbCdEf"
+        PLATFORM_IDENTITY_DATASOURCE_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-db-password-AbCdEf"
+        PLATFORM_IDENTITY_JWT_SECRET_KEY      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/platform-jwt-AbCdEf"
+      }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-core-abcdef"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+    dev_dual_auth = {
+      enabled                            = true
+      redis_tls_enabled                  = false
+      jwt_signing_key_secret_arn         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf"
+      finance_trusted_context_secret_arn = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+      carelog_enrollment_secret_arn      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+      product_claims_secret_arn          = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf"
+    }
+    gateway_runtime = {
+      image              = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ecr_repository_arn = "arn:aws:ecr:ap-northeast-2:111122223333:repository/gateway"
+      cpu                = 256
+      memory             = 512
+      environment = {
+        PLATFORM_GATEWAY_CARELOG_BE_URI   = "http://dev-carelog.dev.internal:8080"
+        PLATFORM_GATEWAY_REDIS_HOST       = "valkey.dev.internal"
+        PLATFORM_GATEWAY_REDIS_PORT       = "6379"
+        PLATFORM_GATEWAY_REDIS_KEY_PREFIX = "dev"
+      }
+      secrets = {
+        PLATFORM_GATEWAY_INTERNAL_SECRET         = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-internal-abcdef"
+        PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-jwt-abcdef"
+      }
+      execution_secret_arns  = ["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-internal-abcdef", "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-jwt-abcdef"]
+      execution_kms_key_arns = []
+      health_check           = { command = ["CMD", "/test"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+      log_retention_days     = 7
+    }
+  }
+
+  assert {
+    condition     = output.gateway_container_secrets["PLATFORM_GATEWAY_INTERNAL_SECRET"] == "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/gateway-internal"
+    error_message = "With dual auth on, the internal secret must still be the SSM parameter only."
+  }
+  assert {
+    condition     = output.gateway_container_secrets["PLATFORM_GATEWAY_FINANCE_REFERENCE_JWT_VERIFICATION_KEY"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-reference-signing-AbCdEf" && output.gateway_container_secrets["PLATFORM_GATEWAY_FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/finance-trusted-context-AbCdEf"
+    error_message = "Dual-auth Gateway secrets must keep their Secrets Manager references."
+  }
+  assert {
+    condition     = output.gateway_container_secrets["PLATFORM_GATEWAY_JWT_VERIFICATION_SECRET"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-jwt-abcdef"
+    error_message = "Other Gateway secrets must not change."
+  }
+  assert {
+    condition     = output.core_container_secrets["PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-claims-AbCdEf" && output.core_container_secrets["PLATFORM_IDENTITY_CARELOG_ENROLLMENT_CREDENTIAL"] == "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:dev/carelog-enrollment-AbCdEf"
+    error_message = "Core dual-auth secrets must not change with the Gateway switch."
+  }
+  assert {
+    condition     = length(output.gateway_container_secrets) == 4
+    error_message = "Gateway must keep its four secret keys (internal, JWT, two dual-auth keys)."
+  }
+}
