@@ -1,5 +1,5 @@
 {
-  "_comment": "DEV Lambda release product list (RPL-647). Read by scripts/dev-lambda-release/lib.sh (jq) now. Terraform does not read it yet (the next PR makes the Terraform roots read it with jsondecode). No account numbers, repository IDs or secrets here. Caller workflow files are paths without @ref.",
+  "_comment": "DEV Lambda release product list (RPL-647). Read by scripts/dev-lambda-release/lib.sh (jq) and by the Terraform roots (jsondecode). No account numbers, repository IDs or secrets here. dev_lambda_release: product gets a DEV release policy and role template (RPL-647). A role is created only when environments/dev/release-iam release_roles_enabled names it. alias_by_function_arn: RPL-633 grant for the document hub only. Caller workflow files are paths without @ref.",
   "products": {
     "finance": {
       "function_name": "ranikun-finance-dev-lambda",
@@ -22,6 +22,8 @@
       "writes_manifest": false
     },
     "document-hub": {
+      "dev_lambda_release": true,
+      "alias_by_function_arn": true,
       "function_name": "dev-platform-document-hub",
       "repository": "ranikun-labs/platform-services",
       "aliases": ["web", "mcp"],
@@ -35,6 +37,8 @@
       "writes_manifest": false
     },
     "identity": {
+      "dev_lambda_release": true,
+      "alias_by_function_arn": false,
       "function_name": "ranikun-platform-dev-identity",
       "repository": "ranikun-labs/platform-services",
       "aliases": ["live"],
@@ -45,6 +49,8 @@
       "writes_manifest": false
     },
     "devai-oauth": {
+      "dev_lambda_release": true,
+      "alias_by_function_arn": false,
       "function_name": "dev-platform-oauth",
       "repository": "ranikun-labs/oh-my-ai",
       "aliases": ["live"],
@@ -58,6 +64,8 @@
       "writes_manifest": true
     },
     "devai-mcp": {
+      "dev_lambda_release": true,
+      "alias_by_function_arn": false,
       "function_name": "dev-platform-mcp-resource",
       "repository": "ranikun-labs/oh-my-ai",
       "aliases": ["live"],
