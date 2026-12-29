@@ -7,6 +7,7 @@ output "alarm_names" {
   description = "Every CloudWatch alarm this root manages."
   value = sort(concat(
     [for a in aws_cloudwatch_metric_alarm.lambda : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.lambda_p99 : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.api : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.ses : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.db_idle_connections : a.alarm_name],
