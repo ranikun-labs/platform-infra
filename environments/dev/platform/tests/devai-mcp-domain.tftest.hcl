@@ -259,3 +259,42 @@ run "mcp_route_switch_builds_approved_arn" {
     error_message = "Switch on: the permission names the approved <env>-platform-mcp-resource ARN built from aws_region and aws_account_id."
   }
 }
+
+run "mcp_verify_route_off_creates_nothing" {
+  command = plan
+
+  variables {
+    devai_mcp_domains_enabled = true
+    devai_mcp_route_enabled   = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_mcp_verify) == 0 && length(aws_lambda_permission.devai_mcp_verify) == 0 && length(aws_lambda_permission.devai_mcp_verify_live) == 0
+    error_message = "Verify switch off (default): no verification route and no verification permission."
+  }
+}
+
+run "mcp_verify_route_on_adds_exactly_one_path_and_permission" {
+  command = plan
+
+  variables {
+    devai_mcp_domains_enabled      = true
+    devai_mcp_route_enabled        = true
+    devai_mcp_verify_route_enabled = true
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.devai_mcp_verify) == 1 && length(aws_lambda_permission.devai_mcp_verify) == 1 && length(aws_lambda_permission.devai_mcp_verify_live) == 0
+    error_message = "Verify switch on (live route off): one GET route and one unqualified permission (2 adds). No live permission."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.devai_mcp_verify[0].route_key == "GET /.well-known/openai-apps-challenge" && length(aws_apigatewayv2_route.devai_mcp) == 1 && aws_apigatewayv2_route.devai_mcp[0].route_key == "ANY /mcp"
+    error_message = "The verify route is the exact GET path only; the ANY /mcp route is unchanged."
+  }
+
+  assert {
+    condition     = strcontains(file("devai-mcp-verify-route.tf"), "source_arn    = \"$${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET$${local.devai_mcp_verify_path}\"") && aws_lambda_permission.devai_mcp_verify[0].function_name == "arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-mcp-resource"
+    error_message = "The verify permission allows only this GET path on the approved MCP function."
+  }
+}

@@ -257,6 +257,12 @@ Adds the public entry point `mcp.devai.ranikunlabs.com` for the MCP Lambda (`<en
 2. Owner registers the validation CNAME in Cloudflare (DNS only). Wait for ISSUED.
 3. `devai_mcp_certificate_issued = true`. Read `devai_mcp_domain_target` and register the `mcp` CNAME in Cloudflare with the grey cloud (DNS only, proxy off). The proxy must stay off: with it on, the source IP that the MCP rate limit uses is the Cloudflare edge, not the client.
 
+### ChatGPT domain verification path (RPL-605, off by default)
+- Switch `devai_mcp_verify_route_enabled` (default false, file `devai-mcp-verify-route.tf`): one exact `GET /.well-known/openai-apps-challenge` route on the existing MCP integration, plus one permission per target that allows only that path. `ANY /mcp` is unchanged.
+- Token: not in this repository. The MCP server reads it from its own configuration; without it the server answers 404.
+- Enabling order: 1) deploy the server code, 2) set the token in server configuration, 3) set the switch to true (plan adds 2), 4) `GET https://<mcp host>/.well-known/openai-apps-challenge` returns the token.
+- Turning it off removes 2 resources (the route and the permission). Needs a separate Owner approval.
+
 ### Owner manual steps (not in this repo)
 - Cloudflare: 1 validation CNAME (from `devai_mcp_domain_validation_records`), then 1 `mcp` CNAME to `devai_mcp_domain_target` after ISSUED. Both DNS only.
 - Lambda environment values are set by the MCP deploy path, not by Terraform (see the MCP deploy blocker in the RPL-521 PR): `REMOTE_HARNESS_ALLOWED_HOSTS=mcp.devai.ranikunlabs.com`, `OAUTH_RESOURCE_ID=https://mcp.devai.ranikunlabs.com/mcp`.
