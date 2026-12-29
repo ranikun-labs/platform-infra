@@ -121,7 +121,7 @@ resource "aws_apigatewayv2_integration" "devai_mcp" {
   payload_format_version = "2.0"
   timeout_milliseconds   = 29000
   # The :live permission exists before the URI moves; the old permission is removed only after the URI moved (destroy order).
-  depends_on = [aws_lambda_permission.devai_mcp, aws_lambda_permission.devai_mcp_live]
+  depends_on = [aws_lambda_permission.devai_mcp, aws_lambda_permission.devai_mcp_live, aws_lambda_permission.devai_mcp_verify, aws_lambda_permission.devai_mcp_verify_live]
 
   lifecycle {
     precondition {

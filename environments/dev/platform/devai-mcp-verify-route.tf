@@ -7,7 +7,9 @@
 #
 # Enabling order (runbook, README "MCP domain"): 1) server code deployed, 2) token set in server configuration,
 # 3) devai_mcp_verify_route_enabled = true, 4) GET https://<mcp host>/.well-known/openai-apps-challenge returns the token.
-# Turning it off removes 2 resources (route and permission) and needs a separate Owner approval.
+# With both permissions present (unqualified and :live), the route plus the two permissions give add/remove counts of 3, not 2.
+# After live switching, a new version publish and the live alias move are needed so the server configuration reaches the public path.
+# Turning it off needs a separate Owner approval.
 
 variable "devai_mcp_verify_route_enabled" {
   description = "RPL-605: GET /.well-known/openai-apps-challenge route on the MCP API, one path only. Default false. Needs the MCP route (devai_mcp_route_enabled or devai_mcp_function_arn) and devai_mcp_domains_enabled."
@@ -22,6 +24,9 @@ variable "devai_mcp_verify_route_enabled" {
 locals {
   devai_mcp_verify_path = "/.well-known/openai-apps-challenge"
   devai_mcp_verify_on   = var.devai_mcp_verify_route_enabled && local.devai_mcp_route_on == 1 ? 1 : 0
+  # One source ARN for both verify permissions: stage any, GET, this path only.
+  # try(): locals are evaluated even when the API count is 0 (switch off); the value is only used when the permission exists.
+  devai_mcp_verify_source_arn = try("${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET${local.devai_mcp_verify_path}", "")
 }
 
 resource "aws_apigatewayv2_route" "devai_mcp_verify" {
@@ -38,7 +43,7 @@ resource "aws_lambda_permission" "devai_mcp_verify" {
   action        = "lambda:InvokeFunction"
   function_name = local.devai_mcp_fn_arn
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET${local.devai_mcp_verify_path}"
+  source_arn    = local.devai_mcp_verify_source_arn
 }
 
 # Qualified permission for alias live, created with the live route (same rule as AllowDevaiMcpApiLive).
@@ -49,6 +54,6 @@ resource "aws_lambda_permission" "devai_mcp_verify_live" {
   function_name = local.devai_mcp_fn_arn
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET${local.devai_mcp_verify_path}"
+  source_arn    = local.devai_mcp_verify_source_arn
   depends_on    = [aws_lambda_alias.devai_mcp_live, data.aws_lambda_alias.devai_mcp_live_exists]
 }

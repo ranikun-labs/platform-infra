@@ -31,6 +31,7 @@
 
 1. `environments/dev/platform`의 입력에 `devai_oauth_live_alias_version = N`(또는 `devai_mcp_live_alias_version`)을 넣는다. 값은 게시 버전 번호만 가능하다. `$LATEST`와 0·음수·소수는 거부된다.
 2. `terraform plan`을 본다. 기대값: `aws_lambda_alias.devai_oauth_live[0]`(또는 MCP) 생성 1개. OAuth이고 예약 호출이 켜져 있으면 역할 정책 `aws_iam_role_policy.m20_scheduler`의 `Resource`에 `:live` 추가 1건이 더 있다(예약 대상은 아직 바뀌지 않는다). 같은 변경이 출력값 `m20_scheduler_policy_json`에도 보이며, 이것도 정상이다(예약이 켜져 있을 때만 출력이 있다). 통합·옛 권한·예약 대상 변경은 없어야 한다. 다른 변경이 보이면 적용하지 않는다(멈춤 조건 C).
+   - RPL-605 검증 경로(`devai_mcp_verify_route_enabled`)가 켜져 있으면 MCP 검증 권한 `AllowDevaiMcpVerify`가 1건 더 생긴다. 예상 범위다.
 3. Owner 승인 후 적용한다.
 4. 확인: `aws lambda get-alias --function-name <이름> --name live`가 버전 `N`을 가리키고, 공개 경로(통합 URI)는 여전히 `$LATEST`다.
 
@@ -44,6 +45,7 @@
    - API 통합 URI가 `…function:<이름>:live/invocations`로 바뀜. 권한은 옛 것 그대로다.
    - OAuth만: 예약 호출 대상이 `…:live`로 바뀌고, `aws_lambda_function_event_invoke_config.m20_oauth_live` 생성.
    - 옛 무한정자 권한(`AllowDevaiOauthApi`, `AllowDevaiMcpApi`)은 **아직 삭제되지 않아야 한다.**
+   - RPL-605 검증 경로가 켜져 있으면 검증 권한 `AllowDevaiMcpVerifyLive`(`:live`)가 1건 더 생긴다. 예상 범위다.
 3. Owner 승인 후 적용한다.
 4. 확인:
    - `aws apigatewayv2 get-integration`의 URI가 `:live`로 끝나는지 확인한다(경로 확인은 12.3절의 규칙과 같다).
