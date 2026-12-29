@@ -18,87 +18,44 @@ info() {
   echo "$*"
 }
 
-# Fixed allowlist: product -> function name, the only caller repository allowed for it, the aliases a release moves
-# (in move order) and whether the product has a database. Anything else is refused.
-# finance and carelog keep the single alias `live`. document-hub (RPL-633) has no database and moves `web` then `mcp`.
+# Product list (RPL-647 A): config/dev-lambda-products.json in the pinned workflow commit (LAMBDA_ROOT). Read with jq.
+# Only this fixed relative path is read. Environment variables and the calling repository cannot change it.
+# Any problem stops before AWS: no jq, no file, broken JSON, unknown product, empty value, duplicate function name.
+PRODUCT_CONFIG_FILE="$LAMBDA_ROOT/config/dev-lambda-products.json"
+
+product_config_check() {
+  command -v jq >/dev/null 2>&1 || die "jq is missing on this runner; refused before AWS"
+  [[ -f "$PRODUCT_CONFIG_FILE" ]] || die "product list file is missing; refused before AWS"
+  jq -e '.products | type == "object" and length > 0' "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 \
+    || die "product list file is broken; refused before AWS"
+  # Two products must never name the same function (a release would move another product's alias).
+  jq -e '([.products[].function_name] | length) == ([.products[].function_name] | unique | length)' "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 \
+    || die "product list names one function for two products; refused before AWS"
+}
+
 resolve_product() {
-  case "${1:-}" in
-    finance)
-      FUNCTION_NAME="ranikun-finance-dev-lambda"
-      ALLOWED_REPO="ranikun-labs/finance-harness-be"
-      RELEASE_ALIASES="live"
-      PRODUCT_HAS_DB="yes"
-      ;;
-    carelog)
-      FUNCTION_NAME="ranikun-carelog-dev-lambda"
-      ALLOWED_REPO="ranikun-labs/carelog-be"
-      RELEASE_ALIASES="live"
-      PRODUCT_HAS_DB="yes"
-      ;;
-    document-hub)
-      FUNCTION_NAME="dev-platform-document-hub"
-      ALLOWED_REPO="ranikun-labs/platform-services"
-      RELEASE_ALIASES="web mcp"
-      # No database: the DB migration gate is declared off for this product (see db_gate), not switched off by an empty input.
-      PRODUCT_HAS_DB="no"
-      ROUTE_REQUIRED="no"
-      ;;
-    identity)
-      # RPL-446 login Lambda. Moves only alias live: the document-hub alias (RPL-633) is not moved (see docs, Owner decision).
-      FUNCTION_NAME="ranikun-platform-dev-identity"
-      ALLOWED_REPO="ranikun-labs/platform-services"
-      RELEASE_ALIASES="live"
-      PRODUCT_HAS_DB="yes"
-      # The API must be verified to point at alias live before any write (see route_check).
-      ROUTE_REQUIRED="yes"
-      ;;
-    devai-oauth)
-      # OAuth Lambda. Today the API integration targets the unqualified function ARN ($LATEST) and no alias exists.
-      FUNCTION_NAME="dev-platform-oauth"
-      ALLOWED_REPO="ranikun-labs/oh-my-ai"
-      RELEASE_ALIASES="live"
-      PRODUCT_HAS_DB="yes"
-      ROUTE_REQUIRED="yes"
-      ;;
-    devai-mcp)
-      # Public MCP Lambda. Same state as devai-oauth: the API integration targets $LATEST and no alias exists.
-      FUNCTION_NAME="dev-platform-mcp-resource"
-      ALLOWED_REPO="ranikun-labs/oh-my-ai"
-      RELEASE_ALIASES="live"
-      PRODUCT_HAS_DB="yes"
-      ROUTE_REQUIRED="yes"
-      ;;
-    *)
-      die "product is not on the allowlist (finance, carelog, document-hub, identity, devai-oauth, devai-mcp)"
-      ;;
-  esac
-  # Caller workflow files (path without @ref) allowed to call the release for this product. Empty = refused (no caller yet).
-  # A file that picks the product from its own input (rollback) cannot separate products; see docs 12.12.
-  case "$1" in
-    devai-oauth|devai-mcp)
-      CALLER_WORKFLOWS="ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-auto-deploy.yml ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-rollback.yml"
-      ;;
-    document-hub)
-      CALLER_WORKFLOWS="ranikun-labs/platform-services/.github/workflows/dev-document-hub-release.yml ranikun-labs/platform-services/.github/workflows/dev-document-hub-rollback.yml"
-      ;;
-    *)
-      CALLER_WORKFLOWS=""
-      ;;
-  esac
-  # Public domain whose API mapping must call the release alias (route check, read-only). Fixed per product.
-  # Not a caller input. Sources: environments/dev/platform/devai-api-domains.tf and devai-mcp-domain.tf (variable defaults).
-  # If identity's var.api_id is not the API behind its domain, the route check refuses (fail closed).
-  ROUTE_DOMAIN=""
-  case "${1:-}" in
-    identity) ROUTE_DOMAIN="api.devai.ranikunlabs.com" ;;
-    devai-oauth) ROUTE_DOMAIN="oauth.devai.ranikunlabs.com" ;;
-    devai-mcp) ROUTE_DOMAIN="mcp.devai.ranikunlabs.com" ;;
-  esac
+  product_config_check
+  local p="${1:-}"
+  [[ -n "$p" ]] || die "product is not on the allowlist (empty product); refused before AWS"
+  jq -e --arg p "$p" '.products | has($p)' "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 \
+    || die "product is not on the allowlist (not in the product list); refused before AWS"
+  FUNCTION_NAME="$(jq -r --arg p "$p" '.products[$p].function_name // ""' "$PRODUCT_CONFIG_FILE")"
+  ALLOWED_REPO="$(jq -r --arg p "$p" '.products[$p].repository // ""' "$PRODUCT_CONFIG_FILE")"
+  RELEASE_ALIASES="$(jq -r --arg p "$p" '(.products[$p].aliases // []) | join(" ")' "$PRODUCT_CONFIG_FILE")"
+  [[ "$FUNCTION_NAME" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || die "product list: function name is empty or invalid; refused before AWS"
+  [[ "$ALLOWED_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "product list: repository is empty or invalid; refused before AWS"
+  [[ -n "$RELEASE_ALIASES" ]] || die "product list: no alias to move; refused before AWS"
+  # DB migration gate: declared per product (no database = off), never by an empty input.
+  PRODUCT_HAS_DB="$(jq -r --arg p "$p" 'if .products[$p].requires_db_check then "yes" else "no" end' "$PRODUCT_CONFIG_FILE")"
+  # Route check: the API must be verified to point at alias live before any write (identity, OAuth, MCP).
+  ROUTE_REQUIRED="$(jq -r --arg p "$p" 'if .products[$p].route_required then "yes" else "no" end' "$PRODUCT_CONFIG_FILE")"
+  # Public domain whose API mapping must call the release alias. Fixed in the list; not a caller input.
+  ROUTE_DOMAIN="$(jq -r --arg p "$p" '.products[$p].public_host // ""' "$PRODUCT_CONFIG_FILE")"
   # OAuth and MCP packages come from oh-my-ai scripts/deploy/build-lambda-zip.sh. Its output is required (verify_manifest).
-  BUILDER_MANIFEST="no"
-  case "${1:-}" in
-    devai-oauth|devai-mcp) BUILDER_MANIFEST="yes" ;;
-  esac
+  BUILDER_MANIFEST="$(jq -r --arg p "$p" 'if .products[$p].writes_manifest then "yes" else "no" end' "$PRODUCT_CONFIG_FILE")"
+  # Caller workflow files (path without @ref) allowed for this product. Empty = refused (no caller yet).
+  # A file that picks the product from its own input (rollback) cannot separate products; see docs 12.12.
+  CALLER_WORKFLOWS="$(jq -r --arg p "$p" '((.products[$p].caller_workflows.release // []) + (.products[$p].caller_workflows.rollback // [])) | join(" ")' "$PRODUCT_CONFIG_FILE")"
   # New products (2026-12-28 review M3): migration regex and db_or_format_change must be given explicitly.
   NEW_PRODUCT="no"
   if [[ "${ROUTE_REQUIRED:-no}" == "yes" ]]; then NEW_PRODUCT="yes"; fi

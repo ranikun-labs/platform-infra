@@ -156,12 +156,18 @@ class ReleaseScriptTest(unittest.TestCase):
         copy_root = self.tmp / "repo"
         self.scripts = copy_root / "scripts" / "dev-lambda-release"
         shutil.copytree(SCRIPTS, self.scripts)
-        lib = self.scripts / "lib.sh"
-        original = 'CALLER_WORKFLOWS=""'
-        text = lib.read_text()
-        if text.count(original) != 1:
-            raise RuntimeError(f"test setup: expected exactly 1 caller line in lib.sh, found {text.count(original)}")
-        lib.write_text(text.replace(original, f'CALLER_WORKFLOWS="{TEST_CALLER_FILE}"'))
+        # RPL-647 A: lib.sh reads the product list from the commit root (LAMBDA_ROOT), so the copy needs the config too.
+        shutil.copytree(REPO / "config", copy_root / "config")
+        # RPL-647 A: the caller files now come from the product list. The copy gives a test caller file to the three
+        # products that have none in the real list (finance, carelog, identity). Any other set = setup fails.
+        config_path = copy_root / "config" / "dev-lambda-products.json"
+        config = json.loads(config_path.read_text())
+        no_caller = sorted(n for n, p in config["products"].items() if not p["caller_workflows"]["release"])
+        if no_caller != ["carelog", "finance", "identity"]:
+            raise RuntimeError(f"test setup: products without a caller file changed: {no_caller}")
+        for name in no_caller:
+            config["products"][name]["caller_workflows"]["release"] = [TEST_CALLER_FILE]
+        config_path.write_text(json.dumps(config))
         git_id = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
         subprocess.run(["git", "-C", str(copy_root), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(copy_root), "add", "-A"], check=True)
