@@ -33,10 +33,10 @@ m20_revoke_retry_schedule_active  = true
 devai_grant_operator_enabled             = true
 devai_grant_operator_identity_table_name = "dev-platform-identity"
 # RPL-636: the Gateway execution role may also read one SSM parameter (gateway-internal). Boolean only: the boundary and
-# parameter ARNs are built in Terraform. The old secret stays readable and the container still reads it. Not a secret.
+# parameter ARNs are built in Terraform. The old secret stays readable for rollback. Not a secret.
 gateway_execution_ssm_enabled = true
 # RPL-636: the Gateway container reads PLATFORM_GATEWAY_INTERNAL_SECRET from SSM (/ranikun/dev/shared/gateway-internal).
 # Only that one valueFrom changes; the old Secrets Manager secret stays in gateway_runtime.secrets for rollback.
-# Plan: one new Gateway baseline task definition revision (add 1, replace 1; skip_destroy keeps the old revision in AWS).
+# Plan: one Gateway baseline task definition replacement (shown as add 1, change 0, destroy 1; skip_destroy keeps the old revision in AWS).
 # The running service does not change until the next Gateway release (td-source=release) takes the new baseline.
 gateway_internal_from_ssm_enabled = true
