@@ -27,6 +27,10 @@ Operational notes for idle scale-to-zero:
 
 ## Committed pinned inputs (`dev-pinned.tfvars`)
 
+- **Gateway 없이 제품 서버만 켜진 경우 (RPL-201).** `idle_scale_to_zero_gateway_absent_enabled`(기본 false)를 켜면 Gateway 작업이 없고 Core·Carelog·Finance 중 하나라도 켜진 상태가 10분 이어질 때도 모두 0으로 줄인다. 이 조건은 기존 idle 알람과 분리된 별도 알람(`<prefix>-gateway-absent-scale-to-zero`, 12분 중 10분 이상 조건)이며, 기존 알람 식은 바뀌지 않는다. 꺼짐이면 이 알람은 만들어지지 않는다.
+  - Gateway 없이 제품 서버를 시험하기 전에는 `idle_scale_to_zero_alarm_actions_enabled = false`를 먼저 적용한다. 시험이 끝나면 `true`로 되돌린다.
+  - Gateway가 이 ECS 서비스가 아닌 곳에서 돌면 켜지 않는다. 그 경우 Gateway 작업이 없어 실제 사용자가 있어도 제품 서버가 꺼진다.
+  - 켜기 전 실측 항목: 지표 지연 분(늦게 도착하는 ECS 지표), 데이터가 없는 지표의 FILL 결과, 행동을 멈춘 채 ALARM이 되는지, 기존 조건 회귀 없음, 0대 직후 다시 깨웠을 때 바로 꺼지지 않는지.
 - `environments/dev/platform/dev-pinned.tfvars` sets `idle_scale_to_zero_enabled = true`. It is committed on purpose so the DEV plan never turns this safety input off by omission.
 - The plan action (`.github/actions/dev-terraform-plan`, called from the `plan` job in `dev-platform-plan.yml`) passes it **last** (after the secret tfvars) when `pinned_vars` is set, so the secret cannot override it. If the file is missing, the plan fails.
 - `scripts/dev-terraform plan platform ...` also passes it last when the file exists.

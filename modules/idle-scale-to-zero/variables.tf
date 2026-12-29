@@ -60,11 +60,15 @@ variable "idle_evaluation_minutes" {
   }
 }
 
-# Opt-in (RPL-201). The access-log signal is silent while the Gateway is stopped, so a product started alone would never
-# scale down. When true, the same alarm also fires if the Gateway has no running tasks, no probe lines, and a product
-# service has running tasks, for idle_evaluation_minutes. Still scale-to-zero only. Off keeps the plan unchanged.
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+
+# Opt-in (RPL-201). The idle alarm misses a product started without the Gateway. This separate alarm covers that case.
+# Off (default) creates no alarm, so the plan does not change.
 variable "gateway_absent_scale_to_zero" {
-  description = "Opt-in, default false. Also scale every service to 0 when the Gateway has no running tasks and no probe lines while another service still has running tasks for idle_evaluation_minutes."
+  description = "Opt-in, default false. Creates a separate alarm that sets every service to 0 when the Gateway has no running tasks and no probe lines while another service has running tasks for idle_evaluation_minutes of idle_evaluation_minutes + 2 periods."
   type        = bool
   default     = false
 }
@@ -73,9 +77,4 @@ variable "gateway_service_key" {
   description = "Key in services that names the Gateway service. Used only when gateway_absent_scale_to_zero is true."
   type        = string
   default     = "gateway"
-}
-
-variable "tags" {
-  type    = map(string)
-  default = {}
 }
