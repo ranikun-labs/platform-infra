@@ -98,9 +98,9 @@ run "wiring_and_boundary_name_match_their_sources" {
     condition = (
       var.gateway_execution_ssm_enabled &&
       length(regexall("execution_permissions_boundary_arn\\s+= local\\.gateway_execution_boundary_arn\\n", file("services.tf"))) == 1 &&
-      length(regexall("execution_permissions_boundary_arn\\s+= var\\.core_preserve\\.execution_permissions_boundary_arn\\n", file("services.tf"))) == 1
+      length(regexall("execution_permissions_boundary_arn\\s+= local\\.core_execution_boundary_arn\\n", file("services.tf"))) == 1
     )
-    error_message = "Only the Gateway module may use the switched boundary; Core keeps core_preserve."
+    error_message = "Only the Gateway module may use the Gateway switched boundary; Core uses its own core_execution_ssm_enabled switch."
   }
   assert {
     condition     = strcontains(file("../release-boundaries/ecs-execution.tf"), "gateway = \"${basename(local.gateway_execution_boundary_arn)}\"")
