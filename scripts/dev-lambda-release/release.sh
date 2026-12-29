@@ -155,6 +155,10 @@ NEW_VERSION="$(aws lambda publish-version --function-name "$FUNCTION_NAME" --cod
 is_published_version "$NEW_VERSION" || die "publish-version returned a non-numeric version (alias unchanged)"
 [[ "$(fn_config "$NEW_VERSION" CodeSha256)" == "$B64" ]] || die "published version digest mismatch (alias unchanged)"
 info "published version: $NEW_VERSION"
+# RPL-647: no alias moves until the published version is Active (and SnapStart optimized when it is on).
+# Failed, timeout or a read error stops here with every alias unchanged. Same-version reruns pass through this too.
+wait_version_active "$NEW_VERSION" || die "published version $NEW_VERSION is not ready ($WAIT_REASON); alias unchanged (nothing switched)"
+info "version $NEW_VERSION is Active"
 # Success needs a passed public check (review M2). Not confirmed = deployed_unverified, exit 1: the alias stays where it is
 # and a person decides. Returns only when the check passed or failed; the caller handles failed.
 public_checks_or_stop() {

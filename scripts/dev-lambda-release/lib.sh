@@ -345,6 +345,51 @@ fn_config() {
     --query "$query" --output text
 }
 
+# wait_version_active VERSION (RPL-647): called after publish-version and before any alias write, and before a rollback
+# moves an alias to its target. A new version can start Pending (SnapStart optimization also runs after publish), so
+# the alias must not point at it before it is Active. Passes only when State is Active and, when SnapStart is on
+# (ApplyOn set and not None), OptimizationStatus is On. Failed, Inactive, an unknown state, a read error or the time
+# budget (LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS, default 600, under the 15-minute rollback job) returns 1 with WAIT_REASON.
+# Poll interval LAMBDA_RELEASE_POLL_SECONDS (default 5). Each poll also counts at least 1 second of the budget, so a
+# zero interval (tests) cannot loop forever. Only read-only calls. No alias or code is written here.
+wait_version_active() {
+  local version="$1" limit="${LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS:-600}" interval="${LAMBDA_RELEASE_POLL_SECONDS:-5}"
+  local waited=0 step out state apply opt
+  step=$(( interval > 0 ? interval : 1 ))
+  WAIT_REASON=""
+  while :; do
+    if ! out="$(fn_config "$version" '[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]' 2>/dev/null)"; then
+      WAIT_REASON="could not read version $version (read error)"
+      return 1
+    fi
+    read -r state apply opt <<<"$out"
+    case "$state" in
+      Active)
+        if [[ -z "${apply:-}" || "$apply" == "None" || "$opt" == "On" ]]; then
+          return 0
+        fi
+        # SnapStart on: Active alone is not enough, the optimization must be On.
+        ;;
+      Pending)
+        ;;
+      Failed|Inactive)
+        WAIT_REASON="version $version is $state"
+        return 1
+        ;;
+      *)
+        WAIT_REASON="version $version is in an unknown state (${state:-empty})"
+        return 1
+        ;;
+    esac
+    if (( waited >= limit )); then
+      WAIT_REASON="timeout after ${limit}s: version $version is $state${apply:+, SnapStart $apply/${opt:-none}}"
+      return 1
+    fi
+    sleep "$interval"
+    waited=$(( waited + step ))
+  done
+}
+
 # Checks that one alias points at the expected version and that its code is the expected digest and Active.
 verify_live() {
   local name="$1" expect_version="$2" expect_b64="$3" state code
