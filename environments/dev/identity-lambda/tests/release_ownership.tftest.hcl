@@ -30,6 +30,7 @@ variables {
   identity_table_name                = "reused-identity-table"
   lambda_reserved_concurrency        = 10
   document_hub_account_check_enabled = true
+  dev_ai_email_login_enabled         = true
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"
@@ -79,7 +80,8 @@ run "environment_change_is_planned" {
   command = plan
 
   variables {
-    lambda_memory_mb = 2048
+    lambda_memory_mb           = 2048
+    dev_ai_email_login_enabled = true
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"

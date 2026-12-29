@@ -196,6 +196,15 @@ variable "dev_ai_signup_enabled" {
   nullable    = false # null must mean closed, not a missing key
 }
 
+# Email login switch (RPL-673): PLATFORM_IDENTITY_DEVAIAUTH_EMAILLOGIN_ENABLED. The live DEV value is "true", set outside this root until now.
+# No default on purpose: a missing value drops the key from the environment, and the next apply could close email login silently.
+# Required while dev_ai_auth.enabled (precondition in main.tf). Set it explicitly in the DEV inputs.
+variable "dev_ai_email_login_enabled" {
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_EMAILLOGIN_ENABLED (RPL-673). true keeps email login open (the live DEV value). Required while dev_ai_auth.enabled: no default, so a missing input fails at plan instead of closing login."
+  type        = bool
+  default     = null
+}
+
 # Terms and privacy notice versions (RPL-557). The rules copy TermsCatalog.parse in platform-services: a value the app refuses at startup is refused here at plan.
 variable "dev_ai_terms" {
   description = <<-EOT
