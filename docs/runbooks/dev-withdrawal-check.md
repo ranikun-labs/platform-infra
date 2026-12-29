@@ -21,17 +21,19 @@ ZIP 진입점 계약:
 
 - 핸들러 문자열: `dev_ai_withdrawal_deadline_check.handler`(파일 이름 `dev_ai_withdrawal_deadline_check.py`, 함수 `handler(event, context)`).
 - 두 파일은 같은 폴더(ZIP 최상위)에 있어야 한다. 확인 도구는 `import dev_ai_account_erasure as erase`로 같은 폴더의 파일을 가져온다. 하위 폴더에 넣으면 import가 실패하고 `CHECK_FAILED`로 끝난다.
-- 런타임은 `python3.13`으로 정했다. boto3는 Lambda 런타임에 들어 있어 ZIP에 넣지 않는다. 런타임 지원 기간은 apply 전에 확인한다(UNKNOWN).
+- 런타임은 `python3.13`으로 정했다. boto3는 Lambda 런타임에 들어 있어 ZIP에 넣지 않는다.
+- Python 3.13 지원 기간(AWS Lambda runtimes 문서 기준, 코디네이터 전달값. 이 저장소에서 문서를 직접 열어 확인하지는 않았다): 지원 종료 2029-06-30, 새 함수 생성 차단 2029-07-31, 함수 수정 차단 2029-08-31. 지금 시점에서 막는 값은 아니다. apply 직전에 한 번 다시 확인한다.
 
 ## 2. 켜는 순서
 
 1. 준비 표를 모두 채운다. ZIP 버전·해시를 PR 본문에 적는다(코드에는 고정하지 않는다).
 2. 권한 상한을 만든다(Owner Gate, 관리자 로컬 apply, CI는 이 루트를 적용하지 않는다). `environments/dev/release-boundaries`에서 `withdrawal_check_boundary_enabled = true`와 `withdrawal_check_scheduler_boundary_enabled = true`로 apply한다. 두 상한은 `prevent_destroy`다.
 3. 출력 `withdrawal_check_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_check_permissions_boundary_arn`에, 출력 `withdrawal_check_scheduler_boundary_arn`을 `withdrawal_check_scheduler_permissions_boundary_arn`에 넣는다.
-4. `withdrawal_check_enabled = true`만 켜서 apply한다(document-hub 루트). 일정은 아직 없다. Owner 승인 필요.
-5. 첫 실행을 손으로 한다(아래 3절). 결과 확인 뒤에만 다음 단계로 간다.
-6. `withdrawal_check_schedule_enabled = true`로 apply한다. 매일 12:00 UTC(한국 시간 21:00)에 실행된다. 켜는 날의 규칙은 아래 "완료 없음 경보의 첫날"을 따른다.
+4. 허브 동시 실행 한도는 0인 채로 둔다. `withdrawal_check_enabled = true`만 켜서 apply한다(document-hub 루트). 일정은 아직 없다. Owner 승인 필요.
+5. 첫 실행을 손으로 한다(아래 3절). `result`가 `COMPLETE`이고 종료 코드가 0 또는 10이면 결과 확인이 끝난 것이다. 그 전에는 다음 단계로 가지 않는다.
+6. 다음 12:00 UTC 전에 `withdrawal_check_schedule_enabled = true`와 허브 동시 실행 한도 10을 **함께** apply한다(한 번의 apply, Owner 승인). 일정은 매일 12:00 UTC(한국 시간 21:00)에 실행된다. 켜는 날의 규칙은 아래 "완료 없음 경보의 첫날"을 따른다.
 7. 첫 예약 실행 뒤 Completed 지표와 로그 한 줄을 확인한다.
+8. 탈퇴 계정이 없는 동안의 수동 1회는 문서 조회 권한을 증명하지 못한다(한계는 9절). 첫 탈퇴 계정이 생긴 날 결과를 확인한다.
 
 ## 3. 첫 실행 확인
 
@@ -74,12 +76,21 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 - 확인하지 못한 것(UNKNOWN): CloudWatch가 켠 직후 칸을 어떻게 평가하는지는 AWS에서 확인하지 않았다(AWS 호출 금지). 켜기 전 시험 계정 또는 손 실행 한 번으로 확인한다.
 - 일정을 끄면 이 경보도 같은 스위치로 함께 사라진다.
 
+## 4-1. 수동 1회의 한계
+
+- 탈퇴 계정이 없을 때의 수동 1회(3절)는 상태 표·허브 표를 읽는 권한(6절)을 증명하지 못한다. 확인할 대상이 없어서 `COMPLETE`로 끝나도 읽기 권한의 정확성은 남는다.
+- 그래서 첫 탈퇴 계정이 생긴 날 결과(건수, 종료 코드, 확인하지 못한 계정 수)를 확인한다.
+
 ## 5. 되돌리기
 
-- 일정만 끈다: `withdrawal_check_schedule_enabled = false`로 apply. 일정과 일정 역할, 완료 없음 경보가 지워진다. 함수와 나머지 경보는 남는다.
-- 함수까지 끈다: `withdrawal_check_schedule_enabled`와 `withdrawal_check_enabled`를 **함께** `false`로 바꿔 apply한다. 일정이 켜진 채 함수만 끄면 입력 검사에서 plan이 실패한다(일정은 함수를 필요로 한다). 함수, 역할, 로그 그룹(로그가 함께 지워진다)과 경보가 지워진다. 문서 허브 표와 상태 표는 건드리지 않는다.
-- 권한 상한(`withdrawal_check_boundary_enabled`, `withdrawal_check_scheduler_boundary_enabled`)은 끄지 않는다. 끄면 prevent_destroy 때문에 plan이 실패한다. 상한은 함수가 꺼져 있으면 아무것도 허용하지 않는 빈 자리다.
-- 실행만 막는다: 콘솔에서 함수 동시 실행을 0으로 두면 호출이 전부 막힌다. 긴급할 때 쓴다. 이후 plan에서 값이 되돌아가는지 확인한다.
+- 계획 도구의 삭제 제한: CI 계획(`allow_destroy: 'false'`)과 로컬 계획 도구 모두 삭제가 생기면 멈춘다. 허용하려면 정확한 주소와 승인 번호(`--allow-delete-address <주소> --approval-ref <키>`)가 필요하다(`scripts/dev-terraform`). 아래 스위치 끄기는 모두 삭제를 만든다.
+- 일정만 끈다: `withdrawal_check_schedule_enabled = false`. 삭제되는 것은 4개다(일정, 일정 역할, 일정 역할 정책, 완료 없음 경보). 함수와 나머지 경보는 남는다. 정확 주소 허용과 승인 번호가 있어야 적용된다.
+- 함수까지 끈다: `withdrawal_check_schedule_enabled`와 `withdrawal_check_enabled`를 **함께** `false`로 바꾼다. 일정이 켜진 채 함수만 끄면 입력 검사에서 plan이 실패한다. 함수, 역할, 로그 그룹(로그가 함께 지워진다)과 경보가 지워지므로 삭제 주소를 정확히 허용해야 한다. 문서 허브 표와 상태 표는 건드리지 않는다.
+- 권한 상한(`withdrawal_check_boundary_enabled`, `withdrawal_check_scheduler_boundary_enabled`)은 끄지 않는다. 끄면 prevent_destroy 때문에 plan이 실패한다. 상한은 함수가 꺼져 있으면 아무것도 허용하지 않는 빈 자리이므로 남겨 둔다.
+- 삭제 0으로 멈추는 방법(긴급, Owner 승인 필요):
+  - 허브 동시 실행 한도 0(`document-hub` `reserved_concurrency=0`): 허브 호출을 막는다. 이 점검 함수와는 별개다.
+  - 점검 일정 비활성화 또는 점검 함수 동시 실행 0: AWS 직접 변경이다. 다음 계획에서 Terraform 값으로 되돌아갈 수 있으므로 같은 값을 Terraform 입력에도 맞추거나, 되돌림 시점을 정한다.
+  - 두 방법 모두 Owner 승인 뒤 실행한다. 이 실행서는 직접 변경을 권하지 않는다.
 - 되돌려도 지워진 문서는 복구되지 않는다. 이 도구는 지우지 않으므로 되돌릴 데이터도 없다.
 
 ## 6. 권한 (읽기만)
