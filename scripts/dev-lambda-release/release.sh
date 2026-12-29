@@ -158,6 +158,7 @@ info "published version: $NEW_VERSION"
 # Success needs a passed public check (review M2). Not confirmed = deployed_unverified, exit 1: the alias stays where it is
 # and a person decides. Returns only when the check passed or failed; the caller handles failed.
 public_checks_or_stop() {
+  CHECK_EXPECTED_VERSION="$1"
   public_checks
   [[ "$PUBLIC_RESULT" == "none" || "$PUBLIC_RESULT" == "unverified" ]] || return 0
   local why="the public check got no usable answer (no answer or rate limited)"

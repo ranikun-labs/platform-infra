@@ -119,6 +119,8 @@ module "policy" {
   api_id            = try(var.route_targets[each.key].api_id, "")
   integration_ids   = try(var.route_targets[each.key].integration_ids, [])
   ssm_parameter_arn = lookup(var.ssm_parameter_arns, each.key, null)
+  # RPL-647: default off. Only document-hub may get the web-alias invoke; the boundary root must get the same value first.
+  invoke_web_alias = each.key == "document-hub" && var.document_hub_invoke_web_alias
 }
 
 # ---- Release roles (one per product). Trust: every value is exact (StringEquals), no wildcard, no StringLike.

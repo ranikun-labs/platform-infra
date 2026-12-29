@@ -68,6 +68,9 @@ counts[key] = idx + 1
 with open(state_path, "w") as f:
     json.dump(counts, f)
 resp = queue[min(idx, len(queue) - 1)]
+if "body" in resp:  # lambda invoke writes the answer body to its last argument (RPL-647)
+    with open(args[-1], "w") as bf:
+        bf.write(resp["body"])
 sys.stdout.write(resp.get("out", ""))
 sys.stderr.write(resp.get("err", ""))
 sys.exit(resp.get("rc", 0))
@@ -278,6 +281,9 @@ class HubReleaseTest(unittest.TestCase):
         self.assertEqual(lib.count("\npublic_checks() {\n"), 1)
         lib = lib.replace(
             "\npublic_checks() {\n", "\npublic_checks() {\n  PUBLIC_CHECKS=('GET|https://hub.example.invalid/|200|||')\n")
+        # RPL-647: the hub's own web-alias check would return first. The copy switches it off so this HTTP-rule test still runs.
+        self.assertEqual(lib.count('if [[ "$PRODUCT" == "document-hub" ]]; then'), 1)
+        lib = lib.replace('if [[ "$PRODUCT" == "document-hub" ]]; then', "if false; then")
         # The copy is outside the repository: point its commit check (covered by the gate tests) at this checkout.
         lib, n = re.subn(r"(?m)^LAMBDA_ROOT=.*$", f"LAMBDA_ROOT='{REPO}'", lib)
         self.assertEqual(n, 1)
@@ -594,6 +600,89 @@ class HubReleaseTest(unittest.TestCase):
         text = (SCRIPTS / "lib.sh").read_text()
         self.assertIn('RELEASE_ALIASES="live"', text)
         self.assertIn('RELEASE_ALIASES="web mcp"', text)
+
+    # ---- RPL-647: post-switch unauthenticated check on the web alias (fake aws only, no AWS call)
+    MARKER = "HUB-BODY-MARKER-DO-NOT-PRINT"
+
+    def web_check_script(self, meta=None, body=None, invoke=None):
+        script = self.happy_script()
+        if invoke is None:
+            meta = meta if meta is not None else {"StatusCode": 200, "ExecutedVersion": "6"}
+            inner = body if body is not None else {"statusCode": 401, "body": json.dumps({"error": "UNAUTHENTICATED"})}
+            invoke = [{"out": json.dumps(meta), "rc": 0, "body": json.dumps(
+                {"statusCode": inner["statusCode"], "body": inner["body"], "marker": self.MARKER})}]
+        script["lambda invoke"] = invoke
+        return script
+
+    def run_web_check(self, script):
+        # A fresh output file per run; the last recorded state is the run's result.
+        self.web_runs = getattr(self, "web_runs", 0) + 1
+        out = self.tmp / f"gh_output_{self.web_runs}"
+        self.log.unlink(missing_ok=True)  # call counts are per run
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        lines = [x for x in (out.read_text().splitlines() if out.exists() else []) if x.strip()]
+        state = lines[-1] if lines else ""
+        self.assertNotIn(self.MARKER, proc.stdout + proc.stderr)
+        return proc, state
+
+    def test_web_check_passes_only_with_401_unauthenticated_on_the_new_version(self):
+        proc, state = self.run_web_check(self.web_check_script())
+        self.assertEqual(state, "deploy_state=deployed", proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        inv = self.calls_of("lambda invoke")
+        self.assertEqual(len(inv), 1)
+        self.assertIn("--function-name dev-platform-document-hub:web", inv[0])
+        self.assertIn("--invocation-type RequestResponse", inv[0])
+        self.assertNotIn("$LATEST", inv[0])
+        self.assertNotIn("--qualifier", inv[0])
+        # Only the web alias is invoked. The mcp alias is not covered by this check.
+        self.assertFalse(any("dev-platform-document-hub:mcp" in c for c in self.calls_of("lambda invoke")))
+
+    def test_web_check_other_version_is_a_failed_check_not_a_pass(self):
+        proc, state = self.run_web_check(self.web_check_script(meta={"StatusCode": 200, "ExecutedVersion": "5"}))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotEqual(state, "deploy_state=deployed")
+        self.assertIn(state, ("deploy_state=reverted", "deploy_state=failed_manual_required"))
+        self.assertIn("other_version", proc.stdout + proc.stderr)
+
+    def test_web_check_other_answer_is_a_failed_check(self):
+        for inner in ({"statusCode": 403, "body": json.dumps({"error": "DEV_AI_NOT_GRANTED"})},
+                      {"statusCode": 401, "body": json.dumps({"error": "SOMETHING_ELSE"})},
+                      {"statusCode": 500, "body": "not json"}):
+            with self.subTest(inner=inner["statusCode"]):
+                proc, state = self.run_web_check(self.web_check_script(body=inner))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertNotEqual(state, "deploy_state=deployed")
+                self.assertIn(state, ("deploy_state=reverted", "deploy_state=failed_manual_required"))
+
+    def test_web_check_function_error_is_a_failed_check(self):
+        meta = {"StatusCode": 200, "ExecutedVersion": "6", "FunctionError": "Unhandled"}
+        proc, state = self.run_web_check(self.web_check_script(meta=meta))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotEqual(state, "deploy_state=deployed")
+        self.assertIn("function_error", proc.stdout + proc.stderr)
+
+    def test_web_check_throttled_or_denied_stays_not_confirmed_and_reverts_nothing(self):
+        for err in ("An error occurred (TooManyRequestsException) when calling the Invoke operation: rate",
+                    "An error occurred (AccessDeniedException) when calling the Invoke operation: denied"):
+            with self.subTest(err=err[:40]):
+                script = self.web_check_script(invoke=[{"out": "", "rc": 254, "err": err}])
+                proc, state = self.run_web_check(script)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(state, "deploy_state=deployed_unverified")
+                # Both aliases were moved, nothing was reverted: no second update of web to the previous version.
+                updates = self.calls_of("lambda update-alias")
+                self.assertEqual(len(updates), 2)
+
+    def test_web_check_never_runs_for_other_products(self):
+        # Other products keep their own checks (none for finance and carelog, HTTP checks for the OAuth and MCP lists).
+        text = (SCRIPTS / "lib.sh").read_text()
+        self.assertIn('if [[ "$PRODUCT" == "document-hub" ]]; then', text)
+        proc = subprocess.run(
+            ["bash", "-c", f'source "{SCRIPTS}/lib.sh"; PRODUCT=finance; WORK="{self.tmp}"; PUBLIC_CHECKS=(); public_checks'],
+            env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(self.calls_of("lambda invoke"))
 
 
 if __name__ == "__main__":
