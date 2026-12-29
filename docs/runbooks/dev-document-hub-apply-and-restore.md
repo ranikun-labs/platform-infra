@@ -163,7 +163,7 @@
 - 옮기기(별도 Owner 승인): platform-services의 `dev-document-hub-rollback.yml`을 dev 브랜치에서 수동 실행한다. 입력은 `rollback_version`=새 버전 번호, `reason`=사유, `confirm_config_diff`=true다. 버전 1과 2는 SnapStart 설정이 달라 true가 아니면 멈춘다. true는 다른 설정 차이도 함께 통과시키므로, 실행 전에 차이가 SnapStart뿐인지 확인한다. 공용 스위치 `DEV_LAMBDA_RELEASE_ENABLED`, 환경 `dev-lambda-document-hub`, 배포 역할이 준비돼 있어야 한다. 두 별칭이 함께 옮겨진다.
 - 확인이 실패하면 다시 적용하지 않는다. 먼저 버전 상태(State, OptimizationStatus)를 읽고 원인을 확인한다.
 - 스냅샷 수명: 14일 동안 호출이 없으면 스냅샷이 비활성화된다. 별칭이 옮겨지지 않은 버전 2에도 이 규칙이 적용될 수 있다. 비활성화되면 다음 호출은 실패하고, 롤백 도구도 Active가 아니어서 거절한다.
-- 계획 입력은 `snap_start_enabled=true`와 `identity_invoke_enabled=true`를 둘 다 유지한다. 하나라도 빠뜨리면 권한 삭제 1건이 계획에 나온다.
+- 계획 입력은 `snap_start_enabled=true`와 `identity_invoke_enabled=true`를 둘 다 유지한다. `identity_invoke_enabled`를 빠뜨리면 권한 삭제 1건이 나오고 삭제 차단이 계획을 막는다. `snap_start_enabled`를 빠뜨리면 함수 변경 1건(SnapStart 끔, 새 버전 게시)이 나오며 자동으로 막히지 않는다. 의도하지 않은 변경이 보이면 적용하지 않는다.
 - 권한 삭제가 필요하면 정확한 주소만 허용한다: `--allow-delete-address 'aws_iam_role_policy.identity_invoke[0]' --approval-ref <Jira 키>`. 넓은 와일드카드 삭제 허용은 쓰지 않는다.
 - 옛 버전에는 스냅샷이 없어 되돌리면 옛 동작으로 돌아간다.
 
