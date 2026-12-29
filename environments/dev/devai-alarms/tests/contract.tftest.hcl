@@ -178,9 +178,9 @@ run "silenced_alarms_stay_but_do_not_notify" {
 run "latency_alarms_exact_two" {
   command = plan
   variables {
-    devai_alarms_enabled        = true
-    monthly_budget_usd          = 30
-    aurora_cluster_identifier   = "dev-shared"
+    devai_alarms_enabled      = true
+    monthly_budget_usd        = 30
+    aurora_cluster_identifier = "dev-shared"
   }
   assert {
     condition     = length(aws_cloudwatch_metric_alarm.lambda_p99) == 2 && join(",", sort(keys(aws_cloudwatch_metric_alarm.lambda_p99))) == "dev-platform-mcp-resource-duration-p99,dev-platform-oauth-duration-p99"
