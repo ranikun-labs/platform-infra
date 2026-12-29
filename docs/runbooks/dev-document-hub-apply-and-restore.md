@@ -146,6 +146,15 @@
   - 배포 도구(`docs/dev-lambda-release.md` §8.1)가 별칭을 옮기면, 다음 Terraform plan이 변수 값으로 되돌리려 한다. 두 주체가 서로 되돌리는 충돌이다. 소유권은 Owner가 정한다(§8).
 - PR 170(별칭 버전 무시, `ignore_changes`)이 `dev`에 병합되면 달라진다. 그때는 Terraform이 별칭을 무시하므로 환경 변수 변경은 **배포 도구가 별칭을 옮길 때까지 실제 트래픽에 반영되지 않는다.** 옛 버전으로 되돌리면 옛 환경 변수(표 이름, Identity ARN, CORS)도 함께 돌아온다. 이 절차서의 확인 단계는 두 경우 모두에서 "별칭이 옮겨진 뒤 반영을 확인한다"를 따른다.
 
+### 6-1. SnapStart 켜기 (RPL-633)
+
+- 켜는 값은 `document-hub` 루트의 `snap_start_enabled`다. 한 번 켠 뒤에도 운영 입력에 `snap_start_enabled=true`를 계속 넣는다. 빠뜨리면 다음 계획이 snap_start 블록을 지우는 변경을 만든다.
+- 이 루트에는 저장소 파일 `dev-pinned.tfvars`가 없다. `scripts/dev-terraform`은 비공개 var-file을 넘기지 않으므로, 이 루트 계획은 `terraform`을 직접 실행해 만든다. 입력은 `TF_VAR_*` 환경 변수나 저장소 밖 var-file로 넣는다. 운영자가 `TF_VAR_*`로 입력해 추가 1, 변경 1, 삭제 0 계획을 만든 사례가 있다.
+- 적용만으로는 별칭 `web`·`mcp`가 옮겨지지 않는다. 효과는 배포 도구가 별칭을 새 버전으로 옮긴 뒤에 생긴다.
+- 옮기기 전에 새 버전을 확인한다: `State`가 Active, `OptimizationStatus`가 On, `CodeSha256`이 기존 버전과 같다.
+- 확인이 실패하면 다시 적용하지 않는다. 먼저 버전 상태(State, OptimizationStatus)를 읽고 원인을 확인한다.
+- 별칭 이동과 되돌리기는 배포 도구가 한다(`scripts/dev-lambda-release/release.sh`, `rollback.sh`). 되돌리면 옛 버전에는 스냅샷이 없어 옛 동작으로 돌아간다.
+
 ## 7. 되돌리기 순서
 
 | 순서 | 할 일 | 확인할 것 |
