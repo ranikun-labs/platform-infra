@@ -78,7 +78,7 @@ locals {
   # Migrations run separately from app start. The release workflow requires this explicit non-secret value on the active TD.
   # Literal map is last, so it overrides any core_runtime.environment value.
   core_container_environment = merge(var.core_runtime.environment, local.core_dual_env, local.core_truststore_env, { PLATFORM_CORE_PORT = "8081", SPRING_FLYWAY_ENABLED = "false" })
-  core_container_secrets     = merge(var.core_runtime.secrets, local.core_dual_secrets)
+  core_container_secrets     = merge(var.core_runtime.secrets, local.core_dual_secrets, local.core_redis_secret_override)
   core_container_execution   = setunion(var.core_runtime.execution_secret_arns, toset(values(local.core_dual_secrets)), local.core_execution_ssm_arns)
 
   # Core truststore (dev_dual_auth + core_truststore). The init container writes /run/carelog-trust/cacerts; the app
