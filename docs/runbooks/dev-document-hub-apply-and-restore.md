@@ -2,7 +2,8 @@
 
 상태: **절차 문서. 실제 실행 상태는 아래와 같다.**
 - 실행됨: 문서 허브 함수(버전 1)와 표가 DEV에 만들어져 있다. 2026-12-29 04:42Z에 SnapStart, 로그인 확인 권한, 읽기 경보를 적용했다(§6-1 적용 기록). 적용 뒤 재조회에서 `web`·`mcp` 별칭은 버전 1, 동시 실행 0, 공개 URL과 호출 허용 정책은 없었다. 이용자 영향 없음.
-- 실행 안 됨: 별칭을 버전 2로 이동, 동시 실행 0에서 1 이상으로 변경, 공개 경로 열기. 각각 Owner의 별도 승인이 필요하다.
+- 실행 안 됨: 동시 실행 0에서 1 이상으로 변경, 공개 경로 열기. 각각 Owner의 별도 승인이 필요하다. 이후 `web`·`mcp` 별칭은 버전 2로 옮겨졌다(2026-12-29 조회).
+- 동시 실행 상태: 지금 AWS에 적용 중이므로 적용 직전 재조회로 확인한다.
 - 확인 안 됨: 실제 백업 복원 시험을 했는지는 저장소 기록으로 확인되지 않는다.
 - 나머지 AWS 적용(apply), 백업 복원, 표 전환, 옛 표 삭제, 서비스 열기는 모두 Owner의 별도 승인 뒤에만 한다. 모든 스위치는 기본 꺼짐이다(단, 위 적용분은 제외).
 
@@ -48,15 +49,24 @@
 - 웹 alias `web`이 버전 2를 가리키고, 적용 직전 `get-function-configuration --qualifier web`으로 재조회해 버전 2인지 확인한다.
 - 로그인 서버(identity) 예약 동시 실행 20 적용 확인(Product 배포 뒤 Owner 값).
 - 허브 동시 실행 한도 10 적용 확인(Owner 값).
+- 비공개 입력으로 로컬 계획이 삭제 35·추가 0·변경 0으로 만들어지는지 확인(아래 "웹만 닫기"의 비공개 입력 항목).
 - `dev-pinned.tfvars`의 `document_hub_web_routes_enabled = true` 병합은 dev 적용 대상이다(`dev-terraform-apply.yml`, 승인 게이트 `dev-infra-apply`). 병합 = 웹 열기이므로 위 조건을 모두 확인한 뒤에만 병합한다.
 
 **웹만 닫기 (스위치 끄기 병합만으로는 닫히지 않는다)**
 
 - CI 계획(`dev-platform-plan.yml`, `allow_destroy: 'false'`)은 삭제 35건을 막는다. 스위치 끄기 병합은 계획 단계에서 멈춘다.
 - 기존 허용 경로: `scripts/dev-terraform plan platform --allow-delete-address <주소> ... --approval-ref <Jira 키>`. 허용 주소는 정확히 35개를 적고(와일드카드 금지), Owner 별도 승인 뒤 같은 계획 파일을 검토 SHA로 적용한다.
-- 35개 주소(키는 `document-hub-routes.tf`의 route 17개 키): `aws_apigatewayv2_integration.document_hub[0]` 1개, `aws_apigatewayv2_route.document_hub["<키>"]` 17개, `aws_lambda_permission.document_hub["<키>"]` 17개.
+- 35개 주소: `aws_apigatewayv2_integration.document_hub[0]` 1개, `aws_apigatewayv2_route.document_hub["<키>"]` 17개, `aws_lambda_permission.document_hub["<키>"]` 17개.
+- 키 17개(`document-hub-routes.tf`의 route 키와 대조): GetCategories, PostCategories, OptionsCategories, PatchCategory, DeleteCategory, OptionsCategory, GetDocuments, PostDocuments, OptionsDocuments, GetDocument, PatchDocument, DeleteDocument, OptionsDocument, GetDownload, OptionsDownload, GetUsage, OptionsUsage.
+- 명령 형태: 주소마다 `--allow-delete-address`를 반복하고 작은따옴표로 감싼다. `--approval-ref`는 한 번만 쓴다. 예: `scripts/dev-terraform plan platform --allow-delete-address 'aws_apigatewayv2_integration.document_hub[0]' --allow-delete-address 'aws_apigatewayv2_route.document_hub["GetCategories"]' ... --approval-ref <Jira 키>`
 - 삭제 없이 웹만 막는 기존 구성은 없다(확인: `devai-api-domains.tf`·`document-hub-routes.tf`에 route 단위 throttling 없음). 추천 1개: 급하면 허브 한도 0(아래), 웹 경로를 계속 닫아 둘 것이면 위 정확 주소 절차를 Owner 승인으로 실행. 구현은 이번 작업 범위 밖.
-- 이 절차를 정하고 계획을 확인하기 전에는 웹을 열지 않는다.
+- 이 절차를 정하고 비공개 입력으로 로컬 계획이 만들어지는지 확인하기 전에는 웹을 열지 않는다.
+- 웹만 닫는 순서(Owner 승인 뒤):
+  1. 스위치를 `false`로 바꾼 PR을 dev에 먼저 병합한다. CI 계획은 삭제 35건에서 멈추는 것이 정상이다.
+  2. 그 dev 커밋에서 로컬 계획을 만든다(위 명령 형태).
+  3. 적용이 끝날 때까지 platform의 다른 변경도 CI에서 막힌다. 적용 전에 platform의 다른 변경을 섞지 않는다.
+  4. 비공개 입력: 로컬 계획에 CI의 `DEV_PLATFORM_TFVARS_JSON`과 같은 값이 필요하다. GitHub secret은 다시 읽을 수 없으므로, 보관된 원본이 있는지 공개 전에 확인한다. 현재 UNKNOWN.
+  5. 계획이 삭제 35·추가 0·변경 0이 아니면 적용하지 않는다.
 
 **긴급 차단 (웹·MCP를 빨리 막아야 할 때)**
 
@@ -195,7 +205,7 @@
 - 켜는 값은 `document-hub` 루트의 `snap_start_enabled`다. 한 번 켠 뒤에도 운영 입력에 `snap_start_enabled=true`를 계속 넣는다. 빠뜨리면 다음 계획이 snap_start 블록을 지우는 변경을 만든다.
 - 이 루트에는 저장소 파일 `dev-pinned.tfvars`가 없다. 계획과 적용은 `scripts/dev-terraform plan document-hub`로 한다. 비공개 입력은 `TF_VAR_*` 환경 변수로 넘긴다(도구가 그 환경 변수를 그대로 전달한다). terraform을 직접 실행하지 않는다. 운영자가 이 방식으로 추가 1, 변경 1, 삭제 0 계획을 만든 사례가 있다.
 - 적용만으로는 별칭 `web`·`mcp`가 옮겨지지 않는다. 효과는 별칭을 새 버전으로 옮긴 뒤에 생긴다.
-- 적용 기록(2026-12-29 04:42Z): SnapStart, 로그인 확인 권한, 읽기 경보를 적용했다(추가 2, 변경 1, 삭제 0). 동시 실행이 0이어도 버전 2 게시는 성공했다(State Active, 최적화 On, 약 1분 29초). `web`·`mcp` 별칭은 버전 1 그대로이고 동시 실행은 0이다. 즉 이 시점에 사용자 트래픽은 바뀌지 않았다.
+- 적용 기록(2026-12-29 04:42Z): SnapStart, 로그인 확인 권한, 읽기 경보를 적용했다(추가 2, 변경 1, 삭제 0). 동시 실행이 0이어도 버전 2 게시는 성공했다(State Active, 최적화 On, 약 1분 29초). `web`·`mcp` 별칭은 버전 1 그대로이고 동시 실행은 0이다. 즉 이 시점에 사용자 트래픽은 바뀌지 않았다. 위 별칭 상태는 적용 직후 기록이다. 현재 상태는 문서 앞부분을 본다.
 - 별칭 이동 전 확인(모두 통과해야 한다. 하나라도 다르면 옮기지 않는다):
   - 새 버전 State가 Active, OptimizationStatus가 On이다.
   - 새 버전 CodeSha256이 현재 두 별칭(`web`·`mcp`)이 가리키는 버전과 같다.
