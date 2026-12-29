@@ -76,7 +76,7 @@ variable "alarm_topic_arns" {
 }
 
 variable "mode" {
-  description = "preview: count and report only. execute: delete document rows of accounts past the deadline."
+  description = "preview: count and report only. execute: delete document rows of withdrawn accounts from +4x24h after withdrawal until the +7x24h deadline."
   type        = string
   default     = "preview"
   validation {
