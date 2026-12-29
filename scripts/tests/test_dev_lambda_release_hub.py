@@ -599,16 +599,23 @@ class HubReleaseTest(unittest.TestCase):
         }
         # RPL-647 test-only: finance has no caller file in lib.sh (refused). A copy gets one line replaced to reach the
         # update-function-code failure path that this message belongs to. The repository lib.sh is not changed.
-        copy = self.tmp / "scripts"
+        # RPL-647 A: a copy repo (git, HEAD = the workflow SHA) with its own product list; finance gets a test caller file.
+        copy_root = self.tmp / "repo"
+        copy = copy_root / "scripts" / "dev-lambda-release"
         shutil.copytree(SCRIPTS, copy)
-        lib = (copy / "lib.sh").read_text()
-        self.assertEqual(lib.count('CALLER_WORKFLOWS=""'), 1)
-        lib = lib.replace('CALLER_WORKFLOWS=""', 'CALLER_WORKFLOWS="ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml"')
-        # Same LAMBDA_ROOT pointing as the copy above: the commit check reads this checkout (HEAD = WORKFLOW_SHA).
-        lib, n = re.subn(r"(?m)^LAMBDA_ROOT=.*$", f"LAMBDA_ROOT='{REPO}'", lib)
-        self.assertEqual(n, 1)
-        (copy / "lib.sh").write_text(lib)
-        proc = self.run_script("release.sh", script, scripts_dir=copy, PRODUCT="finance",
+        shutil.copytree(REPO / "config", copy_root / "config")
+        config_path = copy_root / "config" / "dev-lambda-products.json"
+        config = json.loads(config_path.read_text())
+        self.assertEqual(config["products"]["finance"]["caller_workflows"]["release"], [])
+        config["products"]["finance"]["caller_workflows"]["release"] = ["ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml"]
+        config_path.write_text(json.dumps(config))
+        git_id = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        subprocess.run(["git", "-C", str(copy_root), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(copy_root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(copy_root), *git_id, "commit", "-q", "-m", "test copy"], check=True)
+        copy_sha = subprocess.run(["git", "-C", str(copy_root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        proc = self.run_script("release.sh", script, scripts_dir=copy, WORKFLOW_SHA=copy_sha, PRODUCT="finance",
                                CALLER_REPOSITORY="ranikun-labs/finance-harness-be",
                                CALLER_WORKFLOW_REF="ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml@refs/heads/dev")
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -637,9 +644,10 @@ class HubReleaseTest(unittest.TestCase):
 
     def test_hub_is_not_a_lambda_release_alias_for_finance_or_carelog(self):
         # The hub's two aliases are not a single `live` alias: finance and carelog keep exactly one.
-        text = (SCRIPTS / "lib.sh").read_text()
-        self.assertIn('RELEASE_ALIASES="live"', text)
-        self.assertIn('RELEASE_ALIASES="web mcp"', text)
+        products = json.loads((REPO / "config" / "dev-lambda-products.json").read_text())["products"]
+        self.assertEqual(products["finance"]["aliases"], ["live"])
+        self.assertEqual(products["carelog"]["aliases"], ["live"])
+        self.assertEqual(products["document-hub"]["aliases"], ["web", "mcp"])
 
     # ---- RPL-647: post-switch unauthenticated check on the web alias (fake aws only, no AWS call)
     MARKER = "HUB-BODY-MARKER-DO-NOT-PRINT"
