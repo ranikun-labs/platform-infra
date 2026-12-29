@@ -1,4 +1,4 @@
-# Daily check that withdrawn accounts' documents are erased within 7 days (RPL-633). Read-only.
+# Daily check that withdrawn accounts' documents are erased within 5 days (120 hours) (RPL-633). Read-only.
 # Tool: platform-services scripts/dev_ai_withdrawal_deadline_check.py (pinned commit in the RPL-633 brief, not in this code).
 # The ZIP holds the two scripts flat at its root. The check imports dev_ai_account_erasure as a sibling module.
 #
@@ -189,7 +189,7 @@ locals {
     overdue = {
       namespace   = local.metric_namespace, metric = "WithdrawalOverdueAccounts", statistic = "Maximum", period = 3600, evaluations = 24, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
-      description = "Withdrawn account past the 7-day document deadline. Check the runbook.", on = true, severity = "high"
+      description = "Withdrawn account past the 5-day (120-hour) document deadline. Check the runbook.", on = true, severity = "high"
     }
     unreadable = {
       namespace   = local.metric_namespace, metric = "WithdrawalUnreadableAccounts", statistic = "Maximum", period = 3600, evaluations = 24, datapoints = 1,
