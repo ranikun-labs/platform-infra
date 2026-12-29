@@ -72,6 +72,19 @@ resolve_product() {
       die "product is not on the allowlist (finance, carelog, document-hub, identity, devai-oauth, devai-mcp)"
       ;;
   esac
+  # Caller workflow files (path without @ref) allowed to call the release for this product. Empty = refused (no caller yet).
+  # A file that picks the product from its own input (rollback) cannot separate products; see docs 12.12.
+  case "$1" in
+    devai-oauth|devai-mcp)
+      CALLER_WORKFLOWS="ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-auto-deploy.yml ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-rollback.yml"
+      ;;
+    document-hub)
+      CALLER_WORKFLOWS="ranikun-labs/platform-services/.github/workflows/dev-document-hub-release.yml ranikun-labs/platform-services/.github/workflows/dev-document-hub-rollback.yml"
+      ;;
+    *)
+      CALLER_WORKFLOWS=""
+      ;;
+  esac
   # Public domain whose API mapping must call the release alias (route check, read-only). Fixed per product.
   # Not a caller input. Sources: environments/dev/platform/devai-api-domains.tf and devai-mcp-domain.tf (variable defaults).
   # If identity's var.api_id is not the API behind its domain, the route check refuses (fail closed).
@@ -146,9 +159,23 @@ alias_tag() {
 }
 
 # Static checks only (no AWS). Sets GATE_ENABLED to true or false.
+# RPL-647 C안: the calling workflow file must be one of this product's allowed files, on dev. github.workflow_ref is the
+# caller's file inside a reusable workflow (GitHub: "the github context is always associated with the caller workflow").
+# This stops a mistaken call from another file. It does NOT stop someone who can merge to dev from changing the allowed file.
+check_caller_workflow() {
+  [[ -n "${CALLER_WORKFLOWS:-}" ]] || die "this product has no caller workflow yet; refused (nothing deployed)"
+  [[ -n "${CALLER_WORKFLOW_REF:-}" ]] || die "caller workflow ref (github.workflow_ref) is missing; refused before AWS"
+  local w
+  for w in $CALLER_WORKFLOWS; do
+    [[ "$CALLER_WORKFLOW_REF" == "$w@refs/heads/dev" ]] && return 0
+  done
+  die "caller workflow is not allowed for this product (expected <allowed file>@refs/heads/dev)"
+}
+
 validate_gate() {
   resolve_product "${PRODUCT:-}"
   [[ "${CALLER_REPOSITORY:-}" == "$ALLOWED_REPO" ]] || die "caller repository is not allowed for this product"
+  check_caller_workflow
   # Deploy ref and event: the product repositories deploy from a push to dev only (dev-release.yml in each repo).
   [[ "${CALLER_REF:-}" == "refs/heads/dev" ]] || die "caller ref must be refs/heads/dev"
   # The checked-out scripts must be the commit of the reusable workflow that is running (no caller-chosen old scripts).
