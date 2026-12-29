@@ -8,30 +8,40 @@ locals {
   # Function and aliases from scripts/dev-lambda-release/lib.sh resolve_product. route_domain = the public domain the script checks.
   products = {
     identity = {
-      function     = "ranikun-platform-dev-identity"
-      aliases      = ["live"]
-      route_domain = "api.devai.ranikunlabs.com"
+      function              = "ranikun-platform-dev-identity"
+      aliases               = ["live"]
+      route_domain          = "api.devai.ranikunlabs.com"
+      alias_by_function_arn = false # identity's function also holds document-hub's alias (12.7): never the wider grant.
     }
     devai-oauth = {
-      function     = "dev-platform-oauth"
-      aliases      = ["live"]
-      route_domain = "oauth.devai.ranikunlabs.com"
+      function              = "dev-platform-oauth"
+      aliases               = ["live"]
+      route_domain          = "oauth.devai.ranikunlabs.com"
+      alias_by_function_arn = false
     }
     devai-mcp = {
-      function     = "dev-platform-mcp-resource"
-      aliases      = ["live"]
-      route_domain = "mcp.devai.ranikunlabs.com"
+      function              = "dev-platform-mcp-resource"
+      aliases               = ["live"]
+      route_domain          = "mcp.devai.ranikunlabs.com"
+      alias_by_function_arn = false
     }
+    # RPL-633: GetAlias and UpdateAlias take the alias NAME, and AWS checks them against the function ARN. Only the hub
+    # needs the function ARN added (its alias ARNs stay). Only the hub: other products keep the alias ARNs alone.
     document-hub = {
-      function     = "dev-platform-document-hub"
-      aliases      = ["web", "mcp"]
-      route_domain = null
+      function              = "dev-platform-document-hub"
+      aliases               = ["web", "mcp"]
+      route_domain          = null
+      alias_by_function_arn = true
     }
   }
 
   p          = local.products[var.product]
   fn_arn     = "arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.p.function}"
   alias_arns = [for a in local.p.aliases : "${local.fn_arn}:${a}"]
+
+  # Resource list for GetAlias/UpdateAlias. Other products: exactly the alias ARNs as before (policy JSON unchanged).
+  alias_resources = local.p.alias_by_function_arn ? concat(local.alias_arns, [local.fn_arn]) : local.alias_arns
+
   bucket_arn = "arn:aws:s3:::${var.bucket_name}"
   prefix_arn = "${local.bucket_arn}/dev-lambda/${var.product}/*"
 
@@ -58,7 +68,7 @@ locals {
         Sid      = "LambdaMoveOwnAliases"
         Effect   = "Allow"
         Action   = ["lambda:GetAlias", "lambda:UpdateAlias"]
-        Resource = local.alias_arns
+        Resource = local.alias_resources
       },
       {
         Sid      = "ArtifactWriteOwnPrefix"
