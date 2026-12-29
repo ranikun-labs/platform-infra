@@ -176,6 +176,8 @@ validate_gate() {
   resolve_product "${PRODUCT:-}"
   [[ "${CALLER_REPOSITORY:-}" == "$ALLOWED_REPO" ]] || die "caller repository is not allowed for this product"
   check_caller_workflow
+  # The DEV account ID comes from a repository variable; a wrong value would only show later, so refuse it here.
+  [[ "${DEV_AWS_ACCOUNT_ID:-}" =~ ^[0-9]{12}$ ]] || die "DEV_AWS_ACCOUNT_ID is missing or not 12 digits; refused before AWS"
   # Deploy ref and event: the product repositories deploy from a push to dev only (dev-release.yml in each repo).
   [[ "${CALLER_REF:-}" == "refs/heads/dev" ]] || die "caller ref must be refs/heads/dev"
   # The checked-out scripts must be the commit of the reusable workflow that is running (no caller-chosen old scripts).

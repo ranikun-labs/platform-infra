@@ -160,6 +160,7 @@ class HubReleaseTest(unittest.TestCase):
             "ARTIFACT_BUCKET": BUCKET,
             "AWS_REGION": REGION,
             "WORKFLOW_SHA": HEAD_SHA,
+            "DEV_AWS_ACCOUNT_ID": "111122223333",  # AWS documentation example account, 12 digits
             "CALLER_WORKFLOW_REF": "ranikun-labs/platform-services/.github/workflows/dev-document-hub-release.yml@refs/heads/dev",
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
             "HOME": str(self.tmp),
