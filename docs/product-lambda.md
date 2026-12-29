@@ -167,6 +167,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 **Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. SSM 파라미터 참조는 위 'SSM 참조 (RPL-636)' 항목으로 이미 지원된다. 앱 계약(속성 이름 → 위치)은 두 형태에서 같다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
 
 **SSM 참조 (RPL-636).** 위치 값은 Secrets Manager ARN(`#키` 가능) 또는 같은 계정·리전의 SSM 파라미터 ARN(`arn:aws:ssm:<리전>:<계정>:parameter/ranikun/<env>/<제품>/<키>`, `#키` 불가) 둘 중 하나다. SSM 참조는 `ranikun/dev/<제품>/` 경로 접두사만 허용하고, `?`, `*`, `..`, `//`, `#키`는 거부한다.
+- 여러 서비스가 읽는 값의 경로 표(`/ranikun/dev/shared/<이름>`)는 ECS 쪽 규칙이다(`docs/runbooks/dev-ecs-execution-boundary.md`의 "여러 서비스가 읽는 파라미터의 경로 규칙"). 이 모듈은 `ranikun/dev/<제품>/` 접두사만 받으므로 Lambda 참조에는 shared 경로를 쓸 수 없다. 두 규칙이 어긋나면 모듈 검사가 우선한다.
 - IAM: 참조된 파라미터 ARN에만 `ssm:GetParameters`를 준다. Put, Delete, GetParametersByPath, 경로 와일드카드는 없다.
 - 복호화: `kms:Decrypt`를 `ssm` 경유와 `kms:EncryptionContext:PARAMETER_ARN`(참조된 ARN) 조건으로 제한한다. 자원은 `key/*`다. 계정별 aws/ssm 키 ARN을 모듈이 알 수 없어서 플랫폼 선례(core-db-readonly-check)와 같은 방식이다.
 - Terraform은 SSM 값을 data source나 리소스로 읽지 않는다(값이 state에 들어가기 때문).
