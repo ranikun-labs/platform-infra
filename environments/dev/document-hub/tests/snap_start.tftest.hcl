@@ -72,8 +72,14 @@ run "on_keeps_the_concurrency_cap_and_aliases_out_of_the_plan" {
     condition     = aws_lambda_function.document_hub[0].reserved_concurrent_executions == 0
     error_message = "SnapStart must not change the reserved concurrency cap (0 in this test input)."
   }
+  # Plan-time checks see only the alias names and the count. They cannot see whether an alias moved. The move is
+  # blocked by ignore_changes on function_version, which the next assert checks in main.tf.
   assert {
     condition     = length(aws_lambda_alias.document_hub) == 2 && alltrue([for a in aws_lambda_alias.document_hub : contains(["web", "mcp"], a.name)])
-    error_message = "Only the web and mcp aliases exist, and this change must not add or move any other alias."
+    error_message = "The alias set must be exactly web and mcp (names and count only; alias movement is not visible in a plan-time test)."
+  }
+  assert {
+    condition     = length(aws_lambda_alias.document_hub) == 2 && strcontains(file("main.tf"), "ignore_changes = [function_version]")
+    error_message = "main.tf alias block must keep ignore_changes = [function_version]. Without it a plan would move web and mcp back to the variable or newest version."
   }
 }
