@@ -102,8 +102,17 @@ resource "aws_lambda_function" "check" {
   }
 
   depends_on = [aws_cloudwatch_log_group.check, aws_iam_role_policy.read, aws_iam_role_policy.logs]
+}
 
-  # AWS reports the hash of the object it stored. A mismatch with the reviewed hash fails the apply instead of running other code.
+# RPL-633: the package hash check reads the function after AWS has stored it.
+# A postcondition on the resource's code_sha256 is evaluated at plan time with the stored (old) hash when the package
+# changes, so every later code update failed at plan. Reading through a data source that depends on the function
+# defers the read to apply when the function changes, and reads it at plan otherwise.
+# A mismatch still fails the apply (fail closed). The apply role already reads the function (the resource refresh does).
+data "aws_lambda_function" "check" {
+  function_name = aws_lambda_function.check.function_name
+  depends_on    = [aws_lambda_function.check]
+
   lifecycle {
     postcondition {
       condition     = self.code_sha256 == var.package_source_code_hash
