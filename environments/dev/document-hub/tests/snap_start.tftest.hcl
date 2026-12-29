@@ -60,3 +60,20 @@ run "on_means_one_published_block" {
     error_message = "SnapStart on PublishedVersions needs published versions; publish must stay true."
   }
 }
+
+run "on_keeps_the_concurrency_cap_and_aliases_out_of_the_plan" {
+  command = plan
+
+  variables {
+    snap_start_enabled = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.document_hub[0].reserved_concurrent_executions == 0
+    error_message = "SnapStart must not change the reserved concurrency cap (0 in this test input)."
+  }
+  assert {
+    condition     = length(aws_lambda_alias.document_hub) == 2 && alltrue([for a in aws_lambda_alias.document_hub : contains(["web", "mcp"], a.name)])
+    error_message = "Only the web and mcp aliases exist, and this change must not add or move any other alias."
+  }
+}

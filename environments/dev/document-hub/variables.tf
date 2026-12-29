@@ -111,8 +111,11 @@ variable "reserved_concurrency" {
   }
 }
 
+# Cost basis (checked 2026-12-29): the AWS Lambda pricing page says "SnapStart pricing does not apply to supported Java
+# managed runtimes". This root uses java21, so no SnapStart charge is expected. The first bill still needs a check (UNKNOWN).
+# Effect: only versions published while this is true get a snapshot. The web and mcp aliases do not move in this plan.
 variable "snap_start_enabled" {
-  description = "Faster first response for a fixed charge on every kept version."
+  description = "Faster first response (SnapStart). Java managed runtimes (java21 here) are not charged for SnapStart per the AWS Lambda pricing page (checked 2026-12-29). Applies only to versions published with it on; aliases move through the release tool."
   type        = bool
   default     = false
 }
