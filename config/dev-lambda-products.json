@@ -1,5 +1,5 @@
 {
-  "_comment": "DEV Lambda release product list (RPL-647). Read by scripts/dev-lambda-release/lib.sh (jq) and by the Terraform roots (jsondecode). No account numbers, repository IDs or secrets here. Caller workflow files are paths without @ref.",
+  "_comment": "DEV Lambda release product list (RPL-647). Read by scripts/dev-lambda-release/lib.sh (jq) now. Terraform does not read it yet (the next PR makes the Terraform roots read it with jsondecode). No account numbers, repository IDs or secrets here. Caller workflow files are paths without @ref.",
   "products": {
     "finance": {
       "function_name": "ranikun-finance-dev-lambda",

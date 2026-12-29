@@ -23,6 +23,10 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts" / "dev-lambda-release"
 # RPL-647 test-only caller file (used only in the temp copy of lib.sh made by setUp).
 TEST_CALLER_FILE = "ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml"
+REAL_PRODUCTS = json.loads((REPO / "config" / "dev-lambda-products.json").read_text())["products"]
+# Each product's test caller file sits under that product's own repository (review 234 rule).
+def caller_file_for(repository):
+    return f"{repository}/.github/workflows/test-caller.yml"
 
 SHA_A = "a" * 40
 HEAD_SHA = __import__("subprocess").run(
@@ -166,7 +170,8 @@ class ReleaseScriptTest(unittest.TestCase):
         if no_caller != ["carelog", "finance", "identity"]:
             raise RuntimeError(f"test setup: products without a caller file changed: {no_caller}")
         for name in no_caller:
-            config["products"][name]["caller_workflows"]["release"] = [TEST_CALLER_FILE]
+            repo = config["products"][name]["repository"]
+            config["products"][name]["caller_workflows"]["release"] = [caller_file_for(repo)]
         config_path.write_text(json.dumps(config))
         git_id = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
         subprocess.run(["git", "-C", str(copy_root), "init", "-q"], check=True)
@@ -214,7 +219,6 @@ class ReleaseScriptTest(unittest.TestCase):
             "CALLER_REF": "refs/heads/dev",
             "EVENT_NAME": "push",
             "WORKFLOW_SHA": self.workflow_sha,
-            "CALLER_WORKFLOW_REF": TEST_CALLER_FILE + "@refs/heads/dev",
             "FAKE_GH_SEQ": str(self.gh_seq),
             "FAKE_GH_STATE": str(self.gh_state),
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
@@ -225,6 +229,11 @@ class ReleaseScriptTest(unittest.TestCase):
             "PUBLIC_CHECK_RETRY_DELAY": "0",
         }
         env.update(extra)
+        # The caller ref must name the test file of the product being run (its own repository), unless a test sets it.
+        if "CALLER_WORKFLOW_REF" not in extra:
+            repo = REAL_PRODUCTS.get(env["PRODUCT"], {}).get("repository")
+            if repo:
+                env["CALLER_WORKFLOW_REF"] = caller_file_for(repo) + "@refs/heads/dev"
         return env
 
     def run_script(self, name, script, **env_extra):
