@@ -58,7 +58,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 
 배포 역할이 올린 코드는 함수가 실행될 때 그 함수의 실행 역할 권한으로 돈다. 그래서 배포 역할은 일반 저장소 변경이 아니라 운영 경로로 다룬다.
 
-- 역할은 호출 저장소의 environment 승인자와 `dev` 브랜치 보호 뒤에 있어야 한다. 즉 `dev-lambda-<제품>` environment에 검토자(Owner 결정)를 걸고, 배포 브랜치를 `dev`로 제한한다. 이 설정은 이 변경에서 만들지 않았다(운영 세션에서 설정, RPL-400). 설정 여부는 확인 안 됨(UNKNOWN).
+- 역할은 호출 저장소의 environment 승인자와 `dev` 브랜치 보호 뒤에 있어야 한다. 전환 뒤에는 저장소별 `dev-lambda` environment(승인자 0명, 관리자 우회 금지, 배포 브랜치 `dev`로 제한)를 쓴다. 현재 운영 중인 옛 방식은 `dev-lambda-<제품>` environment다. 승인자 0명이면 배포마다 받던 Owner 환경 승인이 없어진다(Owner 확인 전까지 확인했다고 쓰지 않는다). 이 설정은 이 변경에서 만들지 않았다(운영 세션에서 설정, RPL-400). 설정 여부는 확인 안 됨(UNKNOWN).
 - OAuth·MCP(devai-oauth, devai-mcp)는 켜지 않는다. PR 172 문서 12.5절의 별칭 전환(공개 API 통합이 `$LATEST` 대신 별칭 `live`를 부르도록 바꾸기)이 끝나기 전에는 공개 API가 최신 코드를 바로 부른다. 그 상태에서 릴리스 도구는 쓰기 전에 거절하도록 설계됐다. 전환이 끝난 뒤에만 켠다.
 - identity는 PR 172 문서 12.4절의 첫 사용 조건(실계정 시험 종료 확인, Owner 확인)을 지킨 뒤에 켠다.
 
@@ -104,7 +104,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 - **OIDC 신뢰 조건 키:** `job_workflow_ref`, `repository`, `repository_id`, `repository_owner_id`, `ref`는 AWS IAM 조건 키 문서(`reference_policies_iam-condition-keys`, GitHub 탭)에 나온다. 이 실행서 작성 시 그 문서 원문에서 직접 확인했다. 다만 실제 토큰 값은 확인하지 않았다(NOT_RUN). `ref`는 호출 저장소의 값(`refs/heads/dev`)이고 `job_workflow_ref`는 재사용 workflow(platform-infra)의 경로다. 값이 다르면 역할을 켜지 않는다.
 - 실제 토큰의 `sub`, `repository`, `repository_id`, `repository_owner_id`, `ref`, `job_workflow_ref`가 이 루트 값과 모두 맞는지 확인한다(NOT_RUN).
 - 호출 저장소 변수(운영 세션 한 곳에서만 설정, RPL-400): `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_LAMBDA_RELEASER_ROLE_ARN`(제품별), `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`. `DEV_LAMBDA_RELEASE_ENABLED`는 켜기 전까지 설정하지 않는다.
-- environment: 호출 저장소마다 `dev-lambda-<제품>`. 검토자와 `dev` 배포 브랜치 제한은 5절이다.
+- environment: 전환 뒤에는 저장소마다 `dev-lambda` 하나(제품별로 나누지 않는다). 현재 운영 중인 옛 이름은 `dev-lambda-<제품>`이다. 보호 설정은 release 문서 5절이다.
   - identity, document-hub: `ranikun-labs/platform-services`
   - devai-oauth, devai-mcp: `ranikun-labs/oh-my-ai`
 - 버전 관리 확인: 버킷의 버저닝이 Enabled인지 `get-bucket-versioning`으로 본다(NOT_RUN).

@@ -9,6 +9,6 @@ output "artifact_bucket_arn" {
 }
 
 output "release_role_arns" {
-  description = "Release role ARN per enabled product. Set as DEV_LAMBDA_RELEASER_ROLE_ARN in the calling repository of that product. Empty while no role is enabled."
+  description = "Release role ARN per enabled product (information). The calling workflow builds the same ARN from DEV_AWS_ACCOUNT_ID and the product name, so nothing has to be copied. Empty while no role is enabled."
   value       = { for product, role in aws_iam_role.release : product => role.arn }
 }
