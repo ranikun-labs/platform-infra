@@ -64,7 +64,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 ## 3. 되돌리는 순서
 
 1. 호출 경로 먼저: Gateway의 제품 경로를 ECS로 되돌린다. (Gateway 변경, 별도 승인)
-2. 버전 되돌리기: 배포 도구의 되돌리기(`mode=rollback`, 이전 게시 버전 번호)로 `live`를 옮긴다. `alias_version`을 바꿔 apply하는 옛 방법은 이제 동작하지 않는다. 별칭은 `ignore_changes`로 배포 도구가 소유하고, `alias_version`은 처음 만들 때만 쓴다(첫 생성 때는 비운다). 함수 코드(`s3_key`·`source_code_hash`)는 아직 Terraform이 소유하므로, 이 소유를 옮기기 전에는 배포 도구를 켜지 않는다. 설정만 바꿔 apply하면 새 버전만 생기고 `live`는 옛 설정으로 남는다. `enabled = true` 전에 배포 역할과 되돌리기를 준비한다.
+2. 버전 되돌리기: 배포 도구의 되돌리기(`mode=rollback`, 이전 게시 버전 번호)로 `live`를 옮긴다. `alias_version`을 바꿔 apply하는 옛 방법은 이제 동작하지 않는다. 별칭은 `ignore_changes`로 배포 도구가 소유하고, `alias_version`은 처음 만들 때만 쓴다(첫 생성 때는 비운다). 함수 코드(`s3_bucket`·`s3_key`·`s3_object_version`·`source_code_hash`)는 첫 생성 뒤 배포 도구가 소유한다(RPL-647, document-hub와 같은 방식). 첫 생성 때만 입력한 S3 키와 해시를 쓰고, 그 뒤 Terraform plan은 이 필드를 무시한다. 설정(환경 변수, 메모리, SnapStart 등)은 계속 Terraform이 소유한다. 설정만 바꿔 apply하면 `publish = true`로 새 버전이 생기지만 `live`는 옮겨지지 않는다. 옮기는 것은 배포 도구다. 그 시점에 `$LATEST`에는 배포 도구가 마지막으로 올린 코드가 있으며, 입력 zip과 다를 수 있다. 배포 도구를 켜기 전에 배포 역할과 되돌리기를 준비한다(`enabled = true` 전).
 3. 기능 끄기: `enabled = false`로 apply하면 함수, API, 실행 역할과 **CloudWatch 로그 그룹도 삭제된다**. 1번과 2번이 끝난 뒤에만 한다. 이 순서를 어기면 Gateway가 없는 API를 가리킨다.
    - 로그가 필요하면(장애 조사, 감사) `enabled = false`를 하지 않는다. 함수를 끄는 대신 1번(Gateway 복귀)만 하고 로그 그룹을 남긴다.
    - 로그 보존 방식(보존 기간, 내보내기, 삭제 전 보관)은 **Owner 미정**이다. 정해질 때까지 로그 그룹을 지우는 apply는 승인 없이 하지 않는다.
