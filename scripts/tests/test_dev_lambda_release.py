@@ -794,6 +794,35 @@ class ReleaseScriptTest(unittest.TestCase):
 
     # ---- RPL-647 review round 2: visible outcome, warnings, no ARN in errors, docs wording
 
+    def test_release_and_rollback_use_one_shared_environment_and_a_per_product_role(self):
+        # RPL-647 C안: one environment per repository (dev-lambda), role = dev-lambda-release-<product> from the account
+        # variable. A per-function environment or a per-function role variable must not come back.
+        import yaml
+        text = (REPO / ".github/workflows/dev-lambda-release.yml").read_text()
+        jobs = yaml.safe_load(text)["jobs"]
+        for job in ("release", "rollback"):
+            self.assertEqual(jobs[job]["environment"], "dev-lambda", job)
+            role_steps = [st for st in jobs[job]["steps"] if "role-to-assume" in st.get("with", {})]
+            self.assertEqual(len(role_steps), 1, job)
+            self.assertEqual(
+                role_steps[0]["with"]["role-to-assume"],
+                "arn:aws:iam::${{ vars.DEV_AWS_ACCOUNT_ID }}:role/dev-lambda-release-${{ inputs.product }}",
+                job,
+            )
+        self.assertNotIn("DEV_LAMBDA_RELEASER_ROLE_ARN", text)
+        self.assertNotIn("dev-lambda-${{ inputs.product }}", text)
+
+    def test_role_address_is_built_only_after_the_product_gate(self):
+        # The product name reaches the role address only through the gate job (allowlist), never from a raw input elsewhere.
+        import yaml
+        jobs = yaml.safe_load((REPO / ".github/workflows/dev-lambda-release.yml").read_text())["jobs"]
+        for job in ("release", "rollback"):
+            steps = jobs[job]["steps"]
+            gate_index = [i for i, st in enumerate(steps) if "gate.sh" in str(st.get("run", ""))]
+            role_index = [i for i, st in enumerate(steps) if "role-to-assume" in st.get("with", {})]
+            self.assertTrue(gate_index and role_index and max(gate_index) < role_index[0], job)
+            self.assertEqual(jobs[job]["needs"], "gate", job)
+
     def test_workflow_exports_deploy_state_to_callers(self):
         import yaml
         doc = yaml.safe_load((REPO / ".github/workflows/dev-lambda-release.yml").read_text())
