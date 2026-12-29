@@ -22,7 +22,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 - DynamoDB: `dev-platform-*` 테이블 4개와 그 인덱스에 대한 item 액션 6개(GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem, Query).
 - CloudWatch Logs: `/aws/lambda/dev-platform-*:*`에 대한 CreateLogStream, PutLogEvents만. CreateLogGroup은 없다(로그 그룹은 platform root가 만든다).
-- SSM·KMS (RPL-448): 정의에는 있으므로 적용해야 실제로 허용된다. `parameter/dev/platform/oauth/*`의 `ssm:GetParameter`(`LambdaOauthSsmParamRead`, 실제 허용은 OAuth 역할 정책이 정확한 파라미터 2개로 좁힌다)와 `key/*`의 `kms:Decrypt`(`LambdaOauthSsmKmsDecrypt`, `kms:ViaService = ssm.<region>.amazonaws.com` 조건 필수)가 여기에 있다. SecureString은 AWS 관리형 키 `alias/aws/ssm`을 쓴다.
+- SSM·KMS (RPL-448): 정의에는 있으므로 적용해야 실제로 허용된다. `parameter/dev/platform/oauth/*`의 `ssm:GetParameter`(`LambdaOauthSsmParamRead`. `GetParameters`, `GetParametersByPath`와 다른 경로는 이 상한에 없다. 실제 허용은 OAuth 역할 정책(`environments/dev/platform/lambda-dynamodb-iam.tf`)이 `provider-jwk`, `cookie-keys` 두 개로 더 좁힌다)와 `key/*`의 `kms:Decrypt`(`LambdaOauthSsmKmsDecrypt`, `kms:ViaService = ssm.<region>.amazonaws.com` 조건 필수)가 여기에 있다. SecureString은 AWS 관리형 키 `alias/aws/ssm`을 쓴다.
 - 기존 경계 정책의 변경이다: 적용(apply)은 관리자 로컬이며 Owner 승인이 필요하다(plan: 정책 1개 in-place update).
 
 ## Beta 권한 경계 (#73, 신규 생성)

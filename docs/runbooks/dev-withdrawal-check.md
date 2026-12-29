@@ -1,10 +1,10 @@
 # DEV 탈퇴 계정 문서 기한 확인 실행서 (RPL-633)
 
 탈퇴한 계정의 문서가 5일(120시간) 안에 지워졌는지 매일 한 번 확인하고, 기한을 넘기거나 확인하지 못한 계정이 있으면 경보를 보낸다.
-새 도구와 경보 문구의 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 함수는 7일 기준이다.
+새 도구와 경보 문구의 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 함수는 7일 기준이다. 새 ZIP과 경보 설명은 같은 적용으로 반영한다. 계획에 경보 설명만 바뀌고 함수 코드가 그대로면 적용하지 않는다.
 확인 도구는 읽기만 한다. 지우거나 고치지 않는다. 지워야 할 계정은 계정 삭제 실행서(platform-services 저장소의 `docs/runbooks/dev-ai-account-erasure.md`, 이 저장소에는 없다)의 절차로 사람이 처리한다.
 
-- 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보) 새 ZIP과 경보 설명은 같은 적용으로 반영한다. 계획에 경보 설명만 바뀌고 함수 코드가 그대로면 적용하지 않는다.
+- 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보)
 - 확인 도구: platform-services `scripts/dev_ai_withdrawal_deadline_check.py`(상태 표와 허브를 읽는 부분은 `dev_ai_account_erasure.py`를 가져다 쓴다)
 - 현재 상태: 2026-12-29 Owner 승인으로 DEV에 적용됐다(아래 적용 기록). 이후 변경은 Owner 승인 뒤에만 한다. 기본값은 꺼짐이고, 꺼진 상태에서 만들어지는 자원은 0개다(`terraform test`로 확인).
 - 실제 적용 기록(2026-12-29, Owner 승인): 권한 상한 3개(탈퇴 2, MCP 1) 추가 3, 함수·역할·경보 추가 10, 매일 일정과 허브 한도 0→10 추가 4·변경 1, 삭제 0.

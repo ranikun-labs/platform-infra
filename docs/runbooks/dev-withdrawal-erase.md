@@ -43,10 +43,10 @@
 
 1. 권한 상한 두 개를 관리자가 로컬에서 적용한다 (`environments/dev/release-boundaries`, `withdrawal_erase_boundary_enabled = true`, `withdrawal_erase_scheduler_boundary_enabled = true`). CI는 이 루트를 적용하지 않는다.
 2. 출력 `withdrawal_erase_boundary_arn`과 `withdrawal_erase_scheduler_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_erase_permissions_boundary_arn`, `withdrawal_erase_scheduler_permissions_boundary_arn`에 넣는다.
-3. 검수된 ZIP을 S3에 올리기 전에(S3 업로드 전) 같은 HEAD에서 묶음 명령을 다시 돌려 두 해시를 확인한다. 올린 뒤 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
+3. 검수된 ZIP을 S3에 올리기 전에(S3 업로드 전) 같은 HEAD에서 묶음 명령을 다시 돌려 두 해시를 확인한다. 올린 뒤 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 두 해시가 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
 4. `withdrawal_erase_enabled = true`만 켜고 적용한다. 모드는 `preview`, 일정은 끈다. 승인 번호는 넣지 않는다.
 5. 함수를 손으로 한 번 실행한다 (§6의 명령). 결과의 개수와 오류를 확인한다. 쓰기는 없다.
-6. §7의 필수 조건 4개가 모두 확인되고 Owner가 승인 번호를 주면 `withdrawal_erase_mode = "execute"`와 `withdrawal_erase_execute_approval_id`를 넣는다. 이때 환경 변수와 역할 정책(쓰기 권한 3개)이 함께 바뀌므로 적용은 정책 변경으로 보인다.
+6. 모드를 바꾸기 직전에 지금 값 그대로 계획을 한 번 돌려 변경 0과 해시 검사 통과를 확인한다. 모드를 바꾸는 계획에서는 해시 검사가 적용 뒤로 미뤄지기 때문이다. 변경이 있거나 검사가 실패하면 모드를 바꾸지 않는다. §7의 필수 조건 4개가 모두 확인되고 Owner가 승인 번호를 주면 `withdrawal_erase_mode = "execute"`와 `withdrawal_erase_execute_approval_id`를 넣는다. 이때 환경 변수와 역할 정책(쓰기 권한 3개)이 함께 바뀌므로 적용은 정책 변경으로 보인다.
 7. 마지막으로 `withdrawal_erase_schedule_enabled = true`로 일정을 켠다. 켜는 날에는 26시간 완료 경보가 울릴 수 있으므로 첫날 로그를 직접 확인한다.
 
 ## 3. 멈추는 방법
