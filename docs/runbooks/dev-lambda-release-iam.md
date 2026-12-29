@@ -86,6 +86,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 | `apigatewayv2 get-integration` | `apigateway:GET` | `/apis/<API ID>/integrations/<정확한 ID>` | 목록에 없는 integration은 읽기가 거절되고 릴리스는 멈춘다(fail closed) |
 | `lambda get-function-url-config` | `lambda:GetFunctionUrlConfig` | 함수 ARN | 같은 세 제품 |
 | `ssm get-parameter`(입력이 있을 때만) | `ssm:GetParameter` | 정확한 파라미터 ARN 하나 | 아래 SSM 항목 |
+| `lambda invoke`(문서 허브, 스위치를 켠 경우만) | `lambda:InvokeFunction` | 별칭 `web` ARN 하나 | 상한과 역할에 같은 값을 넣는다. 11절 |
 
 넣지 않은 것: 삭제 동작, 와일드카드 자원(`*`, API·integration 와일드카드), KMS(SSE-S3이라 필요 없음), 다른 제품의 함수·별칭·접두사·API.
 
@@ -129,6 +130,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 
 - 대상: 문서 허브 `web` 별칭에 대한 `lambda:InvokeFunction` 한 개. 다른 제품, 다른 별칭, 다른 권한은 바뀌지 않는다.
 - 입력: 상한 루트(`environments/dev/release-boundaries`)의 `document_hub_invoke_web_alias`와 역할 루트(`environments/dev/release-iam`)의 `document_hub_invoke_web_alias`. 두 값은 항상 같게 둔다.
+- 증명 범위: 통과해도 인증 거절(401 UNAUTHENTICATED)까지만 증명한다. 저장·조회 동작과 `mcp` 별칭은 증명하지 않는다.
 - 꺼짐(기본): 두 루트 모두 `false`. 상한 정책 문서와 계획 변경은 0이다.
 - Owner 승인 전에는 Writer가 켜지 않는다. 적용은 관리자가 Owner 승인 뒤에 한다.
 

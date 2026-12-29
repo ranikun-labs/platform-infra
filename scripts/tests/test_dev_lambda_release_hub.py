@@ -37,6 +37,13 @@ import itertools, json, os, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_AWS_LOG"], "a") as f:
     f.write(" ".join(args) + "\\n")
+if args[:2] == ["lambda", "invoke"]:  # RPL-647 M1/m3: record the request payload and the SDK retry setting
+    with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+        f.write("ENV AWS_MAX_ATTEMPTS=" + os.environ.get("AWS_MAX_ATTEMPTS", "") + "\\n")
+    if "--payload" in args:
+        src = args[args.index("--payload") + 1]
+        with open(src[len("fileb://"):]) as pf, open(os.environ["FAKE_AWS_PAYLOAD"], "a") as of:
+            of.write(pf.read() + "\\n")
 with open(os.environ["FAKE_AWS_SCRIPT"]) as f:
     script = json.load(f)
 base = args[0] + " " + args[1]
@@ -137,6 +144,7 @@ class HubReleaseTest(unittest.TestCase):
             "FAKE_AWS_LOG": str(self.log),
             "FAKE_AWS_SCRIPT": str(self.script_file),
             "FAKE_AWS_STATE": str(self.state),
+            "FAKE_AWS_PAYLOAD": str(self.tmp / "payloads.jsonl"),
             "FAKE_GH_SEQ": str(self.gh_seq),
             "FAKE_GH_STATE": str(self.gh_state),
             "LAMBDA_RELEASE_ENABLED": "true",
@@ -619,7 +627,8 @@ class HubReleaseTest(unittest.TestCase):
         self.web_runs = getattr(self, "web_runs", 0) + 1
         out = self.tmp / f"gh_output_{self.web_runs}"
         self.log.unlink(missing_ok=True)  # call counts are per run
-        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
+        (self.tmp / "payloads.jsonl").unlink(missing_ok=True)
+        proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out), HUB_VERSION_RETRY_DELAY="0")
         lines = [x for x in (out.read_text().splitlines() if out.exists() else []) if x.strip()]
         state = lines[-1] if lines else ""
         self.assertNotIn(self.MARKER, proc.stdout + proc.stderr)
@@ -673,6 +682,49 @@ class HubReleaseTest(unittest.TestCase):
                 # Both aliases were moved, nothing was reverted: no second update of web to the previous version.
                 updates = self.calls_of("lambda update-alias")
                 self.assertEqual(len(updates), 2)
+
+    def test_web_check_request_carries_the_identity_the_real_handler_needs(self):
+        # RPL-647 M1: without requestContext.identity the handler fails with 502, not the 401 this check expects.
+        self.run_web_check(self.web_check_script())
+        payloads = [json.loads(x) for x in (self.tmp / "payloads.jsonl").read_text().splitlines() if x.strip()]
+        self.assertEqual(len(payloads), 1)
+        ctx = payloads[0]["requestContext"]
+        self.assertEqual(ctx["identity"]["sourceIp"], "127.0.0.1")
+        self.assertEqual(ctx["resourcePath"], "/api/v1/document-hub/documents")
+
+    def test_web_check_invoke_is_one_sdk_attempt_with_json_output(self):
+        # m3: the retry count is controlled by the script only (version retries below), not by the SDK.
+        self.run_web_check(self.web_check_script())
+        self.assertIn("ENV AWS_MAX_ATTEMPTS=1", self.log.read_text().splitlines())
+        self.assertIn("--output json", self.calls_of("lambda invoke")[0])
+
+    def test_web_check_old_version_is_retried_twice_then_passes(self):
+        # m2: a stale ExecutedVersion right after the move gets two more reads; the third read on the new version passes.
+        old = {"out": json.dumps({"StatusCode": 200, "ExecutedVersion": "5"}), "rc": 0}
+        new = {"out": json.dumps({"StatusCode": 200, "ExecutedVersion": "6"}), "rc": 0,
+               "body": json.dumps({"statusCode": 401, "body": json.dumps({"error": "UNAUTHENTICATED"})})}
+        proc, state = self.run_web_check(self.web_check_script(invoke=[old, old, new]))
+        self.assertEqual(state, "deploy_state=deployed", proc.stdout + proc.stderr)
+        self.assertEqual(len(self.calls_of("lambda invoke")), 3)
+
+    def test_web_check_old_version_three_times_is_a_failed_check(self):
+        old = {"out": json.dumps({"StatusCode": 200, "ExecutedVersion": "5"}), "rc": 0}
+        proc, state = self.run_web_check(self.web_check_script(invoke=[old, old, old]))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotEqual(state, "deploy_state=deployed")
+        self.assertEqual(len(self.calls_of("lambda invoke")), 3)
+        self.assertIn("other_version", proc.stdout + proc.stderr)
+
+    def test_web_check_failure_prints_only_the_error_code_name(self):
+        # m1: the raw invoke message (which can carry principal details) is never printed.
+        err = ("An error occurred (AccessDeniedException) when calling the Invoke operation: "
+               "the caller is not authorized to perform this action")
+        proc, state = self.run_web_check(self.web_check_script(invoke=[{"out": "", "rc": 254, "err": err}]))
+        text = proc.stdout + proc.stderr
+        self.assertIn("AccessDeniedException", text)
+        self.assertNotIn("not authorized", text)
+        self.assertNotIn("when calling", text)
+        self.assertIn("no answer, rate limited or invoke refused", text)
 
     def test_web_check_never_runs_for_other_products(self):
         # Other products keep their own checks (none for finance and carelog, HTTP checks for the OAuth and MCP lists).

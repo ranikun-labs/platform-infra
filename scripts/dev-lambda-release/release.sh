@@ -161,7 +161,7 @@ public_checks_or_stop() {
   CHECK_EXPECTED_VERSION="$1"
   public_checks
   [[ "$PUBLIC_RESULT" == "none" || "$PUBLIC_RESULT" == "unverified" ]] || return 0
-  local why="the public check got no usable answer (no answer or rate limited)"
+  local why="the public check got no usable answer (no answer, rate limited or invoke refused)"
   if [[ "$PUBLIC_RESULT" == "none" ]]; then why="no public check is defined for $PRODUCT"; fi
   echo "FAIL: NOT VERIFIED: $(alias_subject) -> $1 (previous $PREV_VERSION); $why. This is not a success. Nothing was reverted." >&2
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

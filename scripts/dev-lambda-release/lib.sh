@@ -591,14 +591,21 @@ route_check() {
 # transport errors. Failed (the usual failure rules): a function error, another version, or another answer.
 hub_web_check() {
   local event="$WORK/hub-event.json" meta="$WORK/hub-meta.json" body="$WORK/hub-body.json" err="$WORK/hub-err.txt" verdict
-  printf '%s' '{"httpMethod":"GET","path":"/api/v1/document-hub/documents","resource":"/api/v1/document-hub/documents","headers":{},"multiValueHeaders":{},"queryStringParameters":null,"multiValueQueryStringParameters":null,"pathParameters":null,"stageVariables":null,"requestContext":{"resourcePath":"/api/v1/document-hub/documents","httpMethod":"GET","path":"/api/v1/document-hub/documents","stage":"dev"},"body":null,"isBase64Encoded":false}' >"$event"
-  if ! aws lambda invoke --function-name "$FUNCTION_NAME:web" --invocation-type RequestResponse \
-    --cli-binary-format raw-in-base64-out --payload "fileb://$event" --log-type None "$body" >"$meta" 2>"$err"; then
-    rm -f "$event" "$meta" "$body" "$err"
-    PUBLIC_RESULT="unverified"
-    info "public check: document-hub web alias NOT confirmed (invoke refused, throttled or no answer)"
-    return 0
-  fi
+  printf '%s' '{"httpMethod":"GET","path":"/api/v1/document-hub/documents","resource":"/api/v1/document-hub/documents","headers":{},"multiValueHeaders":{},"queryStringParameters":null,"multiValueQueryStringParameters":null,"pathParameters":null,"stageVariables":null,"requestContext":{"identity":{"sourceIp":"127.0.0.1"},"resourcePath":"/api/v1/document-hub/documents","httpMethod":"GET","path":"/api/v1/document-hub/documents","stage":"dev"},"body":null,"isBase64Encoded":false}' >"$event"
+  # RPL-647 M1: requestContext.identity must be present. Without it the real handler fails with 502 (NullPointerException),
+  # not the 401 this check needs.
+  local attempt=0 code
+  while :; do
+    # m3: one SDK attempt only, so the retry count below is the only retry. JSON output for the meta file.
+    if ! AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name "$FUNCTION_NAME:web" --invocation-type RequestResponse \
+      --cli-binary-format raw-in-base64-out --payload "fileb://$event" --log-type None --output json "$body" >"$meta" 2>"$err"; then
+      # m1: print only the error code name (for example AccessDeniedException), never the raw message.
+      code="$(sed -n 's/.*(\([A-Za-z]*\)).*/\1/p' "$err" | head -n 1)"
+      rm -f "$event" "$meta" "$body" "$err"
+      PUBLIC_RESULT="unverified"
+      info "public check: document-hub web alias NOT confirmed (no answer, rate limited or invoke refused; error code ${code:-unknown})"
+      return 0
+    fi
   verdict="$(python3 -I - "$meta" "$body" "$CHECK_EXPECTED_VERSION" <<'PY'
 import json, sys
 
@@ -623,6 +630,14 @@ except Exception:
 print("passed" if ok else "failed_other_answer")
 PY
 )" || verdict="failed_checker"
+    # m2: only an old ExecutedVersion is retried (it can be read right after the alias move), twice, 3 seconds apart.
+    if [[ "$verdict" == "failed_other_version" ]] && (( attempt < 2 )); then
+      attempt=$((attempt + 1))
+      sleep "${HUB_VERSION_RETRY_DELAY:-3}"
+      continue
+    fi
+    break
+  done
   rm -f "$event" "$meta" "$body" "$err"
   case "$verdict" in
     passed)
