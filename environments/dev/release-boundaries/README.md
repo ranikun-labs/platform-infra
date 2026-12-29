@@ -22,8 +22,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 - DynamoDB: `dev-platform-*` 테이블 4개와 그 인덱스에 대한 item 액션 6개(GetItem, PutItem, UpdateItem, DeleteItem, ConditionCheckItem, Query).
 - CloudWatch Logs: `/aws/lambda/dev-platform-*:*`에 대한 CreateLogStream, PutLogEvents만. CreateLogGroup은 없다(로그 그룹은 platform root가 만든다).
-- SSM (RPL-448): `parameter/dev/platform/oauth/*`에 대한 `ssm:GetParameter`만(`LambdaOauthSsmParamRead`). GetParameters, GetParametersByPath, 다른 경로는 없다. 실제 허용은 OAuth 역할 정책이 정확한 파라미터 2개(`provider-jwk`, `cookie-keys`)로 더 좁힌다.
-- KMS (RPL-448): `key/*`에 대한 `kms:Decrypt`만, `kms:ViaService = ssm.<region>.amazonaws.com` 조건 필수(`LambdaOauthSsmKmsDecrypt`). SecureString은 AWS 관리형 키 `alias/aws/ssm`을 쓴다.
+- SSM·KMS (RPL-448): 정의에는 있으므로 적용해야 실제로 허용된다. `parameter/dev/platform/oauth/*`의 `ssm:GetParameter`(`LambdaOauthSsmParamRead`, 실제 허용은 OAuth 역할 정책이 정확한 파라미터 2개로 좁힌다)와 `key/*`의 `kms:Decrypt`(`LambdaOauthSsmKmsDecrypt`, `kms:ViaService = ssm.<region>.amazonaws.com` 조건 필수)가 여기에 있다. SecureString은 AWS 관리형 키 `alias/aws/ssm`을 쓴다.
 - 기존 경계 정책의 변경이다: 적용(apply)은 관리자 로컬이며 Owner 승인이 필요하다(plan: 정책 1개 in-place update).
 
 ## Beta 권한 경계 (#73, 신규 생성)
@@ -178,6 +177,6 @@ v1에 없고 finance deploy v2에 있는 문장 3개를 추가했다.
 - **같은 이름 사전 확인.** 이름이 이미 있으면 `for_each`가 충돌한다. 기존 정책을 가져오기(import)하거나 제품을 목록에서 뺀 별도 PR로 처리한다. 추측으로 덮어쓰지 않는다.
 - **목록 추가.** 새 제품은 `lambda_exec_boundaries`의 허용 목록 한 줄을 더하는 별도 PR로 추가한다. 함수 이름은 `ranikun-<제품>-dev-lambda`로 계산된다.
 - **되돌리기.** 제품 함수를 되돌려도 상한은 남긴다. 상한 삭제는 해당 역할을 먼저 제거한 뒤 별도 Owner 승인으로만 한다(`prevent_destroy`가 막는다).
-- **만든 뒤 파일 되돌리기 금지(D3).** 상한을 만든 뒤 파일을 지우거나 PR을 통째로 되돌리지 않는다(`prevent_destroy`도 함께 사라져 계획에 삭제가 나온다). 제품만 빼면 계획이 실패하고, 문장을 고치면 기존 상한이 변경된다. 바꾸려면 새 PR과 Owner 확인을 거친다.
-- **지원 범위(D1).** 이 상한은 아직 `db_type = none` 함수만 지원한다. PostgreSQL(VPC 필수)과 DynamoDB 함수는 권한이 없어 생성 또는 실행에서 실패할 것으로 본다(실제 AWS 확인은 하지 않음). 계획은 통과하므로 계획 성공을 근거로 삼지 않는다. 상한에 권한을 추가하는 PR을 먼저 병합하고 적용한다.
+- **만든 뒤 파일 되돌리기 금지.** 상한을 만든 뒤 파일을 지우거나 PR을 통째로 되돌리지 않는다(`prevent_destroy`도 함께 사라져 계획에 삭제가 나온다). 제품만 빼면 계획이 실패하고, 문장을 고치면 기존 상한이 변경된다. 바꾸려면 새 PR과 Owner 확인을 거친다.
+- **지원 범위.** 이 상한은 아직 VPC를 쓰지 않는 `db_type = none` 함수만 지원한다. PostgreSQL(VPC 필수)과 DynamoDB 함수는 권한이 없어 생성 또는 실행에서 실패할 것으로 본다(실제 AWS 확인은 하지 않음). 계획은 통과하므로 계획 성공을 근거로 삼지 않는다. 상한에 권한을 추가하는 PR을 먼저 병합하고 적용한다.
 - **범위.** DynamoDB와 VPC는 이번 버전에 없다. 각각 모듈 권한 보강 뒤, 별도 검수 PR로 추가한다.
