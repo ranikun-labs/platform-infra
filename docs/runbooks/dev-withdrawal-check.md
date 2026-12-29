@@ -4,7 +4,7 @@
 새 도구와 경보 문구의 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 함수는 7일 기준이다.
 확인 도구는 읽기만 한다. 지우거나 고치지 않는다. 지워야 할 계정은 계정 삭제 실행서(platform-services 저장소의 `docs/runbooks/dev-ai-account-erasure.md`, 이 저장소에는 없다)의 절차로 사람이 처리한다.
 
-- 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보)
+- 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보) 새 ZIP과 경보 설명은 같은 적용으로 반영한다. 계획에 경보 설명만 바뀌고 함수 코드가 그대로면 적용하지 않는다.
 - 확인 도구: platform-services `scripts/dev_ai_withdrawal_deadline_check.py`(상태 표와 허브를 읽는 부분은 `dev_ai_account_erasure.py`를 가져다 쓴다)
 - 현재 상태: 2026-12-29 Owner 승인으로 DEV에 적용됐다(아래 적용 기록). 이후 변경은 Owner 승인 뒤에만 한다. 기본값은 꺼짐이고, 꺼진 상태에서 만들어지는 자원은 0개다(`terraform test`로 확인).
 - 실제 적용 기록(2026-12-29, Owner 승인): 권한 상한 3개(탈퇴 2, MCP 1) 추가 3, 함수·역할·경보 추가 10, 매일 일정과 허브 한도 0→10 추가 4·변경 1, 삭제 0.
@@ -114,7 +114,7 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 - 속성 제한 조건(`dynamodb:Attributes`)이 있는 문장마다 `Null dynamodb:Attributes = false`가 함께 있다. 투영 식(ProjectionExpression)을 보내지 않는 Scan·Query는 거부된다. 도구의 모든 Scan·Query는 투영을 보낸다(상태 표 Scan: `scan_status`, 허브 Query: `read_document_hub`, 둘 다 같은 파일의 `ProjectionExpression`). 이 조건이 없으면 투영 없는 Scan·Query가 허용되어 글 제목과 본문까지 읽을 수 있었다. 두 루트 시험이 이 조건을 확인한다.
 - 쓰기 동작, 삭제, 표 관리, 다른 표, 다른 파라미터는 없다. `terraform test`가 쓰기 동작이 없음을 확인한다.
 - `dynamodb:Select = SPECIFIC_ATTRIBUTES` 조건을 Scan·Query 문장에 `StringEquals`로 필수로 넣는다. 도구가 Scan·Query마다 `Select: SPECIFIC_ATTRIBUTES`를 보낸다(platform-services dev 코드 fd96cb3, 상태 표 `scan_status`, 허브 `read_document_hub`). GetItem에는 Select 인자가 없으므로 이 조건을 넣지 않는다. 속성은 `dynamodb:Attributes`로 좁힌다.
-- 확인됨: 실제 역할로 상태 표 Scan이 성공했다(수동 1회와 첫 자동 실행). 미확인(NOT_RUN, AWS 호출 금지): 속성 제한 조건을 어긴 요청이 거절되는지. 켜기 전에 시험 계정 또는 IAM 정책 시뮬레이터로 확인한다. 거부되면 Errors 경보가 울린다(안전한 쪽으로 실패).
+- 확인됨: 실제 역할로 상태 표 Scan이 성공했다(수동 1회와 첫 자동 실행). 미확인(NOT_RUN, AWS 호출 금지): 속성 제한 조건을 어긴 요청이 거절되는지. 아직 확인하지 않았다. 다음 점검 때 확인한다. 거부되면 Errors 경보가 울린다(안전한 쪽으로 실패).
 - 경계(권한 상한)는 이 함수 전용이어야 한다. 허브 함수 경계를 재사용하지 않는다.
 
 ## 7. 로그와 개인정보
