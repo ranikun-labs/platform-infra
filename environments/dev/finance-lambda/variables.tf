@@ -118,9 +118,15 @@ variable "vpc_execution_policy_arn" {
 }
 
 variable "snap_start" {
-  description = "SnapStart stays off unless the Owner reviews the snapshot secret exposure."
+  description = "SnapStart for this function. Off with a recorded reason (RPL-647)."
   type        = bool
   default     = false
+}
+
+variable "snap_start_disabled_reason" {
+  description = "Why SnapStart is off for this function (RPL-647). Required while snap_start is false."
+  type        = string
+  default     = "Init reads SSM and Secrets Manager values and sets the DB datasource (StreamLambdaHandler.kt:40-47, ProtectedValueEnvironmentPostProcessor.kt:40,112, application-lambda.yml:11-20). A snapshot could keep them. Off until the Owner reviews it."
 }
 
 variable "alias_version" {

@@ -103,8 +103,8 @@ run "enabled_is_iam_only_and_least_privilege" {
     error_message = "Function must be published, java21, 1024 MB, with the reserved concurrency cap."
   }
   assert {
-    condition     = length(aws_lambda_function.this[0].snap_start) == 0
-    error_message = "SnapStart must be off by default, with no snap_start block."
+    condition     = length(aws_lambda_function.this[0].snap_start) == 1 && aws_lambda_function.this[0].snap_start[0].apply_on == "PublishedVersions"
+    error_message = "SnapStart must be on by default (PublishedVersions block)."
   }
   assert {
     condition     = length(aws_lambda_function.this[0].vpc_config) == 1 && contains(aws_lambda_function.this[0].vpc_config[0].subnet_ids, "subnet-0aaa1111")

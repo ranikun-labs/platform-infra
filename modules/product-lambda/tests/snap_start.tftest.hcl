@@ -66,13 +66,35 @@ run "snap_start_off_has_no_block" {
   command = plan
 
   variables {
-    snap_start = false
+    snap_start                 = false
+    snap_start_disabled_reason = "init reads secrets; reviewed by Owner"
   }
 
   assert {
     condition     = length(aws_lambda_function.this[0].snap_start) == 0
     error_message = "With SnapStart off there must be no snap_start block."
   }
+}
+
+run "snap_start_off_without_reason_fails" {
+  command = plan
+
+  variables {
+    snap_start = false
+  }
+
+  expect_failures = [var.snap_start_disabled_reason]
+}
+
+run "snap_start_on_with_reason_fails" {
+  command = plan
+
+  variables {
+    snap_start                 = true
+    snap_start_disabled_reason = "should not be set when on"
+  }
+
+  expect_failures = [var.snap_start_disabled_reason]
 }
 
 run "snap_start_on_has_one_published_block" {

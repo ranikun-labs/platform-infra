@@ -53,6 +53,8 @@ module "product" {
   ipv6_egress_enabled       = var.ipv6_egress_enabled
   log_retention_days        = var.log_retention_days
   tags                      = var.tags
+
+  snap_start_disabled_reason = var.snap_start_disabled_reason
 }
 
 # PostgreSQL needs the verify-full URL. Counted only when enabled, so default-off still creates 0 resources.
