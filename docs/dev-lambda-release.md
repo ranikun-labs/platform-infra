@@ -51,8 +51,8 @@
 8. 코드 갱신: 함수의 `RevisionId`를 조건으로 `update-function-code`를 고정 S3 객체 버전으로 실행한다. 상태가 `Successful`이 될 때까지 기다린다.
 9. 해시 확인: `CodeSha256`이 ZIP의 SHA-256(base64)과 같아야 한다. 다르면 게시하지 않는다.
 10. 게시: `publish-version`에 `--code-sha256`과 `RevisionId`를 함께 넘긴다. 새 버전의 해시를 다시 확인한다. 게시 결과가 이전 버전과 같은 번호(같은 아티팩트를 다시 게시)면 **이미 배포됨**으로 본다. alias가 이미 그 버전·해시를 가리키면 alias를 옮기지 않고 공개 확인(12.3절)을 한다. 통과하면 exit 0 + `deploy_state=already_deployed`, 확인이 없거나 응답이 없으면 `deployed_unverified`(실패), 답이 다르면 `failed_manual_required`(실패)다.
-10a. alias 전환 직전 최신 커밋을 한 번 더 확인한다(5a와 같은 규칙). 바뀌었으면 alias를 옮기지 않고 `superseded`로 끝낸다. 게시된 버전은 남아도 된다.
-10b. (RPL-647) 게시 뒤 alias를 옮기기 전에 게시 버전이 `Active`가 될 때까지 기다린다(읽기만 반복, 기본 한도 600초, `LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS`). SnapStart가 켜져 있으면 `OptimizationStatus`가 `On`이어야 한다. `Failed`·`Inactive`·읽기 실패·시간 초과면 alias를 옮기지 않고 실패로 끝낸다. 되돌리기(rollback.sh)의 목표 버전도 같은 규칙을 따른다.
+10a. (RPL-647) 게시 뒤 alias를 옮기기 전에 게시 버전이 `Active`가 될 때까지 기다린다(읽기만 반복, 기본 한도 600초, `LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS`). SnapStart가 켜져 있으면 `OptimizationStatus`가 `On`이어야 한다. `Failed`·`Inactive`·읽기 실패·시간 초과면 alias를 옮기지 않고 실패로 끝낸다. 되돌리기(rollback.sh)의 목표 버전도 같은 규칙을 따른다. 대상 버전이 `Inactive`면 권한 있는 사람이 그 버전을 한 번 호출해 깨우고, `Active`가 된 뒤 되돌리기를 다시 실행한다. 되돌리기 한도는 300초(15분 job 안에 맞춘 값)다.
+10b. alias 전환 직전 최신 커밋을 한 번 더 확인한다(5a와 같은 규칙). 바뀌었으면 alias를 옮기지 않고 `superseded`로 끝낸다. 게시된 버전은 남아도 된다.
 11. alias 전환: alias 현재 `RevisionId`를 조건으로 `update-alias`로 새 버전(예: 6)을 가리킨다.
 12. 상태 확인: alias가 새 버전을 가리키고, 그 코드 해시가 맞고, 상태가 `Active`인지 본다. 이어서 제품별 공개 확인을 한다. 통과했을 때만 `deploy_state=deployed`다. 확인이 정의되지 않았거나 응답이 없으면 `deployed_unverified`로 실패하고 alias는 새 버전에 둔다.
 13. 실패 시 되돌리기: 12단계가 실패하면(공개 확인의 답이 다른 경우 포함) alias를 다시 읽는다. 단, DB·저장 형식 변경이거나 변경이 없다고 증명하지 못하면(12.10절) 되돌리지 않고 `failed_manual_required`로 끝낸다. **이 실행이 게시한 새 버전을 가리킬 때만** 기록해 둔 이전 버전(5)으로 되돌린다. 쓰기는 방금 읽은 `RevisionId`로 한다. 되돌린 뒤 목표 버전이고 `Active`인지 본다. 결과는 **실패**로 보고한다(exit 1, `deploy_state=reverted`).

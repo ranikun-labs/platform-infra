@@ -345,19 +345,22 @@ fn_config() {
     --query "$query" --output text
 }
 
-# wait_version_active VERSION (RPL-647): called after publish-version and before any alias write, and before a rollback
-# moves an alias to its target. A new version can start Pending (SnapStart optimization also runs after publish), so
-# the alias must not point at it before it is Active. Passes only when State is Active and, when SnapStart is on
-# (ApplyOn set and not None), OptimizationStatus is On. Failed, Inactive, an unknown state, a read error or the time
-# budget (LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS, default 600, under the 15-minute rollback job) returns 1 with WAIT_REASON.
-# Poll interval LAMBDA_RELEASE_POLL_SECONDS (default 5). Each poll also counts at least 1 second of the budget, so a
-# zero interval (tests) cannot loop forever. Only read-only calls. No alias or code is written here.
+# wait_version_active VERSION DEFAULT_LIMIT_SECONDS (RPL-647): called after publish-version and before any alias write,
+# and before a rollback moves an alias to its target. A new version can start Pending (SnapStart optimization also runs
+# after publish), so the alias must not point at it before it is Active. Passes only when State is Active and, when
+# SnapStart is on (ApplyOn set and not None), OptimizationStatus is On. Failed, Inactive, an unknown or empty state, a
+# read error, or the time budget returns 1 with WAIT_REASON. The budget is real elapsed time (bash SECONDS), limit
+# LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS or the caller's default (release 600, rollback 300). A poll cap
+# (LAMBDA_RELEASE_MAX_POLLS, default 120) also ends the loop, so a zero interval (tests) cannot spin forever.
+# Poll interval LAMBDA_RELEASE_POLL_SECONDS (default 5). Only read-only calls: no alias or code is written here.
 wait_version_active() {
-  local version="$1" limit="${LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS:-600}" interval="${LAMBDA_RELEASE_POLL_SECONDS:-5}"
-  local waited=0 step out state apply opt
-  step=$(( interval > 0 ? interval : 1 ))
+  local version="$1" default_limit="$2"
+  local limit="${LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS:-$default_limit}"
+  local interval="${LAMBDA_RELEASE_POLL_SECONDS:-5}" max_polls="${LAMBDA_RELEASE_MAX_POLLS:-120}"
+  local start=$SECONDS polls=0 out state apply opt
   WAIT_REASON=""
   while :; do
+    polls=$(( polls + 1 ))
     if ! out="$(fn_config "$version" '[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]' 2>/dev/null)"; then
       WAIT_REASON="could not read version $version (read error)"
       return 1
@@ -381,12 +384,11 @@ wait_version_active() {
         return 1
         ;;
     esac
-    if (( waited >= limit )); then
-      WAIT_REASON="timeout after ${limit}s: version $version is $state${apply:+, SnapStart $apply/${opt:-none}}"
+    if (( SECONDS - start >= limit || polls >= max_polls )); then
+      WAIT_REASON="timeout after $(( SECONDS - start ))s and $polls polls: version $version is ${state:-empty}${apply:+, SnapStart $apply/${opt:-none}}"
       return 1
     fi
     sleep "$interval"
-    waited=$(( waited + step ))
   done
 }
 

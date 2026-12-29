@@ -207,6 +207,7 @@ class HubReleaseTest(unittest.TestCase):
                 _resp(out=f"Successful\t{self.b64}\tREVF2")],
             "lambda publish-version": [_resp(out="6")],
             "lambda get-function-configuration q=6 query=CodeSha256": [_resp(out=self.b64)],
+            "lambda get-function-configuration q=6 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active\tNone\tNone")],
             "lambda update-alias n=web": [_resp(out="{}")],
             "lambda update-alias n=mcp": [_resp(out="{}")],
             "lambda get-function-configuration q=web query=[State,CodeSha256]": [_resp(out=f"Active\t{self.b64}")],
@@ -397,11 +398,28 @@ class HubReleaseTest(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(out.read_text().strip(), "deploy_state=superseded")
 
+    FAST_WAIT = {"LAMBDA_RELEASE_POLL_SECONDS": "0", "LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS": "2",
+                 "LAMBDA_RELEASE_MAX_POLLS": "3"}
+
+    def test_pending_new_version_moves_neither_alias(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration q=6 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]"] = [_resp(out="Pending\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_failed_new_version_moves_neither_alias(self):
+        script = self.happy_script()
+        script["lambda get-function-configuration q=6 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]"] = [_resp(out="Failed\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
     # ---- rollback: both aliases to one published version, same starting version required
 
     def rollback_script(self):
         return {
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active\tNone\tNone")],
             "lambda get-alias n=web query=[FunctionVersion,RevisionId]": [
                 _resp(out="6\tREVW"), _resp(out="6\tREVW"), _resp(out="5\tREVW2")],
             "lambda get-alias n=mcp query=[FunctionVersion,RevisionId]": [
