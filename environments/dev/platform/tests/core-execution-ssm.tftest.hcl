@@ -140,6 +140,32 @@ run "both_switches_on_keep_one_parameter_per_service" {
   }
 }
 
+run "three_switches_on_do_not_mix" {
+  command = plan
+  variables {
+    core_execution_ssm_enabled        = true
+    gateway_execution_ssm_enabled     = true
+    gateway_internal_from_ssm_enabled = true
+  }
+
+  assert {
+    condition     = local.gateway_container_secrets["PLATFORM_GATEWAY_INTERNAL_SECRET"] == "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/gateway-internal"
+    error_message = "Gateway internal secret must point at its own SSM parameter when its switch is on."
+  }
+  assert {
+    condition     = !contains(keys(local.core_container_secrets), "PLATFORM_GATEWAY_INTERNAL_SECRET")
+    error_message = "Core task must not carry the Gateway internal secret reference."
+  }
+  assert {
+    condition     = local.core_execution_boundary_arn == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-core-execution-ssm" && local.gateway_execution_boundary_arn == "arn:aws:iam::111122223333:policy/dev-boundary/ranikun-platform-dev-gateway-execution-ssm"
+    error_message = "Each service must keep its own SSM-aware boundary name when all switches are on."
+  }
+  assert {
+    condition     = local.core_container_execution == toset(["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-core-abcdef", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/redis/password"]) && local.gateway_container_execution == toset(["arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:test-internal-abcdef", "arn:aws:ssm:ap-northeast-2:111122223333:parameter/ranikun/dev/shared/gateway-internal"])
+    error_message = "Core and Gateway read grants must stay separate with all three switches on."
+  }
+}
+
 # Module internals are not addressable from a test, so the wiring and the boundary name are checked in the source.
 run "wiring_and_boundary_name_match_their_sources" {
   command = plan
