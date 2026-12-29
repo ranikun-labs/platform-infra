@@ -18,6 +18,8 @@ mock_provider "aws" {
 }
 
 variables {
+  dev_ai_email_login_enabled  = true
+  dev_ai_email_signup_enabled = false
   aws_region                        = "ap-northeast-2"
   aws_account_id                    = "111122223333"
   identity_lambda_enabled           = true
@@ -51,6 +53,7 @@ run "email_login_true_sends_true" {
   command = apply
   variables {
     dev_ai_email_login_enabled = true
+    dev_ai_email_signup_enabled = false
   }
 
   assert {
@@ -74,6 +77,9 @@ run "email_login_false_sends_false" {
 # Missing input while Dev AI is on must stop the plan, not drop the key.
 run "email_login_missing_is_refused_when_dev_ai_is_on" {
   command = plan
+  variables {
+    dev_ai_email_login_enabled = null
+  }
 
   expect_failures = [aws_lambda_function.identity]
 }

@@ -29,6 +29,7 @@ variables {
   api_id                            = "abc123"
   disconnect_enabled                = true
   dev_ai_email_login_enabled        = true
+  dev_ai_email_signup_enabled = false
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"

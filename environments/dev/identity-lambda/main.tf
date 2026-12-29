@@ -121,6 +121,8 @@ locals {
 
   # Terms, disconnect audience and password reset (RPL-557, RPL-631). Every key is absent until its input is set, so the defaults change no environment.
   signup_settings_env = local.devai_on ? merge(
+    # RPL-673: sent only when true. Absent means the app default (off); a blank value would fail startup.
+    var.dev_ai_email_signup_enabled == true ? { PLATFORM_IDENTITY_DEVAIAUTH_EMAILSIGNUP_ENABLED = "true" } : {},
     local.terms_set ? {
       PLATFORM_IDENTITY_DEVAIAUTH_TERMS                = var.dev_ai_terms
       PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION = var.dev_ai_privacy_notice_version
@@ -406,6 +408,15 @@ resource "aws_lambda_function" "identity" {
         var.identity_table_name != null
       )
       error_message = "dev_ai_auth.enabled needs the Owner values: environment, issuer, audience, email_key_id, sender, the four time/count values, allowed_origins and identity_table_name."
+    }
+    # RPL-673: email signup needs Dev AI on and email login on. Null means not stated, so it is refused too.
+    precondition {
+      condition     = var.dev_ai_email_signup_enabled == null ? !var.dev_ai_auth.enabled : true
+      error_message = "dev_ai_email_signup_enabled is required while dev_ai_auth.enabled (RPL-673). Set it to true or false explicitly."
+    }
+    precondition {
+      condition     = var.dev_ai_email_signup_enabled != true || (var.dev_ai_auth.enabled && var.dev_ai_email_login_enabled == true)
+      error_message = "dev_ai_email_signup_enabled = true needs dev_ai_auth.enabled = true and dev_ai_email_login_enabled = true (RPL-673)."
     }
     # RPL-673: email login must be stated, never left to the app default. A missing key could close login at apply.
     precondition {

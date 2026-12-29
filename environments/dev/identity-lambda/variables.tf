@@ -205,6 +205,15 @@ variable "dev_ai_email_login_enabled" {
   default     = null
 }
 
+# Email signup switch (RPL-673): PLATFORM_IDENTITY_DEVAIAUTH_EMAILSIGNUP_ENABLED. The app default is false (absent = off) and it refuses a blank value.
+# So this root sends the key only when true. No default (null): while Dev AI is on, a missing value fails at plan instead of being read as off.
+# Requires dev_ai_email_login_enabled = true (the app refuses signup on with login off).
+variable "dev_ai_email_signup_enabled" {
+  description = "PLATFORM_IDENTITY_DEVAIAUTH_EMAILSIGNUP_ENABLED (RPL-673). true sends the key as true; false sends no key (the app default, closed). Required while dev_ai_auth.enabled. Needs dev_ai_email_login_enabled = true. Changing it is an operations setting change (Owner confirmation); deploy the matching erasure tool first when turning it on."
+  type        = bool
+  default     = null
+}
+
 # Terms and privacy notice versions (RPL-557). The rules copy TermsCatalog.parse in platform-services: a value the app refuses at startup is refused here at plan.
 variable "dev_ai_terms" {
   description = <<-EOT
