@@ -103,7 +103,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 - **제품별 ID 확인:** 각 호출 저장소에서 `.github/scripts/oidc_claim_diagnostics.py`(platform-infra 체크아웃, 공개 저장소)를 dev 브랜치 job(`id-token: write`)으로 실행한다. 스크립트는 허용 목록의 클레임만 출력하고 토큰은 출력하지 않는다. 출력의 `repository_owner_id`와 `repository_id`를 `github_ids`에 넣는다. `sub`가 `repo:ranikun-labs@<owner_id>/<repo>@<repo_id>:environment:<이름>` 형식인지도 같이 본다. platform-services 값은 아직 확인되지 않았다(UNKNOWN).
 - **OIDC 신뢰 조건 키:** `job_workflow_ref`, `repository`, `repository_id`, `repository_owner_id`, `ref`는 AWS IAM 조건 키 문서(`reference_policies_iam-condition-keys`, GitHub 탭)에 나온다. 이 실행서 작성 시 그 문서 원문에서 직접 확인했다. 다만 실제 토큰 값은 확인하지 않았다(NOT_RUN). `ref`는 호출 저장소의 값(`refs/heads/dev`)이고 `job_workflow_ref`는 재사용 workflow(platform-infra)의 경로다. 값이 다르면 역할을 켜지 않는다.
 - 실제 토큰의 `sub`, `repository`, `repository_id`, `repository_owner_id`, `ref`, `job_workflow_ref`가 이 루트 값과 모두 맞는지 확인한다(NOT_RUN).
-- 호출 저장소 변수(저장소 수준, 운영 세션 한 곳에서만 설정, RPL-400): `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`, `DEV_LAMBDA_RELEASER_ROLE_ARN`(전환 전 ffa9bed3 호출에만 필요. 전환 뒤 워크플로가 계산). `DEV_LAMBDA_RELEASE_ENABLED`는 켜기 전까지 설정하지 않는다.
+- 호출 저장소 변수(저장소 수준, 운영 세션 한 곳에서만 설정, RPL-400): `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`. `DEV_LAMBDA_RELEASE_ENABLED`는 켜기 전까지 설정하지 않는다. `DEV_LAMBDA_RELEASER_ROLE_ARN`은 저장소 변수가 아니라 옛 환경 `dev-lambda-<제품>`의 환경 변수다(제품별, 전환 전 ffa9bed3 호출에만 필요, 전환 뒤 워크플로가 계산).
 - environment: 전환 뒤에는 저장소마다 `dev-lambda` 하나(제품별로 나누지 않는다). 현재 운영 중인 옛 이름은 `dev-lambda-<제품>`이다. 보호 설정은 release 문서 5절이다.
   - identity, document-hub: `ranikun-labs/platform-services`
   - devai-oauth, devai-mcp: `ranikun-labs/oh-my-ai`
