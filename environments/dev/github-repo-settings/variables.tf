@@ -83,12 +83,21 @@ variable "repositories" {
       dev_ruleset_enabled = true
       # 체크 이름은 매트릭스 job이라 정확한 이름을 확인하지 못했다. 빈 목록 유지(필수 체크 없음).
       required_status_checks = []
-      environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy"]
+      environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy", "dev-lambda-document-hub"]
       environment_branches = {
-        "dev-gateway-publish" = ["main", "dev"]
-        "dev-gateway-deploy"  = ["main", "dev"]
-        "dev-core-publish"    = ["main", "dev"]
-        "dev-core-deploy"     = ["main", "dev"]
+        "dev-gateway-publish"     = ["main", "dev"]
+        "dev-gateway-deploy"      = ["main", "dev"]
+        "dev-core-publish"        = ["main", "dev"]
+        "dev-core-deploy"         = ["main", "dev"]
+        "dev-lambda-document-hub" = ["dev"]
+      }
+      # RPL-647 1단계: 문서 허브 배포 환경. 승인자는 Owner 1명(oh-my-ai ai-review와 같은 값), 자기 승인·관리자 우회는 막는다.
+      managed_environment_protection = {
+        "dev-lambda-document-hub" = {
+          reviewer_user_ids   = [133094660] # Owner (aixion1506), 같은 파일 oh-my-ai ai-review와 같은 값
+          prevent_self_review = false       # 1인 환경이라 켜면 아무도 승인할 수 없다
+          can_admins_bypass   = false
+        }
       }
     }
     # 기본 브랜치가 dev다(관찰값). dev 존재. ruleset은 1단계에서 끈다.
