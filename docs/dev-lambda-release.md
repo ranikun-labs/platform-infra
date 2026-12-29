@@ -12,13 +12,13 @@
 |---|---|
 | `.github/workflows/dev-lambda-release.yml` | 재사용 워크플로(`workflow_call`만). 게이트 → 제품 환경 승인 → OIDC → 릴리스 또는 되돌리기 |
 | `scripts/dev-lambda-release/gate.sh` | 허용 목록·저장소·SHA·모드·스위치 검사. AWS 호출 0회 |
-| `scripts/dev-lambda-release/lib.sh` | 공통 함수. ZIP 검사, alias 읽기·되돌리기. 제품 허용 목록은 현재 여기 있고, PR 234 병합 뒤 `config/dev-lambda-products.json`을 읽는다 |
+| `scripts/dev-lambda-release/lib.sh` | 공통 함수. ZIP 검사, alias 읽기·되돌리기. 제품 허용 목록은 `config/dev-lambda-products.json`에 있고 lib.sh가 읽는다 |
 | `scripts/dev-lambda-release/release.sh` | 릴리스 본체 |
 | `scripts/dev-lambda-release/rollback.sh` | 되돌리기 전용(지정한 게시 버전으로 alias만 전환) |
 | `scripts/tests/test_dev_lambda_release.py` | 가짜 `aws`로 시험. 기존 CI의 platform 행렬이 `scripts/tests`를 자동 실행하므로 CI 워크플로는 고치지 않았다 |
 | `scripts/tests/test_dev_lambda_release_hub.py` | 문서 허브(RPL-633) 두 별칭 시험. 가짜 `aws`가 별칭 이름(`n=`)으로 응답을 나눈다 |
 
-허용 목록(고정). 현재 `lib.sh`에 고정돼 있다. PR 234(`refactor/RPL-647-single-lambda-product-list`)가 병합되면 `config/dev-lambda-products.json`으로 옮기고 `lib.sh`가 그 파일을 읽는다. 이 문서 변경은 PR 234 병합 뒤에 병합한다. Terraform이 이 파일을 읽는지는 아직 정하지 않았다.
+허용 목록(고정): `config/dev-lambda-products.json`에 있고 `lib.sh`가 읽는다. 배포 역할 Terraform은 아직 자기 목록을 쓴다.
 
 
 | 제품 | 함수 이름 | 호출 저장소 |
@@ -296,7 +296,7 @@ devai-oauth와 devai-mcp의 아티팩트에는 `manifest.txt`도 넣는다. oh-m
 - `head_sha`는 `test_sha`, `package_sha256`은 ZIP의 실제 해시, `package_bytes`는 실제 크기와 같아야 한다. 하나라도 다르거나 파일이 없으면 AWS를 부르기 전에 멈춘다.
 - 호출자는 빌더가 실패하면 그 단계에서 멈춰야 한다(`set -euo pipefail`). `BUILD_PACKAGE_SKIP_NPM=1`은 쓰지 않는다. 이 값으로 만든 ZIP은 의존성이 없지만 출력 네 줄로는 구분되지 않는다.
 
-패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(현재 `lib.sh`, PR 234 병합 뒤 `config/dev-lambda-products.json`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다. 새 제품은 변수 `DEV_AWS_ACCOUNT_ID`도 경로 확인에 쓰며, 비어 있으면 거절한다.
+패키지 경로는 아티팩트 안의 `.zip` 파일 한 개(파일명은 `^[A-Za-z0-9._-]+\.zip$`)다. 함수 이름과 호출 저장소는 입력이 아니라 허용 목록(`config/dev-lambda-products.json`)이 정한다. 스위치는 호출 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`이며 정확히 `true`일 때만 AWS를 부른다. 새 제품은 변수 `DEV_AWS_ACCOUNT_ID`도 경로 확인에 쓰며, 비어 있으면 거절한다.
 
 호출 예시(값은 모두 자리표시자다. 실제 계정·ID·SHA를 적지 않는다):
 
@@ -506,7 +506,7 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 | 순서 | 담당 | 내용 | Owner 승인 |
 |---|---|---|---|
 | 1 | 제품 저장소 담당 | 호출 워크플로(배포·되돌리기)를 dev 브랜치에서 `uses:`로 호출, `DEV_AWS_ACCOUNT_ID`·`AWS_REGION` 변수 확인 | 병합 |
-| 2 | 공통 인프라 담당 | 함수 허용 목록(현재 `lib.sh`, PR 234 병합 뒤 `config/dev-lambda-products.json`)에 제품 한 줄, 역할 목록(`release-iam`)과 상한(`release-boundaries`)에 제품 한 항목, 필요하면 `job_workflow_ref_by_product` | 한 번에 묶은 AWS 계획 승인 |
+| 2 | 공통 인프라 담당 | 함수 허용 목록(`config/dev-lambda-products.json`)에 제품 한 줄, 역할 목록(`release-iam`)과 상한(`release-boundaries`)에 제품 한 항목, 필요하면 `job_workflow_ref_by_product` | 한 번에 묶은 AWS 계획 승인 |
 | 3 | 공통 인프라 담당 | 상한 계획 → 역할 계획 → 적용(순서 고정) | 위 승인에 포함 |
 | 4 | 공통 인프라 담당 | 저장소 `dev-lambda` 환경이 있는지 확인(없으면 GitHub 설정 세션이 만든다) | GitHub 설정 승인 1회 |
 
@@ -564,12 +564,12 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 
 대상: 이미 등록된 저장소(호출 저장소)의 비공개 함수. 목표는 AWS 적용 승인 1회.
 
-순서 (기존 runbook `docs/runbooks/dev-lambda-release-iam.md` 1절 순서를 그대로 쓴다)
-1. 코드 병합으로 신뢰할 workflow 커밋을 확정한다(`job_workflow_ref`에 들어갈 SHA).
-2. 계획 3개와 첫 ZIP을 미리 만든다. 계획은 상한(배포 역할 상한과 함수 실행 역할 상한), 배포 역할, 함수다. ZIP은 SHA-256을 고정한다.
-   - 계획에는 이 제품의 자원만 있어야 한다. 같은 루트의 다른 변경이 보이면 묶음을 만들지 않는다.
-3. Owner가 묶음 전체를 하나의 결정으로 승인한다. 승인 뒤에는 Owner가 확인한 저장 계획 파일만 적용한다.
-4. 적용 순서: 상한 → 보관소(이미 있으면 확인만) → ZIP → 함수 → 역할.
+순서 (제안)
+1. 코드 병합으로 신뢰할 workflow 커밋을 확정한다(`job_workflow_ref`에 들어갈 SHA). 새 제품이면 `job_workflow_ref_by_product`에 넣고, 그 검증 목록도 같은 코드 병합 때 늘린다.
+2. 보관소가 있어야 한다. 없으면 묶음을 만들지 않는다. 보관소는 역할과 같은 루트라서, 먼저 따로 승인받아 만든 뒤 계획 3개를 만든다.
+3. 계획은 배포 역할 상한, 배포 역할, 함수다. 함수 실행 역할 상한은 묶음에 넣지 않는다. 묶음을 만들기 전에 따로 승인받아 이미 있어야 한다. 함수 실행 역할 상한은 코드가 준비 중이다. 계획에는 이 제품의 자원만 있어야 한다. 같은 루트의 다른 변경이 보이면 묶음을 만들지 않는다. 첫 ZIP의 SHA-256을 고정한다.
+4. Owner가 묶음 전체를 하나의 결정으로 승인한다. 승인 뒤에는 Owner가 확인한 저장 계획 파일만 적용한다.
+5. 적용 순서: 상한 → 보관소 확인(읽기만) → ZIP → 함수 → 역할.
    - 각 적용 직전에 저장 계획 파일의 해시와 state의 serial·lineage를 대조한다(`docs/decisions/0003-terraform-execution-tiers.md` 4절). 다르거나, 승인 뒤 같은 루트에 다른 적용이 있었으면 멈추고 재승인을 받는다.
    - 단계마다 변경 0을 확인한 뒤 다음 단계로 간다.
 
@@ -581,10 +581,10 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 - 함수 계획이 만드는 전용 API와 경로는 묶음에 목록으로 적는다. 근거: `modules/product-lambda`는 제품별 HTTP API(`<name>-api`), `$default` 스테이지(자동 배포), 경로마다 `AWS_IAM` 인증, 경로마다 `live` 별칭에 대한 `lambda:InvokeFunction` 허용을 만든다. 공개 도메인과 Gateway 연결은 묶음에서 제외한다.
 - 중단 조건
 
-상한 확대 (재승인 대상)
+묶음에서 빼고 따로 승인 (상한 확대)
 - 기존 제품의 상한 변경.
 - 새 제품 상한에 공통 모듈 `dev-lambda-release-policy`의 행동·자원 형태 밖의 것을 넣는 것.
-- 함수 실행 역할 상한은 아직 코드가 없다. 정의되기 전에는 묶음에 넣지 못하고 따로 승인받는다.
+- 함수 실행 역할 상한(코드 준비 중)은 묶음에 넣지 않고 따로 승인받는다.
 
 재승인이 필요한 경우
 - 계획, ZIP, 신뢰 커밋, 입력값 중 하나가 바뀜
@@ -597,7 +597,6 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 - 기존 제품의 역할·신뢰·상한 변경
 - 공개 주소 연결, Gateway 연결, 자동 배포 켜기, PROD, DB 변경, 새 저장소 등록
 - 상한을 기존 형태보다 넓히는 변경
-- 새 제품의 커밋은 `job_workflow_ref_by_product`에만 넣는다.
 
 부분 적용 때
 - 남기는 것: 적용된 단계, 남은 단계, 저장 계획 파일 해시, 적용 뒤 state serial. 자동으로 되돌리지 않고 멈춘다.
