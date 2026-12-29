@@ -1,0 +1,74 @@
+{
+  "_comment": "DEV Lambda release product list (RPL-647). Read by scripts/dev-lambda-release/lib.sh (jq) and by the Terraform roots (jsondecode). No account numbers, repository IDs or secrets here. Caller workflow files are paths without @ref.",
+  "products": {
+    "finance": {
+      "function_name": "ranikun-finance-dev-lambda",
+      "repository": "ranikun-labs/finance-harness-be",
+      "aliases": ["live"],
+      "caller_workflows": {"release": [], "rollback": []},
+      "requires_db_check": true,
+      "route_required": false,
+      "public_host": null,
+      "writes_manifest": false
+    },
+    "carelog": {
+      "function_name": "ranikun-carelog-dev-lambda",
+      "repository": "ranikun-labs/carelog-be",
+      "aliases": ["live"],
+      "caller_workflows": {"release": [], "rollback": []},
+      "requires_db_check": true,
+      "route_required": false,
+      "public_host": null,
+      "writes_manifest": false
+    },
+    "document-hub": {
+      "function_name": "dev-platform-document-hub",
+      "repository": "ranikun-labs/platform-services",
+      "aliases": ["web", "mcp"],
+      "caller_workflows": {
+        "release": ["ranikun-labs/platform-services/.github/workflows/dev-document-hub-release.yml"],
+        "rollback": ["ranikun-labs/platform-services/.github/workflows/dev-document-hub-rollback.yml"]
+      },
+      "requires_db_check": false,
+      "route_required": false,
+      "public_host": null,
+      "writes_manifest": false
+    },
+    "identity": {
+      "function_name": "ranikun-platform-dev-identity",
+      "repository": "ranikun-labs/platform-services",
+      "aliases": ["live"],
+      "caller_workflows": {"release": [], "rollback": []},
+      "requires_db_check": true,
+      "route_required": true,
+      "public_host": "api.devai.ranikunlabs.com",
+      "writes_manifest": false
+    },
+    "devai-oauth": {
+      "function_name": "dev-platform-oauth",
+      "repository": "ranikun-labs/oh-my-ai",
+      "aliases": ["live"],
+      "caller_workflows": {
+        "release": ["ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-auto-deploy.yml"],
+        "rollback": ["ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-rollback.yml"]
+      },
+      "requires_db_check": true,
+      "route_required": true,
+      "public_host": "oauth.devai.ranikunlabs.com",
+      "writes_manifest": true
+    },
+    "devai-mcp": {
+      "function_name": "dev-platform-mcp-resource",
+      "repository": "ranikun-labs/oh-my-ai",
+      "aliases": ["live"],
+      "caller_workflows": {
+        "release": ["ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-auto-deploy.yml"],
+        "rollback": ["ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-rollback.yml"]
+      },
+      "requires_db_check": true,
+      "route_required": true,
+      "public_host": "mcp.devai.ranikunlabs.com",
+      "writes_manifest": true
+    }
+  }
+}
