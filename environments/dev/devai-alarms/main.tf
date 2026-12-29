@@ -147,8 +147,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda" {
   ok_actions          = local.topic_arns
 }
 
-# RPL-605: p99 Duration for the public OAuth and MCP functions. Lambda has no Duration statistic in the 'Sum' form above,
-# so this uses an extended statistic. Two of three 5-minute windows must reach the threshold (a single slow call does not alert).
+# RPL-605: p99 Duration for the public OAuth and MCP functions. Percentiles need extended_statistic; Sum or Average would hide slow calls.
+# Two of three 5-minute windows must reach the threshold (a single slow call does not alert).
 # Missing data is normal (no calls). The login server and the document hub are out of scope for this alarm.
 resource "aws_cloudwatch_metric_alarm" "lambda_p99" {
   for_each = local.lambda_p99_alarms
