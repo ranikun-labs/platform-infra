@@ -395,3 +395,71 @@ run "include_late_with_own_approval_passes" {
     error_message = "Late erase and execute must both show in the environment when both approvals are given."
   }
 }
+
+run "window_start_at_deadline_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    withdrawal_erase_start_after_hours         = 120
+  }
+  expect_failures = [var.withdrawal_erase_start_after_hours]
+}
+
+run "window_deadline_over_120_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    withdrawal_erase_deadline_hours            = 121
+  }
+  expect_failures = [var.withdrawal_erase_deadline_hours]
+}
+
+run "window_batch_zero_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    withdrawal_erase_batch_size                = 0
+  }
+  expect_failures = [var.withdrawal_erase_batch_size]
+}
+
+run "window_batch_eleven_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    withdrawal_erase_batch_size                = 11
+  }
+  expect_failures = [var.withdrawal_erase_batch_size]
+}
+
+run "window_defaults_plan_cleanly" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+}

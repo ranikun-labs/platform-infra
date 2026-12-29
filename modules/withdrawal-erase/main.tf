@@ -4,7 +4,7 @@
 # products' data are never deleted by this function.
 # Permissions: modules/withdrawal-erase-policy (exact statements, no PutItem or batch verb, no account-status write, no other table).
 # UpdateItem can create an item when its key is absent, so "no insert" is not a guarantee by itself; the keys are limited to ACCT#*.
-# Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +4x24h after withdrawal until the +7x24h deadline (accounts already past the deadline only with include_late). Changing the mode
+# Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline (accounts already past the deadline only with include_late). Changing the mode
 # changes only an environment variable of the function (no resource is added or removed).
 # Order is in docs/runbooks/dev-withdrawal-erase.md.
 
@@ -94,6 +94,10 @@ resource "aws_lambda_function" "erase" {
       DEV_AI_DOCUMENT_HUB_TABLE     = var.document_hub_table_name
       DEV_AI_HUB_ERASE_MODE         = var.mode
       DEV_AI_HUB_ERASE_INCLUDE_LATE = var.include_late ? "true" : "false"
+      # TEMPORARY names below: confirm with the Product implementation.
+      DEV_AI_HUB_ERASE_START_HOURS    = tostring(var.start_after_hours)
+      DEV_AI_HUB_ERASE_DEADLINE_HOURS = tostring(var.deadline_hours)
+      DEV_AI_HUB_ERASE_BATCH_SIZE     = tostring(var.batch_size)
     }
   }
 
