@@ -83,3 +83,28 @@ run "function_block_ignores_release_owned_code" {
     error_message = "The function block must ignore the release-owned code fields (RPL-647, docs/product-lambda.md 3절)."
   }
 }
+
+# RPL-647 (secret rotation follow-up): a first apply creates the function from the inputs; a later plan with a new
+# key and hash keeps the first values in state (code is owned by the release tool). Mock provider: no AWS calls.
+run "first_apply_creates_the_function_from_the_inputs" {
+  command = apply
+
+  assert {
+    condition     = aws_lambda_function.this[0].s3_bucket == "artifact-bucket" && aws_lambda_function.this[0].s3_key == "finance/app.zip"
+    error_message = "The first creation must use artifact_s3_bucket and artifact_s3_key."
+  }
+}
+
+run "later_plan_with_new_key_and_hash_keeps_the_first_values" {
+  command = plan
+
+  variables {
+    artifact_s3_key           = "finance/app-v2.zip"
+    artifact_source_code_hash = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+  }
+
+  assert {
+    condition     = aws_lambda_function.this[0].s3_key == "finance/app.zip" && aws_lambda_function.this[0].source_code_hash == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    error_message = "A later plan must keep the first s3_key and source_code_hash (release tool owns the code)."
+  }
+}

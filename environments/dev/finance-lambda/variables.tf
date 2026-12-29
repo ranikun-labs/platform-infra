@@ -29,7 +29,7 @@ variable "artifact_s3_key" {
 }
 
 variable "artifact_source_code_hash" {
-  description = "Base64 SHA-256 of the Finance zip."
+  description = "Base64 SHA-256 of the Finance zip. First creation only: after that the release tool owns the code (modules/product-lambda ignore_changes)."
   type        = string
 }
 

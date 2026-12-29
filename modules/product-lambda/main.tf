@@ -209,6 +209,8 @@ resource "aws_lambda_function" "this" {
   role          = aws_iam_role.this[0].arn
   runtime       = var.runtime
   handler       = var.handler
+  # Changing architectures may replace the function (provider behavior, not checked here). A replacement is created from
+  # artifact_s3_key and artifact_source_code_hash, so the new ZIP must be uploaded before that apply.
   architectures = ["x86_64"]
   memory_size   = var.memory_mb
   timeout       = var.timeout_seconds
