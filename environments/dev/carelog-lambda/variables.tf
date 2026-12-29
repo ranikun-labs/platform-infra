@@ -34,7 +34,7 @@ variable "artifact_source_code_hash" {
 }
 
 variable "permissions_boundary_arn" {
-  description = "Exact policy/dev-boundary/<name> ARN capping the Carelog Lambda role. No Carelog boundary exists yet: the Owner must create or name one first."
+  description = "Exact policy/dev-boundary/<name> ARN capping the Carelog Lambda role. Candidate: environments/dev/release-boundaries/lambda-exec-boundary.tf (lambda_exec_boundaries carelog). Apply it first after confirming ranikun-carelog-dev-execution is not already in AWS."
   type        = string
 }
 

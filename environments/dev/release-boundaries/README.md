@@ -169,3 +169,14 @@ v1에 없고 finance deploy v2에 있는 문장 3개를 추가했다.
 1. 이 root에서 plan·apply(위 적용 방법 2~4단계). 출력 `migrate_execution_boundary_arn`을 확인한다.
 2. `environments/dev/release/carelog`의 reviewed tfvars에 `migrate.execution_permissions_boundary_arn`을 그 ARN으로 바꾸고 해당 root를 plan한다. 변경은 실행 역할의 상한 연결 1건만 나와야 한다.
 3. 두 단계 모두 Owner 승인 후에만 실행한다.
+
+## 제품 Lambda 실행 역할 상한 (RPL-647)
+
+`lambda-exec-boundary.tf`는 finance·carelog 실행 역할의 상한(`/dev-boundary/ranikun-<제품>-dev-execution`)을 만든다. 기본값은 빈 목록이고 자원은 0개다.
+
+- **적용 순서.** (1) AWS에 `ranikun-<제품>-dev-execution` 이름이 이미 있는지 확인한다. 있으면 적용하지 않고 멈춘다. (2) 이 루트를 관리자 로컬 적용으로 적용한다. (3) 그 뒤에 제품 Lambda 루트를 적용한다(역할이 경계를 먼저 필요로 한다).
+- **같은 이름 사전 확인.** 이름이 이미 있으면 `for_each`가 충돌한다. 기존 정책을 가져오기(import)하거나 제품을 목록에서 뺀 별도 PR로 처리한다. 추측으로 덮어쓰지 않는다.
+- **목록 추가.** 새 제품은 `lambda_exec_boundaries`의 허용 목록 한 줄을 더하는 별도 PR로 추가한다. 함수 이름은 `ranikun-<제품>-dev-lambda`로 계산된다.
+- **되돌리기.** 제품 함수를 되돌려도 상한은 남긴다. 상한 삭제는 해당 역할을 먼저 제거한 뒤 별도 Owner 승인으로만 한다(`prevent_destroy`가 막는다).
+- **만든 뒤 파일 되돌리기 금지.** 상한을 만든 뒤 이 파일의 제품 목록을 줄이거나 정책 문장을 고치면 기존 상한이 바뀌어 계획에서 삭제가 보인다. 바꾸려면 새 PR과 Owner 확인을 거친다.
+- **범위.** DynamoDB와 VPC는 이번 버전에 없다. 각각 모듈 권한 보강 뒤, 별도 검수 PR로 추가한다.

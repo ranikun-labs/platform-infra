@@ -1,53 +1,53 @@
 # ---- Execution-role ceiling for product Lambdas built with modules/product-lambda (RPL-647). Default off: no products, no resource.
 # One permissions boundary per product: /dev-boundary/ranikun-<product>-dev-execution. The module's exec role names it.
 # The ceiling is the most the role may ever do. The module's own inline policies (exact ARNs) stay inside it.
-# Mirrors the module's actions only (modules/product-lambda/main.tf: logs_policy, secrets_policy, ssm_*, dynamodb_policy).
-# No IAM actions, no other product's prefix, no action outside the list below. Changing the module's actions means changing this file.
+# Mirrors the module's actions only (modules/product-lambda/main.tf: logs_policy, secrets_policy, ssm_*).
+# No IAM actions, no other product's path, no action outside the list below. Changing the module's actions means changing this file.
 # Administrator local apply only, like the other boundaries. Apply before the product's Lambda root (the role needs its boundary).
+#
+# Scope (RPL-647 review): the product list is fixed here (finance, carelog). A new product is one more line in the list below,
+# in its own PR. The function name is computed from the key (ranikun-<product>-dev-lambda), not given as input.
+# Not in this version: DynamoDB (no confirmed per-product table naming rule, and the module's DynamoDB actions need a rework
+# first: BatchGetItem, ConditionCheckItem, DeleteItem, index ARNs) and VPC (no function uses it yet; it needs its own review PR).
 
 variable "lambda_exec_boundaries" {
-  description = "Product Lambda execution-role ceilings (RPL-647). Key = product (lowercase), function_name = the Lambda function name (its log group is /aws/lambda/<function_name>). Empty creates nothing. Once created, removing a product fails the plan (prevent_destroy)."
+  description = "Product Lambda execution-role ceilings (RPL-647). Key = product from the fixed list (finance, carelog). secret_kms_key_arn = the product's customer-managed secret key (optional). Empty creates nothing. Once created, removing a product fails the plan (prevent_destroy)."
   type = map(object({
-    function_name       = string
-    secret_kms_key_arn  = optional(string)
-    dynamodb_table_arns = optional(list(string), [])
-    vpc_enabled         = optional(bool, false)
+    secret_kms_key_arn = optional(string)
   }))
   default = {}
 
   validation {
-    condition     = alltrue([for k, p in var.lambda_exec_boundaries : can(regex("^[a-z][a-z0-9-]{1,30}$", k))])
-    error_message = "Each product key must be lowercase letters, digits and hyphens (it names the secret and SSM prefix ranikun/dev/<product>/)."
+    condition     = alltrue([for k in keys(var.lambda_exec_boundaries) : contains(["finance", "carelog"], k)])
+    error_message = "lambda_exec_boundaries may contain only: finance, carelog. A new product is added to this list in its own PR."
   }
   validation {
-    condition     = alltrue([for p in values(var.lambda_exec_boundaries) : can(regex("^[A-Za-z0-9_-]{1,64}$", p.function_name))])
-    error_message = "function_name must be one Lambda function name: letters, digits, hyphen, underscore. No wildcard, no ARN."
-  }
-  validation {
-    condition     = alltrue([for p in values(var.lambda_exec_boundaries) : alltrue([for a in p.dynamodb_table_arns : can(regex("^arn:aws:dynamodb:${var.aws_region}:${var.aws_account_id}:table/[A-Za-z0-9_.-]{3,255}$", a))])])
-    error_message = "Each DynamoDB table ARN must be one exact table in this stack's region and account. No wildcard."
+    condition     = alltrue([for k in keys(var.lambda_exec_boundaries) : can(regex("^[a-z][a-z0-9]{1,15}$", k))])
+    error_message = "Each product key must be 2-16 lowercase letters or digits, starting with a letter (same rule as modules/product-lambda)."
   }
   validation {
     condition     = alltrue([for p in values(var.lambda_exec_boundaries) : p.secret_kms_key_arn == null ? true : can(regex("^arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/[0-9a-f-]{36}$", p.secret_kms_key_arn))])
-    error_message = "secret_kms_key_arn must be one exact KMS key ARN in this stack's region and account, or null."
+    error_message = "secret_kms_key_arn must be one exact KMS key ARN in this stack's region and account, or null. No wildcard."
   }
 }
 
 locals {
-  # Statements per product. Each one is the module's own action set, limited to the product's prefix or function.
+  exec_function_name = { for k, _ in var.lambda_exec_boundaries : k => "ranikun-${k}-dev-lambda" }
+
+  # Statements per product. Each one is the module's own action set, limited to the product's function or secret/SSM path.
   exec_ceiling_statements = {
     for k, p in var.lambda_exec_boundaries : k => concat(
       [
         {
-          # Module logs_policy: its own log group only.
+          # Module logs_policy: its own log group only (/aws/lambda/<function name>).
           Sid      = "OwnLogGroupOnly"
           Effect   = "Allow"
           Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-          Resource = ["arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:/aws/lambda/${p.function_name}:*"]
+          Resource = ["arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:/aws/lambda/${local.exec_function_name[k]}:*"]
         },
         {
-          # Module secrets_policy: GetSecretValue on secrets under this product's prefix. The wildcard is needed: Secrets Manager
-          # adds a random 6-character suffix to each secret ARN, so the exact ARN is not known here. The module still uses exact ARNs.
+          # Module secrets_policy: GetSecretValue. Design choice: the ceiling is the whole product path ranikun/dev/<product>/*,
+          # not the module's exact ARNs. Exact ARNs belong to the role's inline policy, which stays inside this ceiling.
           Sid      = "OwnProductSecretsOnly"
           Effect   = "Allow"
           Action   = ["secretsmanager:GetSecretValue"]
@@ -61,8 +61,8 @@ locals {
           Resource = ["arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/ranikun/dev/${k}/*"]
         },
         {
-          # Module ssm_decrypt_statement: kms:Decrypt only through SSM, and only for this product's parameter ARNs. The key ARN
-          # is the account's aws/ssm key, which Terraform cannot name ahead of time (same as the platform precedent), so key/* stays.
+          # Module ssm_decrypt_statement: kms:Decrypt only through SSM, and only for this product's parameter path (encryption context).
+          # The key is the account's aws/ssm key, which Terraform cannot name ahead of time (same as the platform precedent), so key/* stays.
           Sid      = "DecryptOwnSsmKeyViaSsm"
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
@@ -80,21 +80,6 @@ locals {
         Action    = ["kms:Decrypt"]
         Resource  = [p.secret_kms_key_arn]
         Condition = { StringEquals = { "kms:ViaService" = "secretsmanager.${var.aws_region}.amazonaws.com" } }
-      }],
-      length(p.dynamodb_table_arns) == 0 ? [] : [{
-        # Module dynamodb_policy: the four actions on exact table ARNs.
-        Sid      = "ExactTablesOnly"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
-        Resource = sort(tolist(p.dynamodb_table_arns))
-      }],
-      !p.vpc_enabled ? [] : [{
-        # Only when the module uses a VPC (vpc_execution_policy_arn). AWS gives no resource scope for these ENI actions, so "*" is
-        # unavoidable here. Reviewed as a known limit: it allows ENI create/describe/delete in the account, not reads of data.
-        Sid      = "VpcEniForLambdaOnly"
-        Effect   = "Allow"
-        Action   = ["ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups"]
-        Resource = ["*"]
       }],
     )
   }
