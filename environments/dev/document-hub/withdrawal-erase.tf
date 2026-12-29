@@ -161,9 +161,43 @@ module "withdrawal_erase" {
   schedule_enabled                   = var.withdrawal_erase_schedule_enabled
   mode                               = var.withdrawal_erase_mode
   include_late                       = var.withdrawal_erase_include_late
+  start_after_hours                  = var.withdrawal_erase_start_after_hours
+  deadline_hours                     = var.withdrawal_erase_deadline_hours
+  batch_size                         = var.withdrawal_erase_batch_size
 }
 
 output "withdrawal_erase_summary" {
   description = "RPL-633: what the withdrawn-document erase creates. Null while the switch is off."
   value       = one(module.withdrawal_erase[*].summary)
+}
+
+# TEMPORARY environment names (see the module). Owner target: finish within 5 days (120 h). Start 24 h after withdrawal.
+variable "withdrawal_erase_deadline_hours" {
+  description = "Hours after withdrawal by which erasure must finish. Owner target 120 (5 days). Maximum 120."
+  type        = number
+  default     = 120
+  validation {
+    condition     = var.withdrawal_erase_deadline_hours >= 1 && var.withdrawal_erase_deadline_hours <= 120
+    error_message = "deadline_hours must be between 1 and 120."
+  }
+}
+
+variable "withdrawal_erase_start_after_hours" {
+  description = "Hours after withdrawal before the first erase run may start. Default 24."
+  type        = number
+  default     = 24
+  validation {
+    condition     = var.withdrawal_erase_start_after_hours >= 0 && var.withdrawal_erase_start_after_hours < var.withdrawal_erase_deadline_hours
+    error_message = "start_after_hours must be at least 0 and less than deadline_hours."
+  }
+}
+
+variable "withdrawal_erase_batch_size" {
+  description = "Accounts per erase run. Default 10."
+  type        = number
+  default     = 10
+  validation {
+    condition     = var.withdrawal_erase_batch_size >= 1 && var.withdrawal_erase_batch_size <= 10
+    error_message = "batch_size must be between 1 and 10."
+  }
 }

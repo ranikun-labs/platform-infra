@@ -76,7 +76,7 @@ variable "alarm_topic_arns" {
 }
 
 variable "mode" {
-  description = "preview: count and report only. execute: delete document rows of withdrawn accounts from +4x24h after withdrawal until the +7x24h deadline."
+  description = "preview: count and report only. execute: delete document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline."
   type        = string
   default     = "preview"
   validation {
@@ -100,4 +100,23 @@ variable "schedule_expression" {
   description = "11:00 UTC daily (20:00 Korea time)."
   type        = string
   default     = "cron(0 11 * * ? *)"
+}
+
+# TEMPORARY environment names. Confirm them against the Product implementation before any apply.
+variable "start_after_hours" {
+  description = "Hours after withdrawal before the first erase run may start (DEV_AI_HUB_ERASE_START_HOURS, temporary name)."
+  type        = number
+  default     = 24
+}
+
+variable "deadline_hours" {
+  description = "Hours after withdrawal by which erasure must finish (DEV_AI_HUB_ERASE_DEADLINE_HOURS, temporary name). Owner target: 5 days, 120 hours."
+  type        = number
+  default     = 120
+}
+
+variable "batch_size" {
+  description = "Accounts handled per run (DEV_AI_HUB_ERASE_BATCH_SIZE, temporary name)."
+  type        = number
+  default     = 10
 }
