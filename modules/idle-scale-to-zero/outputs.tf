@@ -23,3 +23,8 @@ output "scalable_resource_ids" {
 output "scale_to_zero_policy_arns" {
   value = [for k in sort(keys(aws_appautoscaling_policy.scale_to_zero)) : aws_appautoscaling_policy.scale_to_zero[k].arn]
 }
+
+output "gateway_absent_enabled" {
+  description = "True when the opt-in Gateway-absent path is active (enabled and gateway_absent_scale_to_zero)."
+  value       = local.gateway_signal_enabled
+}
