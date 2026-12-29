@@ -174,7 +174,7 @@ run "erase_enabled_preview_schedule_off" {
   }
   assert {
     condition     = !contains(keys(output.withdrawal_erase_summary.environment), "DEV_AI_WITHDRAWAL_HUB_ERASE_MODE") && output.withdrawal_erase_summary.environment["DEV_AI_HUB_ERASE_START_HOURS"] == "24"
-    error_message = "Default must be preview with late erase off."
+    error_message = "Default must be preview."
   }
   assert {
     condition     = output.withdrawal_erase_summary.environment["DEV_AI_ACCOUNT_STATUS_TABLE"] == "dev-platform-account-status" && output.withdrawal_erase_summary.environment["DEV_AI_DOCUMENT_HUB_TABLE"] == "dev-platform-document-hub"
@@ -186,7 +186,7 @@ run "erase_enabled_preview_schedule_off" {
   }
   assert {
     condition     = output.withdrawal_erase_summary.alarms["backlog"].threshold == 10 && output.withdrawal_erase_summary.alarms["backlog"].operator == "GreaterThanThreshold" && output.withdrawal_erase_summary.alarms["backlog"].evaluation_periods == 12 && output.withdrawal_erase_summary.alarms["deadline-near"].evaluation_periods == 12
-    error_message = "Mass withdrawal alarm: more than 10 in 24 hours."
+    error_message = "Backlog alarm: more than 10 left after a run."
   }
   assert {
     condition     = output.withdrawal_erase_summary.alarms["deadline-near"].metric == "WithdrawalHubEraseDeadlineNear" && output.withdrawal_erase_summary.alarms["deadline-near"].namespace == "DevAI/DocumentHub"
@@ -235,7 +235,7 @@ run "erase_enabled_schedule_on" {
 }
 
 # ---- Execute: only the mode variable changes. Resource names and counts stay the same.
-run "erase_execute_changes_only_the_mode" {
+run "erase_execute_changes_env_and_write_policy" {
   command = plan
   variables {
     withdrawal_erase_enabled                   = true

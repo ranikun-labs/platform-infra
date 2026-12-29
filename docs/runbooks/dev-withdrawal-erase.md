@@ -8,11 +8,11 @@
 
 날짜 계산 (Owner 목표 원문, Product 전달): "5일 이내 삭제 완료를 기본 목표로 한다. 6~7일째 재시도는 법적 파기 기한 초과를 허용하는 계약이 아니다. 필요한 경우 최초 삭제 시점을 앞당긴다."
 - 기준 시각은 `withdrawnAt`이다.
-- 시작: `withdrawnAt` + 24시간 뒤의 첫 정기 실행부터 지운다 (임시 변수 `start_after_hours` = 24).
-- 기한: `withdrawnAt` + 120시간 (임시 변수 `deadline_hours` = 120). 기한 시각의 실행은 제외된다.
+- 시작: `withdrawnAt` + 24시간 뒤의 첫 정기 실행부터 지운다 (변수 `start_after_hours` = 24, 정확히 24만 허용).
+- 기한: `withdrawnAt` + 120시간 기본값 (변수 `deadline_hours`, 허용 96~120). 기한 시각의 실행은 제외된다.
 - 정기 실행은 매일 11:00 UTC 한 번이다. 시작부터 기한까지 96시간 구간에는 11:00 UTC 실행이 정확히 4번 들어간다. 첫 실행은 시작 뒤 첫 11:00 UTC이므로 24~48시간 사이에 있다. 마지막 실행은 기한 직전 최대 1시간 안에 올 수 있다.
-- 계정 수는 1회 10계정(임시 변수 `batch_size` = 10). 기한 전 실행 4번이면 같은 날 묶음 최대 40계정이다.
-- 임시 환경 변수 이름(`DEV_AI_HUB_ERASE_START_HOURS`, `DEV_AI_HUB_ERASE_DEADLINE_HOURS`, `DEV_AI_HUB_ERASE_BATCH_SIZE`)은 Product 구현 이름과 맞춰야 한다. 확인 전에는 임시다.
+- 계정 수는 1회 10계정(변수 `batch_size` = 10, 허용 1~10). 기한 전 실행 4번이면 같은 날 묶음 최대 40계정이다.
+- 환경 변수 이름(`DEV_AI_HUB_ERASE_START_HOURS`, `DEV_AI_HUB_ERASE_DEADLINE_HOURS`, `DEV_AI_HUB_ERASE_BATCH_SIZE`)과 실행 스위치(`DEV_AI_WITHDRAWAL_HUB_ERASE_MODE=EXECUTE_V1`)는 platform-services PR 256 도구 코드와 같다. 거절 코드는 CONFIG_NOT_INTEGER, DEADLINE_OUT_OF_RANGE, START_NOT_CONTRACT_VALUE, CAP_OUT_OF_RANGE다.
 - 4번 모두 실패하면 기한을 넘긴다. 그래서 §9의 하루 1회·2회 비교를 Owner가 본다.
 
 삭제 도구는 platform-services의 `dev_ai_withdrawal_hub_erase.py`다. 아직 고정 커밋에 없다. ZIP을 만들기 전에 확인한다.
@@ -43,7 +43,7 @@
 
 1. 권한 상한 두 개를 관리자가 로컬에서 적용한다 (`environments/dev/release-boundaries`, `withdrawal_erase_boundary_enabled = true`, `withdrawal_erase_scheduler_boundary_enabled = true`). CI는 이 루트를 적용하지 않는다.
 2. 출력 `withdrawal_erase_boundary_arn`과 `withdrawal_erase_scheduler_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_erase_permissions_boundary_arn`, `withdrawal_erase_scheduler_permissions_boundary_arn`에 넣는다.
-3. 검수된 ZIP을 S3에 올리고 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다.
+3. 검수된 ZIP을 S3에 올리고 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
 4. `withdrawal_erase_enabled = true`만 켜고 적용한다. 모드는 `preview`, 일정은 끈다. 승인 번호는 넣지 않는다.
 5. 함수를 손으로 한 번 실행한다 (§6의 명령). 결과의 개수와 오류를 확인한다. 쓰기는 없다.
 6. §7의 필수 조건 4개가 모두 확인되고 Owner가 승인 번호를 주면 `withdrawal_erase_mode = "execute"`와 `withdrawal_erase_execute_approval_id`를 넣는다. 이때 환경 변수와 역할 정책(쓰기 권한 3개)이 함께 바뀌므로 적용은 정책 변경으로 보인다.
@@ -80,7 +80,7 @@
 | 경보 | 뜻 | 할 일 |
 |---|---|---|
 | 함수 오류 (`errors`) | 충돌, 시간 초과, 끝나지 않은 실행 | 로그에서 원인을 확인하고 고친다. 자동 실행은 0건이 될 때까지 매일 계속한다. 같은 날 수동 실행은 §6에서 한 번까지만. 3번 실패로 멈추지 않는다. |
-| 기한 임박 (`deadline-near`, 지표 WithdrawalHubEraseDeadlineNear) | 아직 지우지 않은 탈퇴 계정이 기한 24시간 이내 (도구 실제 값) | 같은 날 수동 실행을 한 번 추가한다 (§6). 48시간 기준은 Product에 요청했고 아직 반영되지 않았다. |
+| 기한 임박 (`deadline-near`, 지표 WithdrawalHubEraseDeadlineNear) | 아직 지우지 않은 탈퇴 계정이 기한까지 48시간 이내 (§5 기준) | 같은 날 수동 실행을 한 번 추가한다 (§6). 여전히 남으면 Owner에게 알린다. |
 | 기한 초과 (`deadline-exceeded`, 지표 WithdrawalHubEraseDeadlineExceeded) | 기한을 넘긴 탈퇴 계정이 있다. 도구는 계속 지운다 | Owner에게 즉시 알린다. 지우기는 멈추지 않는다. |
 | 백로그 (`backlog`, 지표 WithdrawalHubEraseBacklog) | 한 번 실행 상한(10)을 넘는 계정이 남았다 | 같은 날 수동 실행을 추가한다 (§6). 원래 대량 탈퇴 지표는 도구가 내지 않아 대체했다. |
 | 설정 거부 (`config-rejected`, 지표 WithdrawalHubEraseConfigRejected) | 시작·기한·1회 계정 수 값이 도구 규칙에 맞지 않다 | 값을 고친 뒤 다시 적용한다. |
@@ -89,8 +89,11 @@
 | 읽기 불가 (`unreadable`, 지표 WithdrawalHubEraseUnreadable) | 상태 표나 허브 표의 행을 읽지 못했다 | 표 권한과 행 형식을 확인한다. 그 계정은 건너뛰고 다음 날 다시 본다. |
 
 경보 평가 창: 기한 임박은 1시간 창 12개 중 1개 이상, 기한 초과는 1개 중 1개, 백로그는 12개 중 1개 이상(10 초과), 하트비트는 26시간 동안 신호가 없으면 울린다. 매일 다시 울리는 것은 설계상 기대이며 AWS에서 미확인이다. OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
-기한 위험 기준(남은 정기 실행 1번 이하 또는 기한 48시간 이내)은 도구가 계산한다. 120시간·4회 기준으로 다시 맞는지는 도구 구현 확인 전까지 UNKNOWN이다.
+기한 임박 기준의 자세한 정의는 §5 한 곳에만 적는다.
 OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
+기한 임박 기준: 기한까지 48시간 이하 남은 미삭제 계정이 있으면 임박이다 (도구 NEAR_SECONDS = 2일, platform-services PR 256 42e2c7fc). 이 값은 이 실행서 §5에만 적는다.
+기한을 넘겨 지운 날: DeadlineExceeded 1과 함께 함수가 오류로 끝나 errors 경보도 같이 울릴 수 있다. 다음 날에는 정상으로 돌아온다. 도구는 기한이 지난 계정도 계속 지운다.
+로그에는 계정 번호를 남기지 않는다. 확인은 개수와 결과 코드로만 한다.
 
 ## 6. 수동 실행 (읽기 전용 확인 또는 같은 날 추가 실행)
 
@@ -127,9 +130,9 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name dev-platform-withdrawal-hub
 
 ## 9. 기한과 한계
 
-- 시작은 정확히 24시간, 기한은 96~120시간(기본 120, 5일)이 Owner 목표다. 계약 개정 PR(harness-foundation-docs `feat/RPL-633-withdrawal-hub-erase`, Product 준비 중)이 병합되기 전에는 이 PR을 병합하지 않는다. 더 짧은 법적 기한이 확인되면 Product 계약에 따라 시작 시점을 앞당긴다.
+- 시작은 정확히 24시간, 기한은 96~120시간(기본 120, 5일)이 Owner 목표다. 계약 개정 PR 281은 병합됐다(6695aeadb7dad8c531d201a52db83d2d377a1312). 병합은 발효나 삭제 켜기 승인이 아니다. 더 짧은 법적 기한이 확인되면 Product 계약에 따라 시작 시점을 앞당긴다.
 - 하루 1회와 2회 비교 (추천 1개: 하루 2회, 11:00·23:00 UTC): 1회는 기한 전 실행이 4번뿐이라 마지막 실행이 기한 직전에 올 수 있고, 실패 재시도 여지가 없다. 2회는 8번 기회를 주며 마지막 실행 여유가 크다. 비용은 일정 식과 경보 평가 수를 다시 계산하고 별도 계획을 받는 것이다. 이 PR에는 적용하지 않았다.
-- 기존 탈퇴 확인 함수의 기한 값은 설정이 아니라 코드 상수다. platform-services `scripts/dev_ai_withdrawal_deadline_check.py` 46행 `DEADLINE_SECONDS = 7 * erase.DAY`, 47행 `SOON_SECONDS = erase.DAY`(due-soon은 기한 1일 전). 같은 값이 고정 커밋 204d209f에도 있다. 인프라의 `modules/withdrawal-check/main.tf` 189~203행 설명 문구는 "7일"이다. 5일로 맞추려면 이 상수 두 곳과 설명을 바꾼다 (이번 작업에서는 바꾸지 않음).
+- 기존 탈퇴 확인 함수의 기한 값은 설정이 아니라 코드 상수다. platform-services `scripts/dev_ai_withdrawal_deadline_check.py` 46행 `DEADLINE_SECONDS = 7 * erase.DAY`, 47행 `SOON_SECONDS = erase.DAY`(due-soon은 기한 1일 전). 같은 값이 고정 커밋 204d209f에도 있다. 인프라의 `modules/withdrawal-check/main.tf` 189~203행 설명 문구는 "7일"이다. 5일로 맞추려면 이 상수 두 곳과 설명을 바꾼다 (이번 작업에서는 바꾸지 않음). 새 확인 도구는 120시간 기준이고 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 확인 함수는 7일 기준이다.
 - 백업 보존: 운영 표의 PITR은 35일로 설정돼 있다. 되돌릴 수 있는 구간은 표를 만든 시점(2026-12-28 08:30Z)부터 시작하므로 지금은 약 1일이다. 35일 구간이 쌓이기 전에는 그 밖의 복원 근거가 없다. 복원 전용 실행서의 "백업 35일" 확인은 설정이 아니라 되돌릴 수 있는 구간을 본다.
 - 지움 표시 40일 TTL은 운영 표에서 켜져 있다. 복원 때는 옛 표의 TTL을 끄는 단계가 필요하다(복원 실행서 R1, Owner 결정 전).
 - 자동 재시도가 없다. 실패한 날은 다음 날 같은 확인을 다시 한다. 기한을 넘기는 계정이 생기면 기한 위험 경보가 먼저 울린다.
@@ -139,6 +142,5 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name dev-platform-withdrawal-hub
 
 ## 10. 한계 (E4)
 
-- 기한 임박 기준은 도구 값 24시간이다. 48시간 기준은 Product에 요청했고 반영 전이다.
-- 계약 개정 PR 281과 도구 PR 256이 병합되기 전까지 계약 항목 일부(계정별 대장, 복원 경로 세부)는 구현이 확인되지 않았다 (UNKNOWN).
 - 동시 실행에 막힌 호출은 Lambda가 60초 안에 짧게 재시도한 뒤 버린다. 그날 처리량이 줄 수 있다.
+- 실행 도중(최대 15분)에 기한을 넘겨 지운 계정은 DeadlineExceeded에 잡히지 않는다. 이 경우는 알려진 한계다 (UNKNOWN: 지표로 잡는 방법 미정).

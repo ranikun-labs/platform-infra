@@ -6,7 +6,6 @@
 # UpdateItem can create an item when its key is absent, so "no insert" is not a guarantee by itself; the keys are limited to ACCT#*.
 # Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline (accounts past the deadline are still erased and counted as deadline_exceeded). Changing the mode
 # changes one environment variable and the role's three write statements (only in execute). No resource is added or removed.
-# Known limit (E6): until platform-services PR 256 is merged, the tool's ledger and restore contract items are not fully implemented.
 # Order is in docs/runbooks/dev-withdrawal-erase.md.
 
 locals {
@@ -161,9 +160,10 @@ resource "aws_scheduler_schedule" "daily" {
 # ---- Alarms. Names start with dev-devai- (the alert topic accepts only that prefix). All use the caller's topics.
 # Metric names are the tool's own (namespace DevAI/DocumentHub, prefix WithdrawalHubErase, no dimensions).
 #   errors            AWS/Lambda Errors, 5-minute windows, 1 of 1. A crash or timeout shows in the run's own window.
-#   deadline-near     DeadlineNear >= 1 in 1-hour windows, 12 of 12. Accounts within 24 hours of the deadline.
+#   deadline-near     DeadlineNear >= 1 in 1-hour windows, 1 of 12. Accounts within 48 hours of the deadline (the detailed
+#                     definition is in runbook section 5 only; the tool's NEAR_SECONDS is 2 days).
 #   deadline-exceeded DeadlineExceeded >= 1, 1 of 1. Accounts already past the deadline (still erased, reported here).
-#   backlog           Backlog > 10, 12 of 12. Accounts left after a run: more than one run's cap is waiting.
+#   backlog           Backlog > 10, 1 of 12. Accounts left after a run: more than one run's cap is waiting.
 #                     (The old mass-withdrawal metric WithdrawalsLast24Hours has no source in the tool, so it was replaced.)
 #   config-rejected   ConfigRejected >= 1, 5-minute windows, 1 of 1. Bad environment values.
 #   failed            Failed Sum >= 1, 1-hour windows, 1 of 1, missing data = not breaching (no-signal is heartbeat's job).
@@ -180,7 +180,7 @@ locals {
     deadline-near = {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseDeadlineNear", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
-      description = "Erase deadline near: withdrawn accounts within 24 hours of the deadline and not yet erased. Runbook section 5.", on = true
+      description = "Erase deadline near: withdrawn accounts within 48 hours of the deadline and not yet erased. Runbook section 5.", on = true
     }
     deadline-exceeded = {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseDeadlineExceeded", statistic = "Maximum", period = 3600, evaluations = 1, datapoints = 1,

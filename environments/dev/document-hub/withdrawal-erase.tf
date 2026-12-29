@@ -37,7 +37,7 @@ variable "withdrawal_erase_schedule_enabled" {
 }
 
 variable "withdrawal_erase_mode" {
-  description = "RPL-633: preview (default) or execute. Changing it changes only the function's environment variable."
+  description = "RPL-633: preview (default) or execute. Changing it changes the function's environment variable and the role's three write statements (execute only). Accounts past the deadline keep being erased."
   type        = string
   default     = "preview"
   validation {
@@ -152,7 +152,7 @@ output "withdrawal_erase_summary" {
   value       = one(module.withdrawal_erase[*].summary)
 }
 
-# TEMPORARY environment names (see the module). Owner target: finish within 5 days (120 h). Start 24 h after withdrawal.
+# Owner target: finish within 5 days. Start exactly 24 h after withdrawal; deadline 96 to 120 h (default 120).
 variable "withdrawal_erase_deadline_hours" {
   description = "Hours after withdrawal by which erasure must finish. Owner target 120 (5 days). Maximum 120."
   type        = number
