@@ -41,6 +41,14 @@ variable "release_ssm_parameter_arns" {
   }
 }
 
+# RPL-647 Owner gate, default false. Must equal environments/dev/release-iam document_hub_invoke_web_alias. true widens this
+# boundary for document-hub only (web alias InvokeFunction). Order: turn ON here first, then release-iam. Turn OFF in reverse.
+variable "document_hub_invoke_web_alias" {
+  description = "RPL-647 Owner gate. Same value as release-iam. true adds the document-hub web-alias InvokeFunction to the boundary. Keep false until approved."
+  type        = bool
+  default     = false
+}
+
 module "lambda_release_policy" {
   source   = "../../../modules/dev-lambda-release-policy"
   for_each = var.lambda_release_boundaries_enabled
@@ -52,6 +60,7 @@ module "lambda_release_policy" {
   api_id            = try(var.release_route_targets[each.key].api_id, "")
   integration_ids   = try(var.release_route_targets[each.key].integration_ids, [])
   ssm_parameter_arn = lookup(var.release_ssm_parameter_arns, each.key, null)
+  invoke_web_alias  = each.key == "document-hub" && var.document_hub_invoke_web_alias
 }
 
 resource "aws_iam_policy" "lambda_release" {

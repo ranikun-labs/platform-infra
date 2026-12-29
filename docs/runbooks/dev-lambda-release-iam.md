@@ -124,3 +124,28 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 5. 문서 허브 별칭(web, mcp) 소유권(Terraform과 릴리스 도구)은 PR 172 문서 8.1절의 Owner 결정이다.
 6. 보관소 객체 보존 기간은 정하지 않았다(Owner 결정).
 7. 배포 도구 PR 172는 병합됐다. 이 실행서의 함수 이름, 제품 키, 별칭, 접두사는 병합본 스크립트 기준이다. 스크립트가 바뀌면 `modules/dev-lambda-release-policy`와 시험을 같이 고친다. 시험이 어긋나면 실패한다.
+
+## 11. 웹 별칭 호출 게이트 (문서 허브 401 확인, 기본 꺼짐)
+
+- 대상: 문서 허브 `web` 별칭에 대한 `lambda:InvokeFunction` 한 개. 다른 제품, 다른 별칭, 다른 권한은 바뀌지 않는다.
+- 입력: 상한 루트(`environments/dev/release-boundaries`)의 `document_hub_invoke_web_alias`와 역할 루트(`environments/dev/release-iam`)의 `document_hub_invoke_web_alias`. 두 값은 항상 같게 둔다.
+- 꺼짐(기본): 두 루트 모두 `false`. 상한 정책 문서와 계획 변경은 0이다.
+- Owner 승인 전에는 Writer가 켜지 않는다. 적용은 관리자가 Owner 승인 뒤에 한다.
+
+### 켜는 순서 (상한 먼저, 역할 다음)
+
+1. `environments/dev/release-boundaries`에서 `document_hub_invoke_web_alias = true`로 plan한다. plan이 문서 허브 상한의 정책 변경 한 건(web 별칭 InvokeFunction 추가)만 보이는지 확인하고 적용한다.
+2. `environments/dev/release-iam`에서 `document_hub_invoke_web_alias = true`로 plan한다. plan이 문서 허브 역할 정책의 web 별칭 InvokeFunction 추가만 보이는지 확인하고 적용한다.
+3. 상한이 먼저 있어야 한다. 상한 없이 역할에 권한을 넣으면 권한 경계가 막아 실패한다.
+
+### 끄는 순서 (역할 먼저, 상한 다음)
+
+1. `environments/dev/release-iam`에서 `document_hub_invoke_web_alias = false`로 plan하고 적용한다. 역할에서 권한이 먼저 빠진다.
+2. `environments/dev/release-boundaries`에서 `document_hub_invoke_web_alias = false`로 plan하고 적용한다. 상한에서 권한이 빠진다.
+3. 역할이 먼저 빠져야 상한만 남은 상태에서 권한이 과하게 남는 순간이 없다.
+
+### 확인과 멈춤
+
+- 각 단계 plan에 다른 리소스 변경이 보이면 적용하지 않고 멈춘다.
+- 시험(`hub_invoke_gate.tftest.hcl`)은 plan만 한다. AWS에 쓰지 않는다.
+- 문서 허브 Product 20분 시험 중에는 이 두 루트를 적용하지 않는다.
