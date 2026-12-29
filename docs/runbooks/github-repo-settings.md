@@ -163,9 +163,9 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
      - `+ create`(import가 빠졌거나 리소스가 새로 생김). 단 RPL-541 기대 계획의 create 1건(`oh-my-ai/ai-review`의 dev 배포 정책)은 예외다. 18번 절의 기대 목록과 정확히 같을 때만 허용한다.
      - update 또는 delete. 단 RPL-541 기대 계획의 update 1건(`github_repository_environment.managed["oh-my-ai/ai-review"]`)은 예외다. 18번 절과 같을 때만 허용한다.
    - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다. 단 18번 절의 `oh-my-ai/ai-review` dev 배포 정책 create 1건은 예외다.
-   - RPL-647 예외: `platform-services/dev-lambda-document-hub` 환경 create 1건과 그 `dev` 배포 정책 create 1건만 허용한다. 적용 직전에 이 환경이 GitHub에 없음을 화면에서 확인한 경우에만 해당한다. 다른 create·update·delete가 있으면 승인하지 않는다.
+   - RPL-647 `dev-lambda-document-hub` 예외는 적용이 끝났다. 다시 create가 나오면 승인하지 않는다.
    - RPL-647 C안 `dev-lambda`(platform-services, oh-my-ai): 저장소별 DEV 공용 배포 environment다. 배포 브랜치 `dev`만, 관리자 우회 금지, 승인자 0명(Owner 결정, `allow_no_reviewers`는 `dev-lambda`에서만 허용), 삭제 방지(`prevent_destroy`)다. Finance·Carelog 환경은 이 목록에 없다.
-     - `dev-lambda` 관련 허용 create는 4건이다: `platform-services/dev-lambda`와 `oh-my-ai/dev-lambda`의 environment 2건, 그 `dev` 배포 정책 2건. 위 `dev-lambda-document-hub` 예외 1건과는 별개다. 그 밖의 create·update·delete가 있으면 승인하지 않는다.
+     - 허용 create는 정확히 4건이다: `platform-services/dev-lambda`와 `oh-my-ai/dev-lambda`의 environment 2건, 그 `dev` 배포 정책 2건. 그 밖의 create·update·delete가 있으면 승인하지 않는다.
      - 같은 이름의 environment가 GitHub에 이미 있으면 적용하지 않는다. 가져오지 않고 적용하면 기존 승인자와 보호를 덮어쓴다. 가져오기(import)는 별도로 검토한 뒤 정한다.
      - 적용 전 존재 여부는 UNKNOWN(GitHub 읽기 403)이다. 화면에서 확인한다.
      - 이 environment에는 실행 비밀값을 넣지 않는다. 함수 실행 설정은 SSM이다.
