@@ -78,7 +78,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 |---|---|---|---|
 | `lambda get-function-configuration`(버전·별칭·$LATEST), `lambda wait` | `lambda:GetFunctionConfiguration`, `lambda:GetFunction` | 함수 ARN과 `함수:*` | 읽기만. 버전 번호 읽기 때문에 `:*`가 필요하다 |
 | `lambda update-function-code`, `publish-version` | `lambda:UpdateFunctionCode`, `lambda:PublishVersion` | 함수 ARN만 | 쓰기는 `:*` 없음 |
-| `lambda get-alias`, `update-alias` | `lambda:GetAlias`, `lambda:UpdateAlias` | 이 제품 별칭 ARN만 | identity는 `live`만, document-hub는 `web`, `mcp` |
+| `lambda get-alias`, `update-alias` | `lambda:GetAlias`, `lambda:UpdateAlias` | 이 제품 별칭 ARN만. document-hub는 함수 ARN도 포함(이 함수의 모든 별칭을 옮길 수 있음) | identity는 `live`만, document-hub는 `web`, `mcp` |
 | `s3api put-object` | `s3:PutObject` | `dev-lambda/<제품>/*` | 업로드 |
 | `s3api head-object` | `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucket`(`StringLikeIfExists`) | 같은 접두사, 버킷 | 404와 403 구분에 ListBucket 필요. 아래 한계 참고 |
 | `apigatewayv2 get-api-mappings`(api_items) | `apigateway:GET` | `/domainnames/<공개 도메인>/apimappings` | identity, devai-oauth, devai-mcp만 |
