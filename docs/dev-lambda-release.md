@@ -491,7 +491,7 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 - 현재 값: 10(2026-12-29 적용). 2026-12-28 08:35Z에 Owner 승인으로 AWS에서 2에서 5로 직접 바꿨고, 2026-12-29에 5에서 10으로 올렸다. 과거 값 5는 이 줄에서 바뀐 기록이다.
 - 관리 위치: Terraform에는 없다. `dev-platform-mcp-resource`는 Terraform 자원이 아니며, 이 저장소의 배포 도구도 예약 동시 실행을 바꾸지 않는다. 그래서 Terraform apply와 일반 배포는 값을 되돌리지 않는다. 예외: oh-my-ai의 `server/deploy/lambda-pilot.sh`를 이 함수 이름으로 실행하면 stop은 0으로, resume은 2로 바꾼다(`RESERVED_CONCURRENCY=2`). 함수를 새로 만드는 deploy도 2로 시작한다. resume이나 새로 만들기 뒤에는 값을 확인하고, 필요하면 아래 명령으로 다시 10으로 맞춘다. 재개 때는 `RESERVED_CONCURRENCY`를 10으로 지정한다(스크립트 원본은 oh-my-ai 저장소).
 - 바꾸는 절차(Owner 승인 후 관리자가 AWS에서 한 번 실행): `aws lambda put-function-concurrency --function-name dev-platform-mcp-resource --reserved-concurrent-executions <N>`, 확인은 `aws lambda get-function-concurrency --function-name dev-platform-mcp-resource`.
-- 되돌리는 값: 2. 같은 명령에 `--reserved-concurrent-executions 2`를 넣는다. 0으로 두면 MCP 호출이 모두 막히므로 긴급 차단에만 쓴다. 긴급 차단을 풀 때는 아래 확인 명령으로 10인지 본다.
+- 되돌리는 값: 5(10 적용 직전 값). 같은 명령에 `--reserved-concurrent-executions 5`를 넣는다. 2는 그보다 앞선 과거 값이다. 0으로 두면 MCP 호출이 모두 막히므로 긴급 차단에만 쓴다. 긴급 차단을 풀 때는 아래 확인 명령으로 10인지 본다.
 - Terraform으로 넘길 때: 기존 함수를 import하고 `reserved_concurrent_executions`를 그때의 AWS 값과 같게 적는다. plan에 이 값의 변경이 없는지 확인한 뒤 적용한다.
 - 확인하지 않은 것(UNKNOWN): 계정의 미예약 동시 실행 풀 여유. 이 저장소에서 확인하지 않았다.
 
