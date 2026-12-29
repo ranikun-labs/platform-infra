@@ -5,7 +5,10 @@
 
 - 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보)
 - 확인 도구: platform-services `scripts/dev_ai_withdrawal_deadline_check.py`(상태 표와 허브를 읽는 부분은 `dev_ai_account_erasure.py`를 가져다 쓴다)
-- 현재 상태: 코드만 준비됨. 적용은 Owner 승인 뒤에만 한다. 기본값은 꺼짐이고, 꺼진 상태에서 만들어지는 자원은 0개다(`terraform test`로 확인).
+- 현재 상태: 2026-12-29 Owner 승인으로 DEV에 적용됐다(아래 적용 기록). 이후 변경은 Owner 승인 뒤에만 한다. 기본값은 꺼짐이고, 꺼진 상태에서 만들어지는 자원은 0개다(`terraform test`로 확인).
+- 실제 적용 기록(2026-12-29, Owner 승인): 권한 상한 3개(탈퇴 2, MCP 1) 추가 3, 함수·역할·경보 추가 10, 매일 일정과 허브 한도 0→10 추가 4·변경 1, 삭제 0.
+  - 수동 1회: `COMPLETE`, 종료 코드 0, 상태 표 11행, 탈퇴 계정 0.
+  - 매일 12:00 UTC 자동 실행 켜짐. 첫 자동 실행은 아직 확인 전이다.
 
 ## 1. 켜기 전 준비 (모두 끝나야 켠다)
 
@@ -22,7 +25,7 @@ ZIP 진입점 계약:
 - 핸들러 문자열: `dev_ai_withdrawal_deadline_check.handler`(파일 이름 `dev_ai_withdrawal_deadline_check.py`, 함수 `handler(event, context)`).
 - 두 파일은 같은 폴더(ZIP 최상위)에 있어야 한다. 확인 도구는 `import dev_ai_account_erasure as erase`로 같은 폴더의 파일을 가져온다. 하위 폴더에 넣으면 import가 실패하고 `CHECK_FAILED`로 끝난다.
 - 런타임은 `python3.13`으로 정했다. boto3는 Lambda 런타임에 들어 있어 ZIP에 넣지 않는다.
-- Python 3.13 지원 기간(AWS Lambda runtimes 문서 기준, 코디네이터 전달값. 이 저장소에서 문서를 직접 열어 확인하지는 않았다): 지원 종료 2029-06-30, 새 함수 생성 차단 2029-07-31, 함수 수정 차단 2029-08-31. 지금 시점에서 막는 값은 아니다. apply 직전에 한 번 다시 확인한다.
+- Python 3.13 지원 기간(독립 검수자가 AWS 공식 문서에서 2026-12-29에 확인): 지원 종료 2029-06-30, 새 함수 생성 차단 2029-07-31, 함수 수정 차단 2029-08-31. 지금 시점에서 막는 값은 아니다. apply 직전에 한 번 다시 확인한다.
 
 ## 2. 켜는 순서
 
@@ -30,10 +33,10 @@ ZIP 진입점 계약:
 2. 권한 상한을 만든다(Owner Gate, 관리자 로컬 apply, CI는 이 루트를 적용하지 않는다). `environments/dev/release-boundaries`에서 `withdrawal_check_boundary_enabled = true`와 `withdrawal_check_scheduler_boundary_enabled = true`로 apply한다. 두 상한은 `prevent_destroy`다.
 3. 출력 `withdrawal_check_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_check_permissions_boundary_arn`에, 출력 `withdrawal_check_scheduler_boundary_arn`을 `withdrawal_check_scheduler_permissions_boundary_arn`에 넣는다.
 4. 허브 동시 실행 한도는 0인 채로 둔다. `withdrawal_check_enabled = true`만 켜서 apply한다(document-hub 루트). 일정은 아직 없다. Owner 승인 필요.
-5. 첫 실행을 손으로 한다(아래 3절). `result`가 `COMPLETE`이고 종료 코드가 0 또는 10이면 결과 확인이 끝난 것이다. 그 전에는 다음 단계로 가지 않는다.
+5. 첫 실행을 손으로 한다(아래 3절). `result`가 `COMPLETE`이고 종료 코드가 0 또는 10이면 결과 확인이 끝난 것이다. 그 전에는 다음 단계로 가지 않는다. 종료 코드가 10이면 기한 넘긴 건수를 Owner에게 알리고, 허브 한도를 열기 전에 확인받는다.
 6. 다음 12:00 UTC 전에 `withdrawal_check_schedule_enabled = true`와 허브 동시 실행 한도 10을 **함께** apply한다(한 번의 apply, Owner 승인). 일정은 매일 12:00 UTC(한국 시간 21:00)에 실행된다. 켜는 날의 규칙은 아래 "완료 없음 경보의 첫날"을 따른다.
 7. 첫 예약 실행 뒤 Completed 지표와 로그 한 줄을 확인한다.
-8. 탈퇴 계정이 없는 동안의 수동 1회는 문서 조회 권한을 증명하지 못한다(한계는 9절). 첫 탈퇴 계정이 생긴 날 결과를 확인한다.
+8. 탈퇴 계정이 없는 동안의 수동 1회는 문서 조회 권한을 증명하지 못한다(한계는 4-1절). 첫 탈퇴 계정이 생긴 날 결과를 확인한다.
 
 ## 3. 첫 실행 확인
 
@@ -80,9 +83,11 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 
 - 탈퇴 계정이 없을 때의 수동 1회(3절)는 상태 표·허브 표를 읽는 권한(6절)을 증명하지 못한다. 확인할 대상이 없어서 `COMPLETE`로 끝나도 읽기 권한의 정확성은 남는다.
 - 그래서 첫 탈퇴 계정이 생긴 날 결과(건수, 종료 코드, 확인하지 못한 계정 수)를 확인한다.
+- 2026-12-29 수동 1회 뒤 확인된 것: 상태 표 전체 읽기, 허브 표 모양 확인, SSM 읽기. 확인되지 않은 것: 허브 문서 조회(Query) 하나.
 
 ## 5. 되돌리기
 
+- 현재 적용 상태 주의: 함수 동시 실행 1과 일정 ENABLED는 모듈 코드에 고정돼 있어 입력값으로 맞출 수 없다. AWS에서 직접 멈췄다면, 다시 켜기로 정할 때까지 이 루트를 적용하지 않거나 코드 변경 PR을 먼저 낸다. 삭제를 막는 것은 로컬 도구 `scripts/dev-terraform`이다(이 루트는 CI 계획 대상이 아님).
 - 계획 도구의 삭제 제한: CI 계획(`allow_destroy: 'false'`)과 로컬 계획 도구 모두 삭제가 생기면 멈춘다. 허용하려면 정확한 주소와 승인 번호(`--allow-delete-address <주소> --approval-ref <키>`)가 필요하다(`scripts/dev-terraform`). 아래 스위치 끄기는 모두 삭제를 만든다.
 - 일정만 끈다: `withdrawal_check_schedule_enabled = false`. 삭제되는 것은 4개다(일정, 일정 역할, 일정 역할 정책, 완료 없음 경보). 함수와 나머지 경보는 남는다. 정확 주소 허용과 승인 번호가 있어야 적용된다.
 - 함수까지 끈다: `withdrawal_check_schedule_enabled`와 `withdrawal_check_enabled`를 **함께** `false`로 바꾼다. 일정이 켜진 채 함수만 끄면 입력 검사에서 plan이 실패한다. 함수, 역할, 로그 그룹(로그가 함께 지워진다)과 경보가 지워지므로 삭제 주소를 정확히 허용해야 한다. 문서 허브 표와 상태 표는 건드리지 않는다.
