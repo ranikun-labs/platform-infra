@@ -169,7 +169,7 @@
 
 - 대상: Core 컨테이너의 `PLATFORM_IDENTITY_REDIS_PASSWORD` 하나. 옛 값은 Secrets Manager `ranikun/dev/shared-identity/redis`의 password 항목이다. 새 위치는 SSM `/ranikun/dev/shared/redis/password`다. 다른 키와 옛 읽기 권한은 그대로다(`core-redis-ssm.tf`).
 - 스위치: platform 루트의 `core_redis_from_ssm_enabled`(기본 false). 켜려면 `core_execution_ssm_enabled = true`가 먼저 켜져 있어야 하고, `core_runtime.secrets`에 이 키가 있어야 한다. 아니면 계획 단계에서 거부된다. `dev-pinned.tfvars`에는 이 PR에서 켜지 않는다.
-- 권한 스위치와 Redis 스위치는 PR을 나눈다. 이 절의 순서는 권한 전환 뒤 읽기 시험이라는 한 줄로 요약한다.
+- 권한 스위치와 Redis 스위치는 PR을 나눈다. Core는 권한을 전환한 뒤 읽기 시험을 한다.
 - 순서:
   1. 값 복사: 기존 복사 도구로 password 항목의 값만 옮기고 원본과 비교해 같은지 확인한다. JSON 전체는 옮기지 않는다. 값은 출력하지 않는다(Owner 승인된 일회성 작업).
   2. 실행 역할 권한: `core_execution_ssm_enabled = true`를 적용한다. 상한과 실행 정책 변경 2건이다. 상한은 이미 적용돼 있다는 보고가 있으나 적용 상태는 계획으로 다시 확인한다.

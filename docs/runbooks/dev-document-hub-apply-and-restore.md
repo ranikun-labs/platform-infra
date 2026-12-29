@@ -150,10 +150,14 @@
 
 - 켜는 값은 `document-hub` 루트의 `snap_start_enabled`다. 한 번 켠 뒤에도 운영 입력에 `snap_start_enabled=true`를 계속 넣는다. 빠뜨리면 다음 계획이 snap_start 블록을 지우는 변경을 만든다.
 - 이 루트에는 저장소 파일 `dev-pinned.tfvars`가 없다. 계획과 적용은 `scripts/dev-terraform plan document-hub`로 한다. 비공개 입력은 `TF_VAR_*` 환경 변수로 넘긴다(도구가 그 환경 변수를 그대로 전달한다). terraform을 직접 실행하지 않는다. 운영자가 이 방식으로 추가 1, 변경 1, 삭제 0 계획을 만든 사례가 있다.
-- 적용만으로는 별칭 `web`·`mcp`가 옮겨지지 않는다. 효과는 배포 도구가 별칭을 새 버전으로 옮긴 뒤에 생긴다.
-- 옮기기 전에 새 버전을 확인한다: `State`가 Active, `OptimizationStatus`가 On, `CodeSha256`이 기존 버전과 같다.
+- 적용만으로는 별칭 `web`·`mcp`가 옮겨지지 않는다. 효과는 별칭을 새 버전으로 옮긴 뒤에 생긴다.
+- 적용 기록(2026-12-29 04:42Z): SnapStart, 로그인 확인 권한, 읽기 경보를 적용했다(추가 2, 변경 1, 삭제 0). 동시 실행이 0이어도 버전 2 게시는 성공했다(State Active, 최적화 On, 약 1분 29초). `web`·`mcp` 별칭은 버전 1 그대로이고 동시 실행은 0이다. 즉 이 시점에 사용자 트래픽은 바뀌지 않았다.
+- 별칭 이동 전 확인: 새 버전의 State가 Active이고 OptimizationStatus가 On인지 본다. 이 확인을 통과한 뒤에만 별도 승인으로 옮긴다.
+- 옮기기: 배포 도구의 롤백 워크플로(`dev-lambda-release.yml`, 모드 rollback, `rollback_version`에 게시 버전 번호)를 쓴다. 대상 버전 설정이 현재 버전과 다르면 `rollback_confirm_config_diff`에 사람이 확인한 true를 넣어야 한다. 설정 차이 확인 입력이 필요하다는 뜻이다.
 - 확인이 실패하면 다시 적용하지 않는다. 먼저 버전 상태(State, OptimizationStatus)를 읽고 원인을 확인한다.
-- 별칭 이동과 되돌리기는 배포 도구가 한다(`scripts/dev-lambda-release/release.sh`, `rollback.sh`). 되돌리면 옛 버전에는 스냅샷이 없어 옛 동작으로 돌아간다.
+- 스냅샷 수명: 14일 동안 호출이 없으면 스냅샷이 비활성화된다. 다음 호출은 새 스냅샷이 준비될 때까지 SnapStartNotReadyException으로 실패할 수 있다.
+- 로그인 확인 권한(`document-hub` 허브 계정 확인 쪽)을 지울 때는 정확한 주소의 삭제 허용과 승인 근거가 필요하다. 넓은 와일드카드 삭제 허용은 쓰지 않는다.
+- 옛 버전에는 스냅샷이 없어 되돌리면 옛 동작으로 돌아간다.
 
 ## 7. 되돌리기 순서
 
