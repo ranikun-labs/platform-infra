@@ -103,7 +103,7 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 - 권한 경계(`dev-boundary`)가 위 작업을 막지 않는지 확인한다.
 - 역할 ARN, 버킷 이름, 계정 ID는 저장소 변수로 고정한다. 와일드카드 계정·버킷은 쓰지 않는다.
 - 신뢰 정책(켜기 전 필수, 만들지 않음): 아래 조건을 모두 넣는다.
-  - `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs/finance-harness-be:environment:dev-lambda`(저장소마다 하나, 전환 뒤 값. 지금 운영 중인 옛 방식은 `environment:dev-lambda-<제품>`이다) 또는 `repo:ranikun-labs/carelog-be:environment:dev-lambda`(같은 규칙, 와일드카드 금지)
+  - `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs@<소유자 ID>/finance-harness-be@<저장소 ID>:environment:dev-lambda`(저장소마다 하나, 전환 뒤 값. 지금 운영 중인 옛 방식은 `environment:dev-lambda-<제품>`이다). `carelog-be`도 같은 규칙. 와일드카드 금지
   - `token.actions.githubusercontent.com:job_workflow_ref` = `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 커밋 SHA 또는 승인된 ref>` 고정 (와일드카드 금지)
   - `aud` = `sts.amazonaws.com`
   - 실제 토큰 클레임은 아직 확인하지 않았다(NOT_RUN). 켜기 전에 한 번 실행해 값을 확인한다.
@@ -121,7 +121,7 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 | 이름 | 종류 | 값 |
 |---|---|---|
 | `DEV_LAMBDA_RELEASE_ENABLED` | 변수 | 꺼짐 상태에서는 설정하지 않는다. 켤 때만 `true` |
-| ~~`DEV_LAMBDA_RELEASER_ROLE_ARN`~~ | 더 이상 쓰지 않는다 | 역할 주소는 `arn:aws:iam::<DEV_AWS_ACCOUNT_ID>:role/dev-lambda-release-<제품>`으로 워크플로가 만든다. 함수마다 변수를 등록하지 않는다 |
+| `DEV_LAMBDA_RELEASER_ROLE_ARN` | 전환 전(ffa9bed3 호출)에만 필요. 전환 뒤 워크플로는 역할 주소를 계산하므로 쓰지 않는다 | 저장소(제품별) |
 | `DEV_LAMBDA_ARTIFACT_BUCKET` | 변수 | 5.2의 버킷 이름 |
 | `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 변수 | 기존 값 재사용 |
 | `dev-lambda` (저장소마다 하나) | environment | 승인자 0명(관리자 우회 금지), 배포 브랜치 `dev`로 제한(7절). 주의: 문서 허브가 이 환경으로 옮기면 배포마다 받던 Owner 환경 승인이 없어진다(Owner가 이 점을 확인했다고 쓰지 않는다). GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400). 기존 `dev-lambda-<제품>` 환경은 지우지 않는다(보호 유지) |
@@ -151,7 +151,7 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 2. 신뢰 정책: 5.1절의 `sub`, `job_workflow_ref`(고정 SHA 또는 승인된 ref), `aud`를 모두 넣는다.
 3. S3 버킷: 5.2절 조건 전부.
 4. 역할·버킷·계정 ARN은 저장소 변수로만 넘기고 와일드카드를 쓰지 않는다.
-5. 호출 저장소의 변수: `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전까지 미설정), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`.
+5. 호출 저장소의 변수(저장소 수준): `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전까지 미설정), `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`, 그리고 `DEV_LAMBDA_RELEASER_ROLE_ARN`(전환 전 ffa9bed3 호출에만 필요). `DEV_AWS_ACCOUNT_ID`는 첫 게이트 단계에 environment가 없으므로 저장소 변수여야 한다.
 
 실제 호출로 확인할 항목(NOT_RUN, 켜기 전에 한 번 실행):
 - 호출 실행에서 `job.workflow_sha`와 `job.workflow_repository`가 기대한 값(platform-infra, 승인된 커밋)으로 나오는지 로그로 확인한다.
@@ -219,9 +219,9 @@ resource "aws_lambda_alias" "live" {
 - 두 별칭이 처음부터 다른 버전이면 쓰기 전에 멈춘다. 릴리스 중 두 번째 별칭이 실패하면 이미 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝낸다(`deploy_state=reverted`). 결과를 모르는 별칭(쓰기는 오류였지만 실제로 옮겨졌을 수 있는 별칭)도 되돌리기 대상이다. 다만 이번 실행이 게시한 버전일 때만 되돌리고, 다른 실행이 옮긴 버전은 건드리지 않는다. 마지막에 모든 별칭을 다시 읽어 전부 이전 버전일 때만 `reverted`(exit 1)로 기록한다. 하나라도 다르거나 못 읽으면 별칭별 상태를 출력하고 exit 2로 끝내며 `reverted`를 기록하지 않는다.
 - 되돌리기(`mode=rollback`)는 두 별칭을 같은 게시 버전으로 옮긴다. 시작 버전이 다르면 추측하지 않고 멈춘다.
 - 아직 없음, Owner 승인 필요(이번 변경에서 만들지 않았다). 계정 번호와 실제 값은 적지 않는다(예시는 111122223333):
-  - `platform-services` 저장소의 변수: `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전 미설정), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`(기존 값 재사용).
+  - `platform-services` 저장소의 변수(저장소 수준): `DEV_LAMBDA_RELEASE_ENABLED`(켜기 전 미설정), `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`(기존 값 재사용), `DEV_LAMBDA_RELEASER_ROLE_ARN`(전환 전 ffa9bed3 호출에만 필요).
   - environment `dev-lambda`(platform-services 저장소, 전환 뒤 사용): 승인자 0명, 관리자 우회 금지, 배포 브랜치 `dev`만 허용. 옛 `dev-lambda-document-hub`(필수 검토자)는 전환 뒤 더 쓰지 않는다. 주의: 문서 허브가 `dev-lambda`로 옮기면 배포마다 받던 Owner 환경 승인이 없어진다. 이 점을 Owner가 확인했다고 쓰지 않는다(별도 Owner 결정 대상).
-  - 신뢰 정책(5.1절과 같은 조건, 제품만 바꾼다): `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs/platform-services:environment:dev-lambda`(전환 뒤 값; 옛 값은 `environment:dev-lambda-document-hub`)
+  - 신뢰 정책(5.1절과 같은 조건, 제품만 바꾼다): `token.actions.githubusercontent.com:sub` = `repo:ranikun-labs@<소유자 ID>/platform-services@<저장소 ID>:environment:dev-lambda`(전환 뒤 값; 옛 값은 `environment:dev-lambda-document-hub`), `job_workflow_ref` = `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<40자리 커밋>`, `aud` = `sts.amazonaws.com`. 와일드카드 없음.
   - S3 접두사: 버킷의 `dev-lambda/document-hub/` 아래만 쓰기·읽기·목록(목록은 접두사 조건). 삭제 권한 없음.
   - 릴리스 역할 권한(정확한 ARN, 와일드카드 없음): `lambda:UpdateFunctionCode`, `lambda:PublishVersion`, `lambda:GetFunction`, `lambda:GetFunctionConfiguration`, 그리고 함수 `dev-platform-document-hub`의 별칭 `web`과 `mcp`에 대한 `lambda:GetAlias`, `lambda:UpdateAlias`.
   - 8.1의 Terraform 소유권 결정.
@@ -424,7 +424,7 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 | 릴리스 역할 | `lambda:PublishVersion`, `lambda:UpdateAlias`, `lambda:GetAlias` | identity: `live`만. oauth·mcp: 별칭 생성 후 `live` | oauth·mcp 별칭 없음 |
 | 신뢰 정책 | `sub` = `repo:<호출 저장소>:environment:dev-lambda` | 제품별 역할 한 개(환경은 저장소 공용) | identity(`platform-services`), oauth·mcp(`oh-my-ai`) 없음 |
 | environment | 현재(전환 전): `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`. 전환 뒤: 저장소별 `dev-lambda` 하나를 공유. 두 경우 모두 필수 검토자 없음(추천), 배포 브랜치 `dev`만 |  호출 저장소마다 | 없음. 검토자 설정은 Owner 결정 |
-| 호출 저장소 변수 | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 저장소 | 확인 안 됨(켜기 전 필요) |
+| 호출 저장소 변수(저장소 수준) | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`, `DEV_LAMBDA_RELEASER_ROLE_ARN`(전환 전에만) | 저장소 | 확인 안 됨(켜기 전 필요) |
 
 IAM Terraform은 이번에 만들지 않았다. 위 표가 필요한 권한의 목록이다. 자원 형식은 실제 역할로 아직 시험하지 않았다(NOT_RUN).
 
@@ -510,8 +510,19 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 
 한계(알려진 것):
 - 호출 파일 검사(`github.workflow_ref`)는 게이트에 넣었다. 공식 문서 "Reusing workflow configurations"는 재사용 워크플로가 호출되면 `github` 컨텍스트가 호출자 워크플로와 연결된다고 명시한다. 실제 실행 확인은 아직 NOT_RUN이다(한 번의 실제 배포로 확인해야 한다). 이 검사는 실수를 막는 장치다. dev에 병합할 수 있는 사람이 허용 파일 목록 자체를 바꾸는 것은 막지 못한다. 한계: 롤백 파일은 입력으로 제품을 고르므로 OAuth·MCP 두 제품을 파일 수준에서 나누지 못한다. OAuth·MCP 자동 배포 파일이 나뉘는 이유는 파일 자체에 제품이 고정돼 있어서다(호출 입력으로 고르지 않는다).
-- `dev-lambda` 환경은 같은 저장소의 모든 제품이 공유한다. 승인자 0명, 관리자 우회 금지, 배포 브랜치 `dev`만 허용은 PR 227(`feat/RPL-647-dev-lambda-github-environment`)이 코드로 정의한다. 이 브랜치의 보호 모듈은 승인자 0명을 아직 허용하지 않으므로, PR 227이 병합되기 전에는 이 환경을 만들 수 없다.
+- `dev-lambda` 환경은 같은 저장소의 모든 제품이 공유한다. 승인자 0명, 관리자 우회 금지, 배포 브랜치 `dev`만 허용은 PR 227(`feat/RPL-647-dev-lambda-github-environment`)이 코드로 정의하고 dev에 병합돼 있다. 이것은 코드 반영이며, 실제 GitHub 환경 적용은 별도 Owner 승인 단계다.
 - 환경이 없으면 GitHub이 보호 없이 자동으로 만든다. 그래서 호출 저장소의 고정 버전을 올리기 전에 환경을 먼저 만든다(아래 병합 순서).
+
+남는 위험 (환경 공유 이후):
+
+| 위험 | 실제로 막는 것 | 남는 것 |
+|---|---|---|
+| 환경 공유만으로 함수가 격리되지 않는다 | 역할 신뢰 조건과 함수별 권한 상한은 제품마다 다르다 | 같은 환경을 쓰는 제품 역할들은 환경 승인 경계를 공유한다 |
+| 새 파일·다른 저장소·다른 브랜치 | 허용 목록, dev 브랜치 조건, 신뢰 정책의 `sub`·`job_workflow_ref`가 막는다 | 허용 목록에 있는 파일을 dev에 병합할 수 있는 사람은 그 파일로 배포할 수 있다 |
+| oh-my-ai의 OAuth와 MCP 허용 파일 | 자동 배포 파일은 파일에 제품이 고정돼 있다 | 롤백 파일은 입력으로 제품을 고르므로 두 제품을 파일 수준에서 나누지 못한다 |
+| 문서 허브 배포별 Owner 승인 | 승인자 0명으로 제거된다 | dev 병합이 마지막 관문이 된다 |
+
+platform-services의 보호 규칙 세부(필수 체크 유무)는 공개 문서에 적지 않는다.
 
 병합 순서 (전환 절차, 스위치는 끈 상태에서 시작):
 1. PR 227 병합과 main 반영(환경 정의 코드). 호출 저장소에 영향이 없다.
@@ -523,5 +534,23 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 
 4번과 5번 사이는 짧게 한다. 이 구간에는 옛 고정 버전 호출이 `dev-lambda-<제품>`으로 인증하려다 실패하므로, 문서 허브 배포와 되돌리기가 실패할 수 있다. 실패하면 역할 신뢰를 옛 값으로 되돌려야 한다.
 
-위험한 순서: 3번(호출 고정 버전 올리기)을 2번보다 먼저 하면 `dev-lambda`가 보호 없이 자동 생성된다. 4번보다 먼저 하면 역할 인증이 실패한다(닫힌 실패, 배포는 안 된다). 역할 신뢰를 바꾸면 옛 고정 버전 호출은 실패하므로, 역할 적용과 호출 고정 버전 올리기는 같은 시간대에 한다.
-되돌리기: 호출 고정 버전을 옛 커밋으로 되돌리면 옛 환경 이름을 쓰므로, 역할 신뢰도 함께 되돌려야 한다.
+위험한 순서: 5번(호출 고정 버전 변경)을 2번(환경 적용)보다 먼저 하고 스위치까지 켜면, `dev-lambda`가 보호 없이 자동 생성된 채 배포가 실행될 수 있다. 3번(이 PR 병합)과 2번은 순서를 바꿔도 안전하다(호출 쪽은 ffa9bed3 고정, 스위치 꺼짐). 4번보다 먼저 5번을 하면 역할 인증이 실패한다(닫힌 실패, 배포는 안 된다). 역할 신뢰를 바꾸면 옛 고정 버전 호출은 실패하므로, 역할 적용과 호출 고정 버전 올리기는 같은 시간대에 한다.
+적용 전 확인과 덮어쓰기 방지 (읽기 전용 조회만, 값은 출력하지 않는다):
+- 같은 이름의 environment가 있는지 `gh api repos/<owner>/<repo>/environments/dev-lambda`로 본다. 있으면 보호 규칙과 배포 브랜치 정책을 읽고, 다르면 적용을 멈춘다. 없으면 만든다. 기존 environment는 지우거나 덮어쓰지 않는다.
+- 변수는 `gh api repos/<owner>/<repo>/actions/variables`로 목록만 보고, 같은 이름이 있으면 값을 바꾸지 않는다(값이 맞는지만 확인).
+- 전환이 끝날 때까지 옛 환경(`dev-lambda-document-hub`, `dev-lambda-finance`, `dev-lambda-carelog`, `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`)은 지우지 않는다. 되돌리기에 필요하다.
+
+멈출 수 있는 구간:
+- 역할 신뢰 적용 뒤 ~ 호출 고정 버전 변경 전: 옛 고정 버전(ffa9bed3) 호출은 `dev-lambda-<제품>`으로 인증하므로 배포·되돌리기가 실패한다(닫힌 실패).
+- 호출 고정 버전 변경 뒤 ~ 역할 적용 전: 새 고정 버전 호출이 `dev-lambda`로 인증하지 못해 실패한다.
+- 문서 허브 배포와 되돌리기는 이 두 구간에서 실패할 수 있으므로, Product 시험 기간과 겹치지 않게 같은 시간대에 끝낸다.
+
+예전 방식으로 되돌리는 순서 (옛 환경과 옛 역할 신뢰가 남아 있어야 한다):
+1. 스위치(`DEV_LAMBDA_RELEASE_ENABLED`)를 끈다.
+2. 역할 신뢰를 옛 값(`environment:dev-lambda-<제품>`)으로 되돌리는 적용을 한다. 옛 커밋 기준 Plan을 다시 만들고 승인을 받는다.
+3. 같은 시간대에 호출 고정 버전을 ffa9bed3으로 되돌린다.
+4. 옛 environment와 보호 설정이 그대로 있는지 확인한다.
+5. 배포와 되돌리기를 시험 1회 한다.
+옛 environment가 없으면 2단계 뒤 인증이 실패한다. 그래서 옛 environment는 되돌리기 가능 기간 동안 남겨 둔다.
+
+되돌리기: 호출 고정 버전을 옛 커밋으로 되돌리면 옛 환경 이름을 쓰므로, 위 순서대로 역할 신뢰도 함께 되돌려야 한다.
