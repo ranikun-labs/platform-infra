@@ -169,10 +169,19 @@
 
 - 대상: Core 컨테이너의 `PLATFORM_IDENTITY_REDIS_PASSWORD` 하나. 옛 값은 Secrets Manager `ranikun/dev/shared-identity/redis`의 password 항목이다. 새 위치는 SSM `/ranikun/dev/shared/redis/password`다. 다른 키와 옛 읽기 권한은 그대로다(`core-redis-ssm.tf`).
 - 스위치: platform 루트의 `core_redis_from_ssm_enabled`(기본 false). 켜려면 `core_execution_ssm_enabled = true`가 먼저 켜져 있어야 하고, `core_runtime.secrets`에 이 키가 있어야 한다. 아니면 계획 단계에서 거부된다. `dev-pinned.tfvars`에는 이 PR에서 켜지 않는다.
+- 권한 스위치와 Redis 스위치는 PR을 나눈다. 이 절의 순서는 권한 전환 뒤 읽기 시험이라는 한 줄로 요약한다.
 - 순서:
-  1. 값 복사: 기존 복사 도구로 값 1개를 옮긴다(값은 출력하지 않는다. Owner 승인된 일회성 작업).
+  1. 값 복사: 기존 복사 도구로 password 항목의 값만 옮기고 원본과 비교해 같은지 확인한다. JSON 전체는 옮기지 않는다. 값은 출력하지 않는다(Owner 승인된 일회성 작업).
   2. 실행 역할 권한: `core_execution_ssm_enabled = true`를 적용한다. 상한과 실행 정책 변경 2건이다. 상한은 이미 적용돼 있다는 보고가 있으나 적용 상태는 계획으로 다시 확인한다.
   3. 시험 작업 1회: 파라미터를 읽을 수 있는지 확인한다.
-  4. 스위치: `core_redis_from_ssm_enabled = true`를 Owner 승인 PR로 넣는다. 기대 변경은 Core 기준 작업 정의 교체 1건(추가 1, 삭제 1로 표시, skip_destroy로 옛 리비전은 AWS에 남는다).
-  5. 배포: 실행 중인 서비스는 새 기준 리비전을 쓰지 않는다. Core 릴리스(`dev-ecs-release`)가 새 기준 리비전을 복사해 서비스에 올려야 적용된다. 이 배포는 DB 마이그레이션 게이트(`migration_path_regex`, `DB_APPLIED_SHA`)에 막혀 있다. V4~V6 DB 변경이 `DB_APPLIED_SHA`로 확인되기 전에는 배포가 `blocked_migration`으로 건너뛰어진다. 이 게이트는 Terraform 계획·적용과 값 복사를 막지 않는다.
-- 되돌리기: 스위치를 `false`로 적용하면 옛 참조 기준 리비전이 새로 만들어진다. 그 뒤 Core를 릴리스해야 실행 중인 서비스가 옛 참조로 돌아간다. 실행 역할 권한 스위치는 SSM 참조 리비전이 쓰이는 동안 끄지 않는다. 옛 비밀은 Core·Carelog·Gateway 소비자를 모두 옮기고 관찰한 뒤에만 별도 Owner 승인으로 지운다.
+  4. 스위치: `core_redis_from_ssm_enabled = true`를 Owner 승인 PR로 넣는다. 기대 계획은 Core 기준 작업 정의 교체 1건(추가 1, 삭제 1로 표시, skip_destroy로 옛 리비전은 AWS에 남는다). 출력 `core_container_secrets`와 `core_baseline_task_definition_arn`도 바뀐 것으로 보인다. 그 밖의 변경이 있으면 멈춘다.
+  5. 배포: 배포 직전 Core가 쓰던 작업 정의 리비전을 기록한다. 실행 중인 서비스는 새 기준 리비전을 쓰지 않는다. Core 릴리스(`dev-ecs-release`)가 새 기준 리비전을 복사해 서비스에 올린 뒤에만 적용된다.
+     - `registered`는 완료가 아니다. 서비스를 깨워 새 리비전이 기동하고, 헬스가 통과하고, Redis를 쓰는 로그인까지 확인해야 완료다.
+     - 스위치 적용 뒤에는 다음 Core 배포가 무엇이든 SSM 참조를 내보낸다.
+     - DB 마이그레이션 게이트: 마이그레이션 경로(`migration_path_regex`)가 `DB_APPLIED_SHA`와 테스트 SHA 사이에서 바뀌었으면 배포는 건너뛰어진다(`deploy_mode=skipped`). 실행은 'Core DEV 배포 안 됨 (DB 변경 대기)' 작업에서 실패로 표시된다. 이 게이트는 Terraform 계획·적용과 값 복사를 막지 않는다. V4~V6 DB 변경이 `DB_APPLIED_SHA`로 확인되기 전에는 Core 배포가 이 상태로 남는다.
+- 되돌리기:
+  - 기동이 실패하면 Owner 승인 뒤 서비스를 배포 직전에 기록한 작업 정의 리비전으로 먼저 되돌린다.
+  - 이어서 스위치를 `false`로 적용해 기준 정의도 되돌린다. 기준 정의를 되돌리지 않으면 다음 배포가 다시 SSM 참조를 쓴다.
+  - 꺼진 상태의 배포는 자동으로 되돌리지 않는다.
+  - 실행 역할 권한 스위치는 SSM 참조 리비전이 쓰이는 동안 끄지 않는다.
+- 옛 비밀: 모든 소비자(Core, Carelog, Gateway)를 옮기고 관찰하기 전에는 비밀번호를 교체하지 않는다. 옛 비밀 삭제는 별도 Owner 승인이다.
