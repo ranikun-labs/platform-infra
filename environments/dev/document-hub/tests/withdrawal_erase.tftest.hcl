@@ -185,7 +185,7 @@ run "erase_enabled_preview_schedule_off" {
     error_message = "Schedule off: three alarms (errors, at-risk, mass-withdrawal), no schedule, no completed alarm."
   }
   assert {
-    condition     = output.withdrawal_erase_summary.alarms["mass-withdrawal"].threshold == 10 && output.withdrawal_erase_summary.alarms["mass-withdrawal"].operator == "GreaterThanThreshold"
+    condition     = output.withdrawal_erase_summary.alarms["mass-withdrawal"].threshold == 10 && output.withdrawal_erase_summary.alarms["mass-withdrawal"].operator == "GreaterThanThreshold" && output.withdrawal_erase_summary.alarms["mass-withdrawal"].evaluation_periods == 23 && output.withdrawal_erase_summary.alarms["at-risk"].evaluation_periods == 23
     error_message = "Mass withdrawal alarm: more than 10 in 24 hours."
   }
   assert {
@@ -240,6 +240,7 @@ run "erase_execute_changes_only_the_mode" {
   variables {
     withdrawal_erase_enabled                   = true
     withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = "OWNER-APPROVAL-1"
     withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
     withdrawal_erase_package_s3_bucket         = "artifact-bucket"
     withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
@@ -254,5 +255,92 @@ run "erase_execute_changes_only_the_mode" {
   assert {
     condition     = output.withdrawal_erase_summary.alarms == run.erase_enabled_preview_schedule_off.withdrawal_erase_summary.alarms && output.withdrawal_erase_summary.function_name == run.erase_enabled_preview_schedule_off.withdrawal_erase_summary.function_name && output.withdrawal_erase_summary.role_boundary == run.erase_enabled_preview_schedule_off.withdrawal_erase_summary.role_boundary
     error_message = "Execute must not change any resource name compared with preview: that is the zero add, zero delete check."
+  }
+}
+
+# ---- M8: execute needs an approval number; include_late needs execute and its own approval number.
+run "execute_without_approval_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = null
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_execute_approval_id]
+}
+
+run "include_late_without_its_own_approval_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = "OWNER-APPROVAL-1"
+    withdrawal_erase_include_late              = true
+    withdrawal_erase_include_late_approval_id  = null
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_include_late_approval_id]
+}
+
+run "include_late_with_the_execute_number_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = "OWNER-APPROVAL-1"
+    withdrawal_erase_include_late              = true
+    withdrawal_erase_include_late_approval_id  = "OWNER-APPROVAL-1"
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_include_late_approval_id]
+}
+
+run "include_late_in_preview_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "preview"
+    withdrawal_erase_include_late              = true
+    withdrawal_erase_include_late_approval_id  = "OWNER-APPROVAL-2"
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_include_late_approval_id]
+}
+
+run "include_late_with_own_approval_passes" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = "OWNER-APPROVAL-1"
+    withdrawal_erase_include_late              = true
+    withdrawal_erase_include_late_approval_id  = "OWNER-APPROVAL-2"
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+
+  assert {
+    condition     = output.withdrawal_erase_summary.environment["DEV_AI_HUB_ERASE_INCLUDE_LATE"] == "true" && output.withdrawal_erase_summary.environment["DEV_AI_HUB_ERASE_MODE"] == "execute"
+    error_message = "Late erase and execute must both show in the environment when both approvals are given."
   }
 }

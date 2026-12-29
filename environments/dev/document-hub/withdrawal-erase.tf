@@ -4,8 +4,11 @@
 # Switches:
 #   withdrawal_erase_enabled            true: the function, role, log group, alarms. Needs document_hub_enabled and an alert topic.
 #   withdrawal_erase_schedule_enabled   true (needs the first): the daily run at 11:00 UTC. Off = run by hand only.
-#   withdrawal_erase_mode               preview (default) reports only. execute deletes. Switching it changes one environment variable.
-#   withdrawal_erase_include_late       false (default). True also erases accounts already past the deadline.
+#   withdrawal_erase_mode               preview (default) reports only. execute deletes withdrawn accounts' document-hub rows (ACCT#, RL#).
+#                                       Sign-up data, the account-status row and other products' data are never deleted. Execute needs
+#                                       withdrawal_erase_execute_approval_id (the Owner's approval number). Switching only changes one environment variable.
+#   withdrawal_erase_include_late       false (default). True also erases accounts already past the deadline. Needs execute mode and a
+#                                       separate withdrawal_erase_include_late_approval_id that differs from the execute approval.
 # Not here, on purpose: the two permissions ceilings (release-boundaries, environments/dev/release-boundaries/withdrawal-erase-boundary.tf),
 # the alert topic (alarm_topic_arns above), the hub table (document-hub root), the account-status table (environments/dev/platform).
 
@@ -42,6 +45,26 @@ variable "withdrawal_erase_mode" {
   validation {
     condition     = contains(["preview", "execute"], var.withdrawal_erase_mode)
     error_message = "withdrawal_erase_mode must be preview or execute."
+  }
+}
+
+variable "withdrawal_erase_execute_approval_id" {
+  description = "RPL-633: the Owner's approval number for execute mode. Required when withdrawal_erase_mode is execute. Not a secret."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.withdrawal_erase_mode == "preview" || (var.withdrawal_erase_execute_approval_id == null ? false : length(trimspace(var.withdrawal_erase_execute_approval_id)) > 0)
+    error_message = "execute mode needs withdrawal_erase_execute_approval_id (the Owner's approval number)."
+  }
+}
+
+variable "withdrawal_erase_include_late_approval_id" {
+  description = "RPL-633: a separate Owner approval number for including late accounts. Needed only when withdrawal_erase_include_late is true."
+  type        = string
+  default     = null
+  validation {
+    condition     = !var.withdrawal_erase_include_late || (var.withdrawal_erase_mode == "execute" && var.withdrawal_erase_include_late_approval_id != null && var.withdrawal_erase_include_late_approval_id != var.withdrawal_erase_execute_approval_id)
+    error_message = "include_late needs execute mode and its own withdrawal_erase_include_late_approval_id, different from the execute approval number."
   }
 }
 
