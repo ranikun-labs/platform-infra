@@ -88,7 +88,10 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 | 함수 상태 읽기 | `lambda:GetFunction`, `lambda:GetFunctionConfiguration` | 제품 함수 ARN (버전·alias 한정자 포함) |
 | 코드 갱신 | `lambda:UpdateFunctionCode` | 제품 함수 ARN |
 | 게시 | `lambda:PublishVersion` | 제품 함수 ARN |
-| alias 읽기·전환 | `lambda:GetAlias`, `lambda:UpdateAlias` | 제품 함수 ARN의 alias `live` |
+| alias 읽기·전환 | `lambda:GetAlias`, `lambda:UpdateAlias` | 제품 함수 ARN의 alias `live` (문서 허브는 `web`·`mcp`와 함수 ARN) |
+
+RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Name으로 받고, AWS는 이 권한을 함수 ARN으로 판정한다. 별칭 ARN만 허용하면 배포와 되돌리기가 모두 거절된다. 그래서 문서 허브만 함수 ARN을 더했다(별칭 ARN은 그대로 둔다). 다른 제품은 바뀌지 않는다.
+한계: identity·OAuth·MCP도 같은 문제가 있다. 이들의 함수에 같은 권한을 주면 다른 별칭까지 옮길 수 있으므로(identity 함수에는 document-hub 별칭이 있다, 12.7절), 열기 전에 각각 따로 해결해야 한다.
 | 아티팩트 쓰기 | `s3:PutObject` | `arn:aws:s3:::<버킷>/dev-lambda/<제품>/*` |
 | 아티팩트 존재 확인 | `s3:ListBucket`, 조건 `s3:prefix` = `dev-lambda/<제품>/*` | `arn:aws:s3:::<버킷>` (목록 권한이 없으면 없는 키가 403으로 나와 첫 업로드가 실패한다. 삭제 권한은 아니다) |
 | SSE-KMS 버킷이면 | `kms:Decrypt`, `kms:GenerateDataKey`, 조건 `kms:ViaService` = `s3.<리전>.amazonaws.com` | 버킷 키 ARN (고정) |
