@@ -552,7 +552,7 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 3. 역할 신뢰를 되돌린다. 이 적용은 켜진 모든 제품의 역할 신뢰를 함께 되돌린다. 한 제품만 되돌릴 수 없다. 1~2단계와 4~7단계를 켜진 모든 제품과 그 호출 저장소에 똑같이 한다. 역할 코드는 `295abe152843919ba0a02785b2a673736131fda2`(PR 231 병합 직전 dev 커밋)를 쓰고, `job_workflow_ref` 값만 `ffa9bed34fe34138038c3175a44ca75629a4c92f`(ffa9bed3) 커밋으로 넣는다. `ffa9bed3` 코드로 계획하면 문서 허브 별칭 권한이 빠지므로 쓰지 않는다. 계획에 신뢰 정책 말고 다른 변경이 있으면 멈춘다. 계획을 만든 뒤 승인을 받는다.
 4. 호출 저장소의 고정 버전을 `ffa9bed3`으로 되돌린다(3단계와 같은 시간대).
 5. 옛 환경 `dev-lambda-<제품>`에 `DEV_LAMBDA_RELEASER_ROLE_ARN` 환경 변수가 있는지 이름만 확인한다. 문서 허브는 환경 `dev-lambda-document-hub`의 환경 변수다: `gh api --paginate 'repos/<owner>/<repo>/environments/dev-lambda-document-hub/variables?per_page=30' --jq '.variables[].name'`. 저장소 변수로 새로 만들지 않는다. 없으면 멈춘다. 값은 출력하지 않는다.
-6. Owner 결정으로 스위치를 다시 켠다. 문서 허브는 `DEV_LAMBDA_RELEASE_DOCUMENT_HUB_ENABLED`도 켠다. 켜기 직전에 2단계 확인을 한 번 더 한다.
+6. Owner 결정으로 스위치(`DEV_LAMBDA_RELEASE_ENABLED`)를 다시 켠다. 문서 허브 전용 스위치는 없다(platform-services PR 260 병합 뒤 유효). 켜기 직전에 2단계 확인을 한 번 더 한다.
 7. 배포와 되돌리기를 시험 1회 한다.
 옛 environment는 되돌리기 가능 기간 동안 남겨 둔다.
 
