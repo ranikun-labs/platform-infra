@@ -10,7 +10,8 @@ locals {
   bucket_arn    = "arn:aws:s3:::${local.bucket_name}"
   oidc_provider = "arn:aws:iam::${var.aws_account_id}:oidc-provider/token.actions.githubusercontent.com"
 
-  # Caller repository name per product (PR 172 lib.sh ALLOWED_REPO). Owner is ranikun-labs. Environment: dev-lambda-<product>.
+  # Caller repository name per product (PR 172 lib.sh ALLOWED_REPO). Owner is ranikun-labs.
+  # RPL-647 C안: every product calls the release workflow from the ONE shared environment `dev-lambda` of its repository.
   repo_name = {
     identity     = "platform-services"
     devai-oauth  = "oh-my-ai"
@@ -149,8 +150,8 @@ resource "aws_iam_role" "release" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud"                 = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub"                 = "repo:ranikun-labs@${try(var.github_ids[each.key].owner_id, "")}/${local.repo_name[each.key]}@${try(var.github_ids[each.key].repo_id, "")}:environment:dev-lambda-${each.key}"
-          "token.actions.githubusercontent.com:job_workflow_ref"    = var.job_workflow_ref
+          "token.actions.githubusercontent.com:sub"                 = "repo:ranikun-labs@${try(var.github_ids[each.key].owner_id, "")}/${local.repo_name[each.key]}@${try(var.github_ids[each.key].repo_id, "")}:environment:dev-lambda"
+          "token.actions.githubusercontent.com:job_workflow_ref"    = lookup(var.job_workflow_ref_by_product, each.key, var.job_workflow_ref)
           "token.actions.githubusercontent.com:repository"          = "ranikun-labs/${local.repo_name[each.key]}"
           "token.actions.githubusercontent.com:repository_id"       = try(var.github_ids[each.key].repo_id, "")
           "token.actions.githubusercontent.com:repository_owner_id" = try(var.github_ids[each.key].owner_id, "")
@@ -170,8 +171,8 @@ resource "aws_iam_role" "release" {
       error_message = "github_ids needs this product's numeric owner_id and repo_id. Without them the subject cannot be pinned and the role is not enabled."
     }
     precondition {
-      condition     = var.job_workflow_ref != null
-      error_message = "job_workflow_ref is required to enable a release role. It is pinned to a 40-character commit SHA and left empty by default."
+      condition     = lookup(var.job_workflow_ref_by_product, each.key, var.job_workflow_ref) != null
+      error_message = "job_workflow_ref (or this product's job_workflow_ref_by_product entry) is required to enable a release role. It is pinned to a 40-character commit SHA and left empty by default."
     }
     precondition {
       condition     = !contains(local.route_products, each.key) || (try(var.route_targets[each.key].api_id, "") != "" && length(try(var.route_targets[each.key].integration_ids, [])) > 0)

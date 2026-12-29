@@ -46,6 +46,21 @@ variable "job_workflow_ref" {
   }
 }
 
+# RPL-647 (C안): optional per-product override of job_workflow_ref. Raising the reusable workflow for one function must not
+# change another function's role, so each product may name its own pinned ref. Empty = every product uses job_workflow_ref.
+variable "job_workflow_ref_by_product" {
+  description = "Optional product -> job_workflow_ref override (same format and 40-character SHA rule). Products not listed use job_workflow_ref."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition = alltrue([
+      for v in values(var.job_workflow_ref_by_product) :
+      can(regex("^ranikun-labs/platform-infra/\\.github/workflows/dev-lambda-release\\.yml@[0-9a-f]{40}$", v))
+    ])
+    error_message = "Each job_workflow_ref_by_product value must be ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<40-character lowercase commit SHA>. No branch names or wildcards."
+  }
+}
+
 # The boundary of each role is fixed by name: /dev-boundary/dev-lambda-release-<product>, created by environments/dev/release-boundaries
 # (administrator apply, before this root). It is not a variable, so a role can only ever get its own product's ceiling.
 
