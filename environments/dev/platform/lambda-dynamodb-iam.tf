@@ -32,10 +32,12 @@ variable "lambda_permissions_boundary_arn" {
   }
 }
 
-# RPL-633: the mcp_resource role gets its own ceiling only when this ARN is set (release-boundaries, document_hub_mcp_boundary_enabled).
-# Null keeps the shared dev-platform-lambda ceiling for every role, so the plan stays unchanged while it is off.
+# RPL-633: the mcp_resource role gets its own ceiling while mcp_document_hub_invoke_enabled is on. A direct ARN here wins;
+# null builds the ARN from aws_account_id (local.mcp_dedicated_boundary_arn). Order: apply the dedicated ceiling in release-boundaries
+# (document_hub_mcp_boundary_enabled) FIRST. If this root goes first, the role update fails because the policy does not exist yet.
+# Rollback: turn mcp_document_hub_invoke_enabled off. The role then returns to the shared ceiling.
 variable "mcp_resource_permissions_boundary_arn" {
-  description = "ARN of /dev-boundary/dev-platform-mcp-resource (RPL-633). Null = the mcp_resource role keeps the shared dev-platform-lambda ceiling."
+  description = "ARN of /dev-boundary/dev-platform-mcp-resource (RPL-633). Null = computed from aws_account_id while the invoke switch is on, otherwise the shared dev-platform-lambda ceiling."
   type        = string
   default     = null
   validation {
@@ -45,9 +47,9 @@ variable "mcp_resource_permissions_boundary_arn" {
 }
 
 variable "mcp_document_hub_invoke_enabled" {
-  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default. Needs mcp_resource_permissions_boundary_arn first: the shared dev-platform-lambda ceiling has no lambda:InvokeFunction, so without that ARN the plan fails (precondition)."
+  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). On by default. The role gets the dedicated mcp_resource ceiling (computed from aws_account_id unless mcp_resource_permissions_boundary_arn is given). Off = no invoke and the shared ceiling again."
   type        = bool
-  default     = false
+  default     = true
 }
 
 locals {
@@ -61,6 +63,10 @@ locals {
       Resource = ["arn:aws:lambda:${var.aws_region}:${var.aws_account_id}:function:${local.platform_table_env}-platform-document-hub:mcp"]
     },
   ] : []
+
+  # RPL-633: the mcp_resource ceiling. A direct ARN wins. While the switch is on and no ARN is given, the dedicated ARN is built
+  # from aws_account_id (no account number in code). Off and no ARN: null, so the shared dev-platform-lambda ceiling stays.
+  mcp_dedicated_boundary_arn = var.mcp_resource_permissions_boundary_arn != null ? var.mcp_resource_permissions_boundary_arn : (var.mcp_document_hub_invoke_enabled ? "arn:aws:iam::${var.aws_account_id}:policy/dev-boundary/dev-platform-mcp-resource" : null)
 
   # Function names are placeholders. Naming is not defined in §17, and the Lambda PR must use the same names,
   # because the log group path /aws/lambda/<name> is derived from them (see open questions in the PR).
@@ -287,8 +293,8 @@ resource "aws_iam_role" "u10_lambda" {
   for_each           = local.u10_enabled_functions
   name               = "${each.value}-exec"
   assume_role_policy = local.u10_lambda_assume_role_json
-  # RPL-633: only mcp_resource can switch to its own ceiling. Null keeps the shared one for all roles.
-  permissions_boundary = each.key == "mcp_resource" && var.mcp_resource_permissions_boundary_arn != null ? var.mcp_resource_permissions_boundary_arn : var.lambda_permissions_boundary_arn
+  # RPL-633: only mcp_resource switches to its own ceiling. Null (switch off, no ARN) keeps the shared one for every role.
+  permissions_boundary = each.key == "mcp_resource" && local.mcp_dedicated_boundary_arn != null ? local.mcp_dedicated_boundary_arn : var.lambda_permissions_boundary_arn
   tags                 = var.tags
 
   lifecycle {
@@ -296,10 +302,10 @@ resource "aws_iam_role" "u10_lambda" {
       condition     = var.lambda_permissions_boundary_arn != null
       error_message = "lambda_permissions_boundary_arn is required when an u10_lambda_roles_enabled entry is true."
     }
-    # The document hub invoke is not in the shared ceiling, so mcp_resource must get its own ceiling first.
+    # The invoke grant is not in the shared ceiling. While the switch is on, mcp_resource must not fall back to it.
     precondition {
-      condition     = each.key != "mcp_resource" || !var.mcp_document_hub_invoke_enabled || var.mcp_resource_permissions_boundary_arn != null
-      error_message = "mcp_document_hub_invoke_enabled needs mcp_resource_permissions_boundary_arn: the shared ceiling has no lambda:InvokeFunction."
+      condition     = each.key != "mcp_resource" || !var.mcp_document_hub_invoke_enabled || local.mcp_dedicated_boundary_arn != var.lambda_permissions_boundary_arn
+      error_message = "mcp_document_hub_invoke_enabled needs the dedicated mcp_resource ceiling, not the shared one: the shared ceiling has no lambda:InvokeFunction."
     }
   }
 }
