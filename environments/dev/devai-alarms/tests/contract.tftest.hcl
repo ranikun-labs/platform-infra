@@ -21,7 +21,8 @@ run "default_creates_nothing" {
   assert {
     condition = sum([
       length(aws_sns_topic.alerts), length(aws_sns_topic_policy.alerts), length(aws_sns_topic_subscription.email),
-      length(aws_cloudwatch_metric_alarm.lambda), length(aws_cloudwatch_metric_alarm.api), length(aws_cloudwatch_metric_alarm.ses),
+      length(aws_cloudwatch_metric_alarm.lambda), length(aws_cloudwatch_metric_alarm.lambda_p99),
+      length(aws_cloudwatch_metric_alarm.api), length(aws_cloudwatch_metric_alarm.ses),
       length(aws_cloudwatch_metric_alarm.db_idle_connections),
       length(aws_budgets_budget.monthly), length(data.aws_apigatewayv2_apis.devai),
     ]) == 0
@@ -54,12 +55,12 @@ run "enabled_creates_the_exact_set" {
       "dev-devai-api-mcp-5xx", "dev-devai-api-mcp-requests",
       "dev-devai-api-oauth-5xx", "dev-devai-api-oauth-requests",
       "dev-devai-db-connections-open",
-      "dev-devai-lambda-dev-platform-mcp-resource-errors", "dev-devai-lambda-dev-platform-mcp-resource-throttles",
-      "dev-devai-lambda-dev-platform-oauth-errors", "dev-devai-lambda-dev-platform-oauth-throttles",
+      "dev-devai-lambda-dev-platform-mcp-resource-duration-p99", "dev-devai-lambda-dev-platform-mcp-resource-errors", "dev-devai-lambda-dev-platform-mcp-resource-throttles",
+      "dev-devai-lambda-dev-platform-oauth-duration-p99", "dev-devai-lambda-dev-platform-oauth-errors", "dev-devai-lambda-dev-platform-oauth-throttles",
       "dev-devai-lambda-ranikun-platform-dev-identity-errors", "dev-devai-lambda-ranikun-platform-dev-identity-throttles",
       "dev-devai-ses-bounce-rate", "dev-devai-ses-complaint-rate",
     ])
-    error_message = "The alarm set must be exactly these 15 (6 Lambda, 6 HTTP API, 1 Aurora connections, 2 SES)."
+    error_message = "The alarm set must be exactly these 17 (6 Lambda errors/throttles, 2 Lambda p99 latency (RPL-605), 6 HTTP API, 1 Aurora connections, 2 SES)."
   }
   assert {
     condition = alltrue([for a in aws_cloudwatch_metric_alarm.lambda : (
@@ -106,7 +107,7 @@ run "enabled_creates_the_exact_set" {
     error_message = "The DB alarm must be open connections > 0 in all 72 five-minute windows (6 h), Minimum, with missing data not breaching, on the given cluster."
   }
   assert {
-    condition = alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : (
+    condition = alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.lambda_p99), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : (
       a.actions_enabled && join(",", a.alarm_actions) == aws_sns_topic.alerts[0].arn && join(",", a.ok_actions) == aws_sns_topic.alerts[0].arn
     )])
     error_message = "Every alarm must notify the one topic on alarm and on recovery."
@@ -166,11 +167,53 @@ run "silenced_alarms_stay_but_do_not_notify" {
     aurora_cluster_identifier   = "dev-shared"
   }
   assert {
-    condition = length(output.alarm_names) == 15 && alltrue([
-      for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : !a.actions_enabled
+    condition = length(output.alarm_names) == 17 && alltrue([
+      for a in concat(values(aws_cloudwatch_metric_alarm.lambda), values(aws_cloudwatch_metric_alarm.lambda_p99), values(aws_cloudwatch_metric_alarm.api), values(aws_cloudwatch_metric_alarm.ses), aws_cloudwatch_metric_alarm.db_idle_connections) : !a.actions_enabled
     ])
-    error_message = "Silencing must keep all 15 alarms and turn off their actions."
+    error_message = "Silencing must keep all 17 alarms and turn off their actions."
   }
+}
+
+# RPL-605: the latency alarms are exactly two, for the MCP and OAuth functions, p99 of Duration, 8000 ms, 2 of 3 windows.
+run "latency_alarms_exact_two" {
+  command = plan
+  variables {
+    devai_alarms_enabled        = true
+    monthly_budget_usd          = 30
+    aurora_cluster_identifier   = "dev-shared"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.lambda_p99) == 2 && join(",", sort(keys(aws_cloudwatch_metric_alarm.lambda_p99))) == "dev-platform-mcp-resource-duration-p99,dev-platform-oauth-duration-p99"
+    error_message = "Only the MCP and OAuth functions get a p99 latency alarm (login server and document hub are out of scope)."
+  }
+  assert {
+    condition = alltrue([for a in values(aws_cloudwatch_metric_alarm.lambda_p99) : (
+      a.namespace == "AWS/Lambda" && a.metric_name == "Duration" && a.extended_statistic == "p99" && a.statistic == null
+      && a.period == 300 && a.evaluation_periods == 3 && a.datapoints_to_alarm == 2 && a.threshold == 8000
+      && a.comparison_operator == "GreaterThanOrEqualToThreshold" && a.treat_missing_data == "notBreaching"
+      && join(",", keys(a.dimensions)) == "FunctionName"
+    )])
+    error_message = "The p99 alarm must use Duration, extended statistic p99, 5-minute windows, 2 of 3, 8000 ms, missing data not breaching."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.lambda_p99["dev-platform-mcp-resource-duration-p99"].dimensions["FunctionName"] == "dev-platform-mcp-resource" && aws_cloudwatch_metric_alarm.lambda_p99["dev-platform-oauth-duration-p99"].dimensions["FunctionName"] == "dev-platform-oauth"
+    error_message = "Each p99 alarm must point at its own function name."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.lambda_p99["dev-platform-mcp-resource-duration-p99"].alarm_name == "dev-devai-lambda-dev-platform-mcp-resource-duration-p99" && aws_cloudwatch_metric_alarm.lambda_p99["dev-platform-oauth-duration-p99"].alarm_name == "dev-devai-lambda-dev-platform-oauth-duration-p99"
+    error_message = "The p99 alarm names must follow the existing dev-devai-lambda-<function>-<suffix> pattern."
+  }
+}
+
+run "latency_threshold_out_of_range_is_rejected" {
+  command = plan
+  variables {
+    devai_alarms_enabled             = true
+    monthly_budget_usd               = 30
+    aurora_cluster_identifier        = "dev-shared"
+    lambda_duration_p99_threshold_ms = 500
+  }
+  expect_failures = [var.lambda_duration_p99_threshold_ms]
 }
 
 run "optional_email_subscription" {

@@ -85,6 +85,19 @@ variable "lambda_throttles_threshold" {
   }
 }
 
+# RPL-605: p99 latency for the two public OAuth and MCP functions only. 8000 ms is 80% of their 10 s timeout.
+# Cost: one standard alarm is about 0.10 USD per month at the public list price (region price not checked here).
+# Limits: with little traffic a 5-minute window holds a few samples, so p99 is close to the maximum of those samples.
+variable "lambda_duration_p99_threshold_ms" {
+  description = "Duration p99 in ms over 5 minutes, alarm when at least 2 of the last 3 windows reach it (MCP and OAuth only, RPL-605)."
+  type        = number
+  default     = 8000
+  validation {
+    condition     = var.lambda_duration_p99_threshold_ms >= 1000 && var.lambda_duration_p99_threshold_ms <= 10000
+    error_message = "lambda_duration_p99_threshold_ms must be between 1000 and 10000 (ms)."
+  }
+}
+
 variable "api_5xx_threshold" {
   description = "HTTP API 5xx responses in 5 minutes. Slightly above the Lambda error threshold because one user retrying can produce a few."
   type        = number

@@ -27,6 +27,12 @@ locals {
     }
   ]...)
 
+  # RPL-605: latency alarms for the public OAuth and MCP functions only (not the login server or the document hub).
+  lambda_p99_alarms = var.devai_alarms_enabled ? {
+    "dev-platform-mcp-resource-duration-p99" = { function = "dev-platform-mcp-resource", threshold = var.lambda_duration_p99_threshold_ms }
+    "dev-platform-oauth-duration-p99"        = { function = "dev-platform-oauth", threshold = var.lambda_duration_p99_threshold_ms }
+  } : {}
+
   # Requests need two periods in a row so a short burst does not alert. 4xx has no alarm of its own: unauthenticated MCP
   # calls answer 401 by design, and a flood of 4xx also raises Count.
   api_alarms = merge([
@@ -136,6 +142,29 @@ resource "aws_cloudwatch_metric_alarm" "lambda" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = each.value.threshold
   treat_missing_data  = "notBreaching" # No calls means no data. That is normal, not a failure.
+  actions_enabled     = var.alarm_notifications_enabled
+  alarm_actions       = local.topic_arns
+  ok_actions          = local.topic_arns
+}
+
+# RPL-605: p99 Duration for the public OAuth and MCP functions. Lambda has no Duration statistic in the 'Sum' form above,
+# so this uses an extended statistic. Two of three 5-minute windows must reach the threshold (a single slow call does not alert).
+# Missing data is normal (no calls). The login server and the document hub are out of scope for this alarm.
+resource "aws_cloudwatch_metric_alarm" "lambda_p99" {
+  for_each = local.lambda_p99_alarms
+
+  alarm_name          = "dev-devai-lambda-${each.key}"
+  alarm_description   = "Lambda ${each.value.function} Duration p99. See docs/runbooks/dev-devai-alarms.md."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Duration"
+  dimensions          = { FunctionName = each.value.function }
+  extended_statistic  = "p99"
+  period              = 300
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = each.value.threshold
+  treat_missing_data  = "notBreaching"
   actions_enabled     = var.alarm_notifications_enabled
   alarm_actions       = local.topic_arns
   ok_actions          = local.topic_arns
