@@ -15,7 +15,7 @@
 - 환경 변수 이름(`DEV_AI_HUB_ERASE_START_HOURS`, `DEV_AI_HUB_ERASE_DEADLINE_HOURS`, `DEV_AI_HUB_ERASE_BATCH_SIZE`)과 실행 스위치(`DEV_AI_WITHDRAWAL_HUB_ERASE_MODE=EXECUTE_V1`)는 platform-services PR 256 도구 코드와 같다. 거절 코드는 CONFIG_NOT_INTEGER, DEADLINE_OUT_OF_RANGE, START_NOT_CONTRACT_VALUE, CAP_OUT_OF_RANGE다.
 - 4번 모두 실패하면 기한을 넘긴다. 그래서 §9의 하루 1회·2회 비교를 Owner가 본다.
 
-삭제 도구는 platform-services의 `dev_ai_withdrawal_hub_erase.py`다. 아직 고정 커밋에 없다. ZIP을 만들기 전에 확인한다.
+삭제 도구는 platform-services의 `dev_ai_withdrawal_hub_erase.py`다. platform-services PR 256이 dev에 병합됐다(dev 5948e7c14cf076ffbee8f212d7f095232643bd5e). 재생성 ZIP 해시가 검수값과 일치했다. S3 업로드 전에 해시를 다시 확인한다.
 
 구성:
 - 함수 `dev-platform-withdrawal-hub-erase` (Python 3.13, 256 MB, 900 초, 동시 실행 1, 비동기·일정 재시도 0, 로그 60일).
@@ -85,7 +85,7 @@
 | 백로그 (`backlog`, 지표 WithdrawalHubEraseBacklog) | 한 번 실행 상한(10)을 넘는 계정이 남았다 | 같은 날 수동 실행을 추가한다 (§6). 원래 대량 탈퇴 지표는 도구가 내지 않아 대체했다. |
 | 설정 거부 (`config-rejected`, 지표 WithdrawalHubEraseConfigRejected) | 시작·기한·1회 계정 수 값이 도구 규칙에 맞지 않다 | 값을 고친 뒤 다시 적용한다. |
 | 하트비트 없음 (`heartbeat`, 지표 WithdrawalHubEraseHeartbeat) | 26시간 동안 완료 신호가 없다. 데이터가 없는 것도 이상으로 본다 | 일정과 함수 상태를 확인한다. 지표 이름 오타도 이 경보로 드러난다. |
-| 실패 (`failed`, 지표 WithdrawalHubEraseFailed) | 계정 지우기가 끝나지 않은 실행이 있다 | 로그에서 실패한 계정과 원인을 확인하고 고친다. 자동 실행은 계속된다. |
+| 실패 (`failed`, 지표 WithdrawalHubEraseFailed) | 계정 지우기가 끝나지 않은 실행이 있다 | 실패 개수와 결과 코드를 확인하고 원인을 고친다. 자동 실행은 계속된다. |
 | 읽기 불가 (`unreadable`, 지표 WithdrawalHubEraseUnreadable) | 상태 표나 허브 표의 행을 읽지 못했다 | 표 권한과 행 형식을 확인한다. 그 계정은 건너뛰고 다음 날 다시 본다. |
 
 경보 평가 창: 기한 임박은 1시간 창 12개 중 1개 이상, 기한 초과는 1개 중 1개, 백로그는 12개 중 1개 이상(10 초과), 하트비트는 26시간 동안 신호가 없으면 울린다. 매일 다시 울리는 것은 설계상 기대이며 AWS에서 미확인이다. OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.

@@ -1,6 +1,7 @@
 # DEV 탈퇴 계정 문서 기한 확인 실행서 (RPL-633)
 
-탈퇴한 계정의 문서가 7일 안에 지워졌는지 매일 한 번 확인하고, 기한을 넘기거나 확인하지 못한 계정이 있으면 경보를 보낸다.
+탈퇴한 계정의 문서가 5일(120시간) 안에 지워졌는지 매일 한 번 확인하고, 기한을 넘기거나 확인하지 못한 계정이 있으면 경보를 보낸다.
+새 도구와 경보 문구의 AWS 반영은 별도 적용이다. 반영 전까지 운영 중인 함수는 7일 기준이다.
 확인 도구는 읽기만 한다. 지우거나 고치지 않는다. 지워야 할 계정은 계정 삭제 실행서(platform-services 저장소의 `docs/runbooks/dev-ai-account-erasure.md`, 이 저장소에는 없다)의 절차로 사람이 처리한다.
 
 - 코드: `environments/dev/document-hub/withdrawal-check.tf`(스위치·입력), `modules/withdrawal-check/`(역할·함수·일정·경보)
@@ -56,7 +57,7 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 |---|---|---|
 | `dev-devai-withdrawal-check-errors` | 함수 오류(충돌·시간 초과·확인 미완료 11, 설정 2) | 로그에서 `RuntimeError` 코드만 확인한다(`CHECK_FAILED`, `TABLE_NOT_ALLOWED` 등). 권한 거부면 경계·정책을 본다. 같은 실패를 손으로 두 번 다시 돌리지 않는다. |
 | `dev-devai-withdrawal-check-completed-missing` | 최근 26시간 동안 Completed 없음(실행 안 됨, 중간 실패, 시간 초과) | 일정·Errors 경보를 본다. 원인을 고치기 전에는 확인 결과가 없다고 본다. |
-| `dev-devai-withdrawal-check-overdue` | 7일 기한을 넘긴 탈퇴 계정 있음 | 건수만 보고 Owner에게 알린다. 계정 삭제 실행서로 처리한다. 이 도구는 지우지 않는다. |
+| `dev-devai-withdrawal-check-overdue` | 5일(120시간) 기한을 넘긴 탈퇴 계정 있음 | 건수만 보고 Owner에게 알린다. 계정 삭제 실행서로 처리한다. 이 도구는 지우지 않는다. |
 | `dev-devai-withdrawal-check-unreadable` | 확인하지 못한 탈퇴 계정 있음 | 0건으로 세지 않는다. 원인(허브 행 모양, 상태 값, 시간 부족)을 로그의 건수로 좁힌다. |
 | `dev-devai-withdrawal-check-due-soon` (정보) | 하루 안에 기한이 오는 계정 | 조치 없음. 다음 날 overdue가 되는지 본다. |
 
@@ -134,6 +135,6 @@ aws lambda invoke --function-name dev-platform-withdrawal-check --payload '{}' r
 ## 9. 결정과 알려진 한계
 
 - 결정(확정): 종료 코드 10(기한 넘긴 계정 있음)은 Lambda 실패로 올리지 않는다. 호출은 성공이고 Overdue 경보가 잡는다. 실패로 올리면 Errors 경보와 섞여 원인 구분이 어렵다.
-- 기한 판정 자체(7일, 닫힘 표시 등)는 도구 쪽 계약이다. 이 실행서는 법률 확인 전 잠정값을 바꾸지 않는다.
+- 기한 판정 자체(5일 = 120시간, 닫힘 표시 등)는 도구 쪽 계약이다. 이 실행서는 법률 확인 전 잠정값을 바꾸지 않는다.
 - 경계 역할과 ZIP 빌드는 이 PR 밖이다. 켜기 전에 준비 표의 항목을 채운다.
 - 자동 재시도 0이므로 일시 실패는 다음 날에야 다시 확인된다. Errors 경보가 울리면 손 실행으로 한 번 다시 확인할 수 있다(횟수 제한: 하루 한 번).
