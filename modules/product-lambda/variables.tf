@@ -94,9 +94,21 @@ variable "timeout_seconds" {
 }
 
 variable "snap_start" {
-  description = "SnapStart is off by default: the snapshot can keep secrets loaded at init. Turn on only after an Owner review."
+  description = "SnapStart is on by default for the Java runtimes this module accepts (Owner direction, RPL-647). Turn it off only with snap_start_disabled_reason."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+}
+
+variable "snap_start_disabled_reason" {
+  description = "Required and non-blank when snap_start is false: a short reason (for example, init-time secret reads or DB connections). Must be null when snap_start is true."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.snap_start ? var.snap_start_disabled_reason == null : try(trimspace(var.snap_start_disabled_reason), "") != ""
+    error_message = "snap_start = true must leave snap_start_disabled_reason null. snap_start = false needs a non-blank reason."
+  }
 }
 
 variable "alias_version" {

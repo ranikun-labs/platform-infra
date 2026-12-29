@@ -38,7 +38,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 | 실행 시간 | 29초 | HTTP API 통합 제한 30초 안에 둔다 |
 | 메모리 | 1024 MB | RPL-536 측정값 |
 | 패키지 | zip을 S3 경유 | Finance zip 약 72 MB |
-| SnapStart | 꺼짐 | 스냅샷에 초기화 중 적재된 비밀이 남을 수 있다 |
+| SnapStart | 켜짐(Java 기본값). 끄려면 `snap_start_disabled_reason` 필수 | Java는 기본 적용(RPL-647). Finance·Carelog는 초기화 비밀·DB 연결 때문에 끈다(13절) |
 | VPC | 꺼짐(`vpc_subnet_ids` 비어 있음) | NAT를 만들지 않는다 |
 | 경로 | 제품별 접두사(Finance `/finance/`, Carelog `/api/v1/`)로 시작하는 route만. 한 칸짜리 `{name}` 변수만 허용 | `ANY`, `$default`, `{proxy+}`, `*`, `..`, 빈 세그먼트, 끝 슬래시, `internal` 세그먼트 거부 |
 | 호출 권한 | route마다 1개, 그 API의 실행 ARN과 alias로 한정 | `*` principal과 API 전체 권한 없음 |
@@ -78,7 +78,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - 실행 환경 하나는 Hikari 풀 하나(최대 `db_pool_size` 연결)를 쓴다. 실행 환경 수의 상한은 `reserved_concurrency`다. 실제 풀 크기는 앱 설정으로 확인해야 한다(UNKNOWN).
 - API에 스로틀, 접근 로그, CORS 설정은 넣지 않았다. 브라우저 호출이 필요하면 별도 변경이 필요하다.
 - 로그 그룹 보존: 보존 방식은 Owner 미정이다(3절).
-- SnapStart: `snap_start = true`를 막는 승인 장치가 코드에 없다. 켜기 전 Owner 검토는 절차로만 막는다(알려진 한계).
+- SnapStart: 기본 켜짐(RPL-647). 끌 때는 사유 문자열이 필수다. 사유가 사실인지는 코드가 검사하지 않는다(알려진 한계, Owner 검토 절차에 의존).
 - 연결 예산: PostgreSQL이면 `reserved_concurrency × db_pool_size ≤ db_connection_limit`을 plan에서 강제한다(10절). 풀 크기는 입력이고 앱 환경변수로 전달하지만, 앱 설정과 실제로 맞는지는 확인하지 않았다(UNKNOWN). 다른 제품과 ECS의 연결 합계는 보지 않는다.
 - 시험 범위: `terraform test`는 mock provider로 계획 값만 본다. 실제 IAM 평가, 실제 API Gateway 라우팅, 실제 Secrets Manager 조회는 확인하지 않았다.
 
@@ -226,3 +226,30 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - 함수가 IPv6 경로를 쓰려면 서브넷이 듀얼스택이어야 한다. 서브넷 쪽은 `environments/dev/shared`의 네트워크 스위치(런북 `docs/runbooks/dev-ipv6-ssm-path-test.md`)가 맡는다.
 - 되돌리기: 환경 변수 제거와 `ipv6_egress_enabled = false`를 함수 쪽 PR로 먼저 되돌린 뒤, 런북 7절 순서로 네트워크 쪽을 되돌린다.
 - 이번 변경은 적용하지 않았다. AWS 호출, plan 실행 없음. 적용과 Owner 승인은 런북 9절 목록을 따른다.
+
+## 13. SnapStart (RPL-647)
+
+### 13.1 AWS 공식 문서로 확인한 사실
+
+출처: SnapStart 문서(`lambda/latest/dg/snapstart.html`), 동시 실행 문서(`lambda/latest/dg/configuration-concurrency.html`). 확인일 2026-12-29.
+
+- 지원 런타임: Java 11 이상, Python 3.12 이상, .NET 8 이상. 문서의 지원 목록에 없는 관리형 런타임(예: Node.js)은 지원 대상이 아니다.
+- 게시된 버전과 그 버전을 가리키는 별칭에서만 동작한다. `$LATEST`에는 쓸 수 없다.
+- provisioned concurrency, Amazon EFS, Amazon S3 Files, 512 MB 초과 임시 저장소와 함께 쓸 수 없다.
+- 문서는 Java 관리형 런타임에 SnapStart 추가 요금이 없다고 적는다. 같은 문서는 스냅샷 캐시 유지 요금과 복원 요금을 설명하므로, 비용을 판단할 때 두 문장을 함께 본다.
+- 예약 동시 실행을 0으로 두면 호출을 차단한다. 유휴 상태로 바뀌는 것이 아니다(동시 실행 문서).
+
+### 13.2 초기화 규칙
+
+스냅샷에 비밀값, 열린 연결, 난수 상태가 남지 않게 한다. 비밀값은 호출 시점에 읽고, 연결은 복원 뒤 다시 만들고, 난수 시드와 고유 값은 초기화 뒤에 새로 만든다.
+
+### 13.3 모듈과 루트의 동작
+
+- 모듈 기본값은 켜짐이다. 모듈 런타임은 `java17`·`java21`만 받으므로(변수 검증), 이 모듈을 쓰는 함수는 모두 Java다.
+- `snap_start = false`이면 `snap_start_disabled_reason`이 비어 있지 않아야 계획이 통과한다. `snap_start = true`이면 사유를 넣을 수 없다.
+- Finance·Carelog 루트는 꺼짐이고 사유를 기록했다. 두 함수는 아직 만들어지지 않았다는 것이 Main 보고 기준이며, 이 저장소 변경은 AWS를 읽지 않았다.
+- 근거(사유 문자열에 기록, 확인한 파일과 줄):
+  - Finance: `src/lambda/kotlin/labs/ranikun/finance/lambda/StreamLambdaHandler.kt:40-47`(동반 객체 초기화에서 Spring 컨텍스트 생성), `ProtectedValueEnvironmentPostProcessor.kt:40,112`(시작 때 SSM 값 읽기), `src/lambda/resources/application-lambda.yml:11-20`(DB 데이터소스 설정).
+  - Carelog: `carelog-be/src/lambda/java/carelog/carelog/lambda/StreamLambdaHandler.java:33-45`(정적 초기화에서 Spring 컨텍스트 생성), `carelog-be/src/lambda/resources/application-lambda.yml:15,45`(DB 데이터소스와 내부 비밀 설정).
+  - 확인 기준 저장소 상태: finance-harness-be origin/dev, carelog-be origin/dev.
+- 끄는 사유는 사실 검사가 아니다. 사유가 맞는지는 Owner 검토 절차에 남는다.

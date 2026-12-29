@@ -220,7 +220,7 @@ resource "aws_lambda_function" "this" {
   s3_key           = var.artifact_s3_key
   source_code_hash = var.artifact_source_code_hash
 
-  # Off by default: a snapshot can keep secrets loaded during init.
+  # On by default for Java (RPL-647). Off only with snap_start_disabled_reason: a snapshot can keep secrets loaded during init.
   # Off = no block at all. A block with apply_on "None" is reported as a change on every plan (RPL-641).
   dynamic "snap_start" {
     for_each = var.snap_start ? [1] : []
