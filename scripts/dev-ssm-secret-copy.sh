@@ -24,7 +24,7 @@ usage() {
   --region 리전               (기본 ap-northeast-2)
 이름:
   --old  ranikun/dev/...  (Secrets Manager, 앞에 / 없음)
-  --new  /ranikun/dev/(shared|gateway|core|carelog|finance)/...  (SSM)
+  --new  /ranikun/dev/(shared|gateway|core|carelog|finance)/...  또는 정확히 /ranikun/dev/ecs-wake/hmac  (SSM)
 --kms-key-id: 전용 키의 키 ID나 키 ARN(이 계정과 리전). 별칭과 다중 리전 키(mrk-)는 받지 않는다. 빼면 기본 키(alias/aws/ssm)여야 한다.
 --readers-confirmed: 절차서 0단계(읽기 주체 정리 또는 전용 키 적용)를 확인했다는 표시
 USAGE
@@ -144,9 +144,9 @@ done
 
 # 이름 조각 규칙은 environments/dev/*/variables.tf 와 modules/ecs-service/variables.tf 의 SSM 주소 검사와 같다.
 segment='[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*'
-new_pattern="^/ranikun/dev/(shared|gateway|core|carelog|finance)/($segment/)*$segment\$"
+new_pattern="^/ranikun/dev/((shared|gateway|core|carelog|finance)/($segment/)*$segment|ecs-wake/hmac)\$"
 old_pattern="^ranikun/dev/($segment/)*$segment\$"
-[[ $new_name =~ $new_pattern ]] || refuse '--new 이름이 허용 경로 /ranikun/dev/(shared|gateway|core|carelog|finance)/ 아래가 아니다.'
+[[ $new_name =~ $new_pattern ]] || refuse '--new 이름이 허용 경로 /ranikun/dev/(shared|gateway|core|carelog|finance)/ 아래 또는 정확히 /ranikun/dev/ecs-wake/hmac 이 아니다.'
 [[ $old_name =~ $old_pattern ]] || refuse '--old 이름이 ranikun/dev/ 아래의 비밀 이름이 아니다(주소가 아니라 이름을 준다).'
 # 공용 DB 관리자 비밀은 어느 이름으로도 옮기지 않는다. 구분자와 대소문자를 바꾼 이름도 막는다.
 for name in "$old_name" "$new_name"; do

@@ -409,6 +409,13 @@ class DevSsmSecretCopyTest(unittest.TestCase):
                     self.assert_refused(result)
                     self.assertIn("--json-key", result.stderr)
 
+    def test_exact_wake_hmac_name_is_allowed_and_nearby_names_are_refused(self):
+        # RPL-636: the wake Lambda reads exactly this one SSM name. Its neighbours stay refused before any AWS call.
+        self.assert_result(self.run_tool(new="/ranikun/dev/ecs-wake/hmac"), 0, "같음")
+        for new in ("/ranikun/dev/ecs-wake/other", "/ranikun/dev/ecs-wake/hmac/x", "/ranikun/dev/ecs-wake/", "/ranikun/dev/ecs-wake"):
+            with self.subTest(new=new):
+                self.assert_refused(self.run_tool(new=new))
+
     def test_shared_db_admin_is_refused(self):
         for old in ("ranikun/dev/shared-db-admin", "ranikun/dev/shared/db-admin", "ranikun/dev/Shared_DB_Admin"):
             for op in ("copy", "compare"):
