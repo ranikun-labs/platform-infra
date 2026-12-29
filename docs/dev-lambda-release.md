@@ -89,15 +89,15 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 | 코드 갱신 | `lambda:UpdateFunctionCode` | 제품 함수 ARN |
 | 게시 | `lambda:PublishVersion` | 제품 함수 ARN |
 | alias 읽기·전환 | `lambda:GetAlias`, `lambda:UpdateAlias` | 제품 함수 ARN의 alias `live` (문서 허브는 `web`·`mcp`와 함수 ARN) |
-
-RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Name으로 받고, AWS는 이 권한을 함수 ARN으로 판정한다. 별칭 ARN만 허용하면 배포와 되돌리기가 모두 거절된다. 그래서 문서 허브만 함수 ARN을 더했다(별칭 ARN은 그대로 둔다). 다른 제품은 바뀌지 않는다.
-한계: identity·OAuth·MCP도 같은 문제가 있다. 이들의 함수에 같은 권한을 주면 다른 별칭까지 옮길 수 있으므로(identity 함수에는 document-hub 별칭이 있다, 12.7절), 열기 전에 각각 따로 해결해야 한다.
 | 아티팩트 쓰기 | `s3:PutObject` | `arn:aws:s3:::<버킷>/dev-lambda/<제품>/*` |
 | 아티팩트 존재 확인 | `s3:ListBucket`, 조건 `s3:prefix` = `dev-lambda/<제품>/*` | `arn:aws:s3:::<버킷>` (목록 권한이 없으면 없는 키가 403으로 나와 첫 업로드가 실패한다. 삭제 권한은 아니다) |
 | SSE-KMS 버킷이면 | `kms:Decrypt`, `kms:GenerateDataKey`, 조건 `kms:ViaService` = `s3.<리전>.amazonaws.com` | 버킷 키 ARN (고정) |
 | DB 게이트 적용 SHA 읽기(SSM 사용 시) | `ssm:GetParameter` | 적용 SHA 파라미터 ARN 한 개 |
 | 아티팩트 읽기(해시·버전 확인, 코드 갱신이 읽음) | `s3:GetObject`, `s3:GetObjectVersion` | 같은 접두사 |
 | 함수 대기 | `lambda:GetFunction` | 제품 함수 ARN (`wait function-updated-v2`) |
+
+RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Name으로 받는다. AWS 권한 참조 자료는 두 작업의 대상을 함수로 적으므로, 별칭 ARN만 허용하면 거절될 수 있다(실제 AWS에서는 확인하지 않음). 그래서 문서 허브만 함수 ARN을 더했다(별칭 ARN은 그대로 둔다). 다른 제품은 바뀌지 않는다.
+한계: identity·OAuth·MCP도 같은 문제가 있을 수 있다. 이들의 함수에 같은 권한을 주면 다른 별칭까지 옮길 수 있으므로(identity 함수에는 document-hub 별칭이 있다, 12.7절), 열기 전에 각각 따로 해결해야 한다.
 
 - 삭제 권한(`s3:DeleteObject`, `lambda:DeleteFunction` 등)은 주지 않는다. 버킷 목록은 위 접두사 조건으로만 연다.
 - 권한 경계(`dev-boundary`)가 위 작업을 막지 않는지 확인한다.
@@ -167,7 +167,7 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 
 ## 8. 소유권 충돌과 추천 (모듈은 수정하지 않았다)
 
-현재 `modules/product-lambda` 코드:
+이 변경 전 `modules/product-lambda` 코드:
 
 - `aws_lambda_function.this`: `publish = true`, `s3_key = var.artifact_s3_key`, `source_code_hash = var.artifact_source_code_hash`로 코드를 관리한다.
 - `aws_lambda_alias.live`: `function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)`로 alias를 관리한다.
@@ -215,6 +215,7 @@ resource "aws_lambda_alias" "live" {
 ### 8.2 문서 허브 절 (RPL-633, 기본 꺼짐)
 
 - 함수 `dev-platform-document-hub`, 호출 저장소 `ranikun-labs/platform-services`, 별칭 `web` 다음 `mcp`(같은 버전으로 함께 이동).
+- 함수 ARN: `arn:aws:lambda:<리전>:<계정>:function:dev-platform-document-hub`. 별칭 권한 자원에 이 함수 ARN을 더한 것이 이 절의 권한 변경이다(계정 번호는 적지 않는다).
 - 데이터베이스가 없다. `lib.sh`에서 `PRODUCT_HAS_DB=no`로 선언했고, 마이그레이션 입력(`migration_path_regex`, `db_applied_sha*`)이 하나라도 있으면 멈춘다. 빈 값은 "해당 없음"으로 안내하며 `::warning`을 내지 않는다.
 - 두 별칭이 처음부터 다른 버전이면 쓰기 전에 멈춘다. 릴리스 중 두 번째 별칭이 실패하면 이미 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝낸다(`deploy_state=reverted`). 결과를 모르는 별칭(쓰기는 오류였지만 실제로 옮겨졌을 수 있는 별칭)도 되돌리기 대상이다. 다만 이번 실행이 게시한 버전일 때만 되돌리고, 다른 실행이 옮긴 버전은 건드리지 않는다. 마지막에 모든 별칭을 다시 읽어 전부 이전 버전일 때만 `reverted`(exit 1)로 기록한다. 하나라도 다르거나 못 읽으면 별칭별 상태를 출력하고 exit 2로 끝내며 `reverted`를 기록하지 않는다.
 - 되돌리기(`mode=rollback`)는 두 별칭을 같은 게시 버전으로 옮긴다. 시작 버전이 다르면 추측하지 않고 멈춘다.
