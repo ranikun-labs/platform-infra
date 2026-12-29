@@ -249,6 +249,13 @@ resource "aws_lambda_function" "this" {
   depends_on = [aws_cloudwatch_log_group.this, aws_iam_role_policy.logs, aws_iam_role_policy.secrets]
 
   lifecycle {
+    # RPL-647: code belongs to the release tool after the first creation. The first apply uses artifact_s3_key and
+    # artifact_source_code_hash; later plans ignore the code fields, so a plan never puts back an older zip.
+    # Settings (environment, memory, SnapStart, ...) stay Terraform-owned. With publish = true a settings change
+    # publishes a new version, but the live alias does not move: the release tool moves it. $LATEST keeps the code
+    # the release tool uploaded last (not the code in the artifact_* inputs).
+    ignore_changes = [s3_bucket, s3_key, s3_object_version, source_code_hash]
+
     precondition {
       # Every route sits under this product's Gateway-facing prefix (finance /finance/, carelog /api/v1/).
       condition     = alltrue([for k in var.route_keys : startswith(split(" ", k)[1], var.route_path_prefix)])

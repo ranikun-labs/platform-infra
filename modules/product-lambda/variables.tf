@@ -69,7 +69,7 @@ variable "artifact_s3_key" {
 }
 
 variable "artifact_source_code_hash" {
-  description = "Base64 SHA-256 of the zip. Required so a new artifact publishes a new version."
+  description = "Base64 SHA-256 of the zip, used at the first creation only. After that the release tool owns the code (ignore_changes on the function)."
   type        = string
 }
 
