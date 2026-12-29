@@ -17,23 +17,6 @@ locals {
   services           = var.enabled ? var.services : {}
   metric_name        = "GatewayAccessRequests"
   health_metric_name = "GatewayHealthProbeLines"
-
-  # Gateway-absent path (opt-in). The access-log signal above is silent while the Gateway is stopped, so a product
-  # service started alone never reaches ALARM (RPL-201). ECS publishes AWS/ECS CPUUtilization per service only while
-  # that service has running tasks, so SampleCount > 0 means "has running tasks". No extra resource, no Container Insights.
-  gateway_signal_enabled = var.enabled && var.gateway_absent_scale_to_zero
-  product_service_keys   = [for k in sort(keys(local.services)) : k if k != var.gateway_service_key]
-  gateway_absent_queries = local.gateway_signal_enabled ? merge(
-    { gw_samples = local.services[var.gateway_service_key] },
-    { for i, k in local.product_service_keys : "product_${i}" => local.services[k] },
-  ) : {}
-  product_samples_sum = length(local.product_service_keys) > 0 ? join(" + ", [for i, _ in local.product_service_keys : "FILL(product_${i}, 0)"]) : "0"
-
-  # Idle = (Gateway has no tasks and no probe lines AND a product has tasks) OR (access log writes probes and no requests).
-  # The second clause is the original rule with FILL, so a silent access log is still never idle.
-  idle_expression_base           = "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
-  idle_expression_gateway_absent = "IF(((FILL(gw_samples, 0) + FILL(health_probes, 0)) == 0 AND (${local.product_samples_sum}) > 0) OR (FILL(health_probes, 0) > 0 AND FILL(requests, 0) == 0), 1, 0)"
-  idle_expression                = local.gateway_signal_enabled ? local.idle_expression_gateway_absent : local.idle_expression_base
 }
 
 resource "aws_cloudwatch_log_metric_filter" "gateway_access" {
@@ -118,13 +101,9 @@ resource "aws_appautoscaling_policy" "scale_to_zero" {
 # idle_evaluation_minutes consecutive 60-second periods of idle are required before ALARM (all of them must breach).
 # Requires a Gateway container health check that sends an HTTP request to the management port (/actuator/...).
 resource "aws_cloudwatch_metric_alarm" "idle" {
-  count      = var.enabled ? 1 : 0
-  alarm_name = "${var.name_prefix}-idle-scale-to-zero"
-  alarm_description = join("", [
-    "Gateway access log is writing probe lines but no non-health requests for ${var.idle_evaluation_minutes} minutes. Sets DEV services to 0 tasks. Never scales up.",
-    # Only when opted in, so the default description (and plan) stay unchanged.
-    local.gateway_signal_enabled ? " Also idle when the Gateway has no running tasks and a product service still runs for ${var.idle_evaluation_minutes} minutes." : "",
-  ])
+  count               = var.enabled ? 1 : 0
+  alarm_name          = "${var.name_prefix}-idle-scale-to-zero"
+  alarm_description   = "Gateway access log is writing probe lines but no non-health requests for ${var.idle_evaluation_minutes} minutes. Sets DEV services to 0 tasks. Never scales up."
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   # Period below is 60 seconds, so one evaluation period is one minute. Datapoints equal periods: every period must breach.
@@ -158,7 +137,45 @@ resource "aws_cloudwatch_metric_alarm" "idle" {
     }
   }
 
-  # Opt-in only: one AWS/ECS SampleCount query per service that has running tasks (Gateway first, then products).
+  metric_query {
+    id          = "idle"
+    expression  = "IF(health_probes > 0 AND FILL(requests, 0) == 0, 1, 0)"
+    label       = "Gateway idle: access log writing, no non-health requests"
+    return_data = true
+  }
+}
+
+# Gateway-absent path (opt-in, RPL-201). The idle alarm above stays unchanged. It is silent while the Gateway is stopped,
+# so a product service started alone never reaches ALARM. This separate alarm covers that case only.
+# ECS publishes AWS/ECS CPUUtilization per service only while its tasks run, so SampleCount > 0 means "has running tasks".
+locals {
+  gateway_absent_enabled      = var.enabled && var.gateway_absent_scale_to_zero
+  gateway_absent_product_keys = [for k in sort(keys(local.services)) : k if k != var.gateway_service_key]
+  gateway_absent_queries = local.gateway_absent_enabled ? merge(
+    { gw_samples = local.services[var.gateway_service_key] },
+    { for i, k in local.gateway_absent_product_keys : "product_${i}" => local.services[k] },
+  ) : {}
+  gateway_absent_product_sum = length(local.gateway_absent_product_keys) > 0 ? join(" + ", [for i, _ in local.gateway_absent_product_keys : "FILL(product_${i}, 0)"]) : "0"
+  # Idle = no Gateway tasks and no probe lines, while at least one product service has tasks.
+  gateway_absent_expression = "IF((FILL(gw_samples, 0) + FILL(health_probes, 0)) == 0 AND (${local.gateway_absent_product_sum}) > 0, 1, 0)"
+}
+
+# M of N (RPL-201 review). Evaluation periods are idle_evaluation_minutes + 2 and datapoints_to_alarm is
+# idle_evaluation_minutes. The 2 spare periods absorb late-arriving ECS task metrics, which can be missing for a
+# minute or two. Missing data is still notBreaching, so a late or silent metric never counts as idle by itself.
+resource "aws_cloudwatch_metric_alarm" "gateway_absent" {
+  count               = local.gateway_absent_enabled ? 1 : 0
+  alarm_name          = "${var.name_prefix}-gateway-absent-scale-to-zero"
+  alarm_description   = "Gateway has no running tasks and no probe lines while a product service still runs for ${var.idle_evaluation_minutes} of ${var.idle_evaluation_minutes + 2} minutes. Sets services to 0 tasks. Never scales up."
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  evaluation_periods  = var.idle_evaluation_minutes + 2
+  datapoints_to_alarm = var.idle_evaluation_minutes
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = var.alarm_actions_enabled
+  alarm_actions       = [for k in keys(aws_appautoscaling_policy.scale_to_zero) : aws_appautoscaling_policy.scale_to_zero[k].arn]
+  tags                = var.tags
+
   dynamic "metric_query" {
     for_each = local.gateway_absent_queries
     content {
@@ -178,9 +195,20 @@ resource "aws_cloudwatch_metric_alarm" "idle" {
   }
 
   metric_query {
+    id          = "health_probes"
+    return_data = false
+    metric {
+      metric_name = local.health_metric_name
+      namespace   = var.metric_namespace
+      period      = 60
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
     id          = "idle"
-    expression  = local.idle_expression
-    label       = "Gateway idle: access log writing, no non-health requests"
+    expression  = local.gateway_absent_expression
+    label       = "Gateway absent with a running product service"
     return_data = true
   }
 }
