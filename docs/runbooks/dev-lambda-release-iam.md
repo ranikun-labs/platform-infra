@@ -100,7 +100,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 
 ## 8. 적용 뒤 확인 (사람이 실행, 지금은 확인 안 됨)
 
-- **제품별 ID 확인:** 각 호출 저장소에서 `.github/scripts/oidc_claim_diagnostics.py`(platform-infra 체크아웃, 공개 저장소)를 dev 브랜치 job(`id-token: write`)으로 실행한다. 스크립트는 허용 목록의 클레임만 출력하고 토큰은 출력하지 않는다. 출력의 `repository_owner_id`와 `repository_id`를 `github_ids`에 넣는다. `sub`가 `repo:ranikun-labs@<owner_id>/<repo>@<repo_id>:environment:<이름>` 형식인지도 같이 본다. platform-services 값은 아직 확인되지 않았다(UNKNOWN).
+- **제품별 ID 확인:** 각 호출 저장소에서 `.github/scripts/oidc_claim_diagnostics.py`(platform-infra 체크아웃, 공개 저장소)를 dev 브랜치 job(`id-token: write`)으로 실행한다. 스크립트는 허용 목록의 클레임만 출력하고 토큰은 출력하지 않는다. 출력의 `repository_owner_id`와 `repository_id`를 `github_ids`에 넣는다. `sub`가 `repo:ranikun-labs@<owner_id>/<repo>@<repo_id>:environment:<이름>` 형식인지도 같이 본다. platform-services의 owner·repo ID는 2026-12-29에 GitHub API 값과 대조했다. 실제 토큰 값은 아직 확인하지 않았다(NOT_RUN).
 - **OIDC 신뢰 조건 키:** `job_workflow_ref`, `repository`, `repository_id`, `repository_owner_id`, `ref`는 AWS IAM 조건 키 문서(`reference_policies_iam-condition-keys`, GitHub 탭)에 나온다. 이 실행서 작성 시 그 문서 원문에서 직접 확인했다. 다만 실제 토큰 값은 확인하지 않았다(NOT_RUN). `ref`는 호출 저장소의 값(`refs/heads/dev`)이고 `job_workflow_ref`는 재사용 workflow(platform-infra)의 경로다. 값이 다르면 역할을 켜지 않는다.
 - 실제 토큰의 `sub`, `repository`, `repository_id`, `repository_owner_id`, `ref`, `job_workflow_ref`가 이 루트 값과 모두 맞는지 확인한다(NOT_RUN).
 - 호출 저장소 변수(저장소 수준, 운영 세션 한 곳에서만 설정, RPL-400): `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION`. `DEV_LAMBDA_RELEASE_ENABLED`는 켜기 전까지 설정하지 않는다. `DEV_LAMBDA_RELEASER_ROLE_ARN`은 저장소 변수가 아니라 옛 환경 `dev-lambda-<제품>`의 환경 변수다(제품별, 전환 전 ffa9bed3 호출에만 필요, 전환 뒤 워크플로가 계산).
@@ -120,7 +120,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 
 1. 라우트 목록은 정확한 값이다. API에 integration이 추가되면 목록에 없는 integration을 읽을 때 권한이 거절되고 릴리스가 멈춘다(fail closed). 그때 목록을 고친다.
 2. 실제 토큰 클레임은 NOT_RUN이다(8절). 조건 키 지원 자체는 8절에서 AWS 문서로 확인했다.
-3. platform-services의 owner·repo ID는 2026-12-29에 GitHub API 값과 대조했다. 실제 토큰 값은 아직 확인하지 않았다(NOT_RUN). 실제 토큰 확인 전에는 identity와 document-hub 역할을 켤 수 없다.
+3. platform-services의 owner·repo ID는 2026-12-29에 GitHub API 값과 대조했다. 실제 토큰 값은 아직 확인하지 않았다(NOT_RUN). 실제 토큰 확인은 8절 제목대로 역할 적용 뒤 첫 실행에서 한다. 값이 다르면 AWS가 역할 사용을 거절하므로 배포가 시작되지 않는다.
 4. 경계 자원이 실제 계정에 있는지, 그 내용이 역할 권한과 맞는지는 적용 뒤 확인이다(NOT_RUN).
 5. 문서 허브 별칭(web, mcp) 소유권(Terraform과 릴리스 도구)은 PR 172 문서 8.1절의 Owner 결정이다.
 6. 보관소 객체 보존 기간은 정하지 않았다(Owner 결정).
