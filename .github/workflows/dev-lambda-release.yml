@@ -92,6 +92,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
           CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
@@ -133,6 +134,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
           CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
@@ -178,6 +180,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
           CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
@@ -216,6 +219,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
           CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
@@ -236,6 +240,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CALLER_REPOSITORY: ${{ github.repository }}
           CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           EVENT_NAME: ${{ github.event_name }}
           TEST_SHA: ${{ inputs.test_sha }}
           CALLER_SHA: ${{ github.sha }}
