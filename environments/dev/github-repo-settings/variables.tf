@@ -91,7 +91,7 @@ variable "repositories" {
         "dev-core-deploy"         = ["main", "dev"]
         "dev-lambda-document-hub" = ["dev"]
       }
-      # RPL-647 1단계: 문서 허브 배포 환경. 승인자는 Owner 1명(oh-my-ai ai-review와 같은 값), 자기 승인·관리자 우회는 막는다.
+      # RPL-647 1단계: 문서 허브 배포 환경. 승인자는 Owner 1명(oh-my-ai ai-review와 같은 값). 자기 승인은 허용하고(1인 운영), 관리자 우회는 막는다.
       managed_environment_protection = {
         "dev-lambda-document-hub" = {
           reviewer_user_ids   = [133094660] # Owner (aixion1506), 같은 파일 oh-my-ai ai-review와 같은 값
