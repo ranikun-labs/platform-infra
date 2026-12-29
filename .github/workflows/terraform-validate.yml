@@ -75,6 +75,12 @@ jobs:
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -no-color
+      - name: Test DEV Lambda release policy module (per-product policy, alias grants, invoke guard)
+        if: matrix.root == 'release-iam'
+        working-directory: modules/dev-lambda-release-policy
+        run: |
+          terraform init -backend=false -input=false -no-color
+          terraform test -no-color
       - name: Test wake Lambda handler (HMAC, skew, allow-list, idempotency)
         if: matrix.root == 'ecs-wake'
         working-directory: .
