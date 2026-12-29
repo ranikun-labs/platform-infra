@@ -85,12 +85,6 @@ variable "mode" {
   }
 }
 
-variable "include_late" {
-  description = "Sets DEV_AI_HUB_ERASE_INCLUDE_LATE for the tool: whether accounts already past the deadline are also erased. Off by default."
-  type        = bool
-  default     = false
-}
-
 variable "schedule_enabled" {
   type    = bool
   default = false
