@@ -63,8 +63,8 @@ variable "withdrawal_erase_include_late_approval_id" {
   type        = string
   default     = null
   validation {
-    condition     = !var.withdrawal_erase_include_late || (var.withdrawal_erase_mode == "execute" && var.withdrawal_erase_include_late_approval_id != null && var.withdrawal_erase_include_late_approval_id != var.withdrawal_erase_execute_approval_id)
-    error_message = "include_late needs execute mode and its own withdrawal_erase_include_late_approval_id, different from the execute approval number."
+    condition     = !var.withdrawal_erase_include_late || (var.withdrawal_erase_mode == "execute" && try(trimspace(var.withdrawal_erase_include_late_approval_id), "") != "" && try(trimspace(var.withdrawal_erase_include_late_approval_id), "") != try(trimspace(var.withdrawal_erase_execute_approval_id), ""))
+    error_message = "include_late needs execute mode and its own non-blank withdrawal_erase_include_late_approval_id. Spaces are trimmed; it must differ from the execute approval number after trimming."
   }
 }
 

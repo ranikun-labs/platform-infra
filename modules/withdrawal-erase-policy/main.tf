@@ -1,4 +1,5 @@
-# Permission statements of the withdrawn-document erase function (RPL-633). Exact: no insert, no table administration, no other
+# Permission statements of the withdrawn-document erase function (RPL-633). Exact: no PutItem or batch verb (UpdateItem can still
+# create an item when its key is absent, so it is limited to ACCT#* keys), no table administration, no other
 # table or parameter, no write to the account-status table. The erase tool deletes document-hub rows of withdrawn accounts only.
 #   document hub table   DescribeTable (shape check).
 #                        Query with projection pk, sk, type, schemaVersion, status on ACCT#* and RL#* only.

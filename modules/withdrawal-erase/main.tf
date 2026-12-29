@@ -2,8 +2,9 @@
 # Tool: dev_ai_withdrawal_hub_erase.py (platform-services). The ZIP holds the reviewed tool scripts flat at its root.
 # Deletion target: the document-hub rows (ACCT#, RL#) of withdrawn accounts only. Sign-up data, the account-status row and other
 # products' data are never deleted by this function.
-# Permissions: modules/withdrawal-erase-policy (exact statements, no insert, no account-status write, no other table).
-# Mode: preview (default) counts and reports only. execute deletes document rows of accounts past the deadline. Changing the mode
+# Permissions: modules/withdrawal-erase-policy (exact statements, no PutItem or batch verb, no account-status write, no other table).
+# UpdateItem can create an item when its key is absent, so "no insert" is not a guarantee by itself; the keys are limited to ACCT#*.
+# Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +4x24h after withdrawal until the +7x24h deadline (accounts already past the deadline only with include_late). Changing the mode
 # changes only an environment variable of the function (no resource is added or removed).
 # Order is in docs/runbooks/dev-withdrawal-erase.md.
 
@@ -155,10 +156,10 @@ resource "aws_scheduler_schedule" "daily" {
 
 # ---- Alarms. Names start with dev-devai- (the alert topic accepts only that prefix). All use the caller's topics.
 #   errors          5-minute windows, 1 of 1. A crash or timeout shows in the run's own window.
-#   at-risk         1-hour windows, 1 of 23. At-risk = withdrawn accounts not yet erased, where the remaining regular runs are 1 or fewer,
-#                   or the deadline is within 48 hours. Count >= 1 means act (runbook section 5). 23 windows, not 24: the alarm
-#                   clears before the next day's run, so it sounds again each day while the count stays at 1 or more.
-#   mass-withdrawal 1-hour windows, 1 of 23. More than 10 withdrawals in 24 hours: check before any execute run.
+#   at-risk         1-hour windows, 1 of 12. At-risk = withdrawn accounts not yet erased, where the remaining regular runs are 1 or fewer,
+#                   or the deadline is within 48 hours. Count >= 1 means act (runbook section 5). It sounds again each day while the
+#                   count stays at 1 or more; that daily repeat is the designed behaviour and is not yet confirmed in AWS.
+#   mass-withdrawal 1-hour windows, 1 of 12. More than 10 withdrawals in 24 hours: check before any execute run.
 #   completed-missing  1-hour windows, 26 of 26 breaching. Only when the schedule is on (a healthy daily run always gives a
 #                      Completed inside any 26-hour span).
 locals {
@@ -169,12 +170,12 @@ locals {
       description = "Withdrawn-document erase function error (crash, timeout, or unfinished run).", on = true
     }
     at-risk = {
-      namespace   = local.metric_namespace, metric = "WithdrawalEraseAtRiskAccounts", statistic = "Maximum", period = 3600, evaluations = 23, datapoints = 1,
+      namespace   = local.metric_namespace, metric = "WithdrawalEraseAtRiskAccounts", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
       description = "Erase at risk: withdrawn accounts not erased, with 1 or fewer regular runs left or under 48 hours to the deadline. Runbook section 5.", on = true
     }
     mass-withdrawal = {
-      namespace   = local.metric_namespace, metric = "WithdrawalsLast24Hours", statistic = "Maximum", period = 3600, evaluations = 23, datapoints = 1,
+      namespace   = local.metric_namespace, metric = "WithdrawalsLast24Hours", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
       operator    = "GreaterThanThreshold", threshold = 10, missing = "notBreaching", dimensions = {},
       description = "More than 10 withdrawals in 24 hours. Check before any execute run.", on = true
     }
