@@ -165,6 +165,8 @@ resource "aws_scheduler_schedule" "daily" {
 #   backlog           Backlog > 10, 12 of 12. Accounts left after a run: more than one run's cap is waiting.
 #                     (The old mass-withdrawal metric WithdrawalsLast24Hours has no source in the tool, so it was replaced.)
 #   config-rejected   ConfigRejected >= 1, 5-minute windows, 1 of 1. Bad environment values.
+#   failed            Failed Sum >= 1, 1-hour windows, 1 of 1, missing data = not breaching (no-signal is heartbeat's job).
+#   unreadable        Unreadable Maximum >= 1, 1-hour windows, 1 of 1, missing data = not breaching.
 #   heartbeat         Heartbeat Sum < 1 over 26 one-hour windows, 26 of 26, missing data = breaching. Only when the schedule is on.
 #                     The tool sends Heartbeat on every completed run, so a silent day or a renamed metric shows as an alarm.
 locals {
@@ -193,6 +195,16 @@ locals {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseConfigRejected", statistic = "Maximum", period = 300, evaluations = 1, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
       description = "Erase function refused its configuration (window or batch values). Runbook section 5.", on = true
+    }
+    failed = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseFailed", statistic = "Sum", period = 3600, evaluations = 1, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Erase run failed: accounts whose erase did not finish. Runbook section 5.", on = true
+    }
+    unreadable = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseUnreadable", statistic = "Maximum", period = 3600, evaluations = 1, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Erase run could not read the status or hub table rows. Runbook section 5.", on = true
     }
     heartbeat = {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseHeartbeat", statistic = "Sum", period = 3600, evaluations = 26, datapoints = 26,

@@ -22,7 +22,11 @@
 - 매일 11:00 UTC (한국 시간 20:00). 일정이 켜졌을 때만 돈다.
 - 기본 모드 `preview`는 개수만 세고 지우지 않는다. `execute`로 바꿔야 실제로 지운다.
 - 권한: `modules/withdrawal-erase-policy` 한 곳에 정의한다. 역할 정책과 권한 상한이 같은 문장을 쓴다.
-- 경보 7개: 함수 오류(`errors`), 기한 임박(`WithdrawalHubEraseDeadlineNear` ≥ 1), 기한 초과(`WithdrawalHubEraseDeadlineExceeded` ≥ 1), 백로그(`WithdrawalHubEraseBacklog` > 10), 설정 거부(`WithdrawalHubEraseConfigRejected` ≥ 1), 하트비트 없음(`WithdrawalHubEraseHeartbeat`, 26시간, 데이터 없음 = 이상). 알림은 기존 `dev-devai-alerts` 주제를 쓴다.
+- 경보 8개(일정을 켠 경우; 끈 경우 하트비트 제외 7개): 함수 오류(`errors`), 기한 임박(`WithdrawalHubEraseDeadlineNear` ≥ 1), 기한 초과(`WithdrawalHubEraseDeadlineExceeded` ≥ 1), 백로그(`WithdrawalHubEraseBacklog` > 10), 설정 거부(`WithdrawalHubEraseConfigRejected` ≥ 1), 실패(`WithdrawalHubEraseFailed` ≥ 1), 읽기 불가(`WithdrawalHubEraseUnreadable` ≥ 1), 하트비트 없음(`WithdrawalHubEraseHeartbeat`, 26시간, 데이터 없음 = 이상). 알림은 기존 `dev-devai-alerts` 주제를 쓴다.
+- 경보 비용 (AWS 경보 개당 월 0.10달러 기준, 가정): 8개면 월 약 0.80달러, 일정을 끄면 7개 0.70달러. 이 계산은 가정이며 AWS 요금표는 미확인이다.
+- 계획 추가 건수 (이 PR, 일정 켬 기준): 함수 1, 역할 2, 역할 정책 2~3, 로그 그룹 1, 일정 1, 일정 역할·정책 2, 경보 8. 실제 계획 수치는 AWS 계획 전까지 NOT_RUN이다.
+- 정기 실행 중복 방지 (코드 확인): 예약 동시 실행 1(`reserved_concurrent_executions = 1`), 비동기 최대 재시도 0(`maximum_retry_attempts = 0`), Scheduler 재시도 0. 앞 실행이 도는 중 두 번째 호출은 동시 실행 상한에서 거절되고 재시도 없이 버려진다. 이 경로는 AWS에서 미확인이다.
+- 제한 시간: 함수 900초 고정(시험 `erase_timeout_is_900_seconds`). 도구는 남은 시간 120초 미만이면 새 계정을 시작하지 않는다.
 
 ## 1. 승인 지점 4개
 
@@ -121,7 +125,7 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name dev-platform-withdrawal-hub
 
 ## 9. 기한과 한계
 
-- 시작 24시간, 기한 120시간(5일)이 Owner 목표다. 계약 개정 PR(harness-foundation-docs `feat/RPL-633-withdrawal-hub-erase`, Product 준비 중)이 병합되기 전에는 이 PR을 병합하지 않는다. 더 짧은 법적 기한이 확인되면 Product 계약에 따라 시작 시점을 앞당긴다.
+- 시작은 정확히 24시간, 기한은 72~120시간(기본 120, 5일)이 Owner 목표다. 계약 개정 PR(harness-foundation-docs `feat/RPL-633-withdrawal-hub-erase`, Product 준비 중)이 병합되기 전에는 이 PR을 병합하지 않는다. 더 짧은 법적 기한이 확인되면 Product 계약에 따라 시작 시점을 앞당긴다.
 - 하루 1회와 2회 비교 (추천 1개: 하루 2회, 11:00·23:00 UTC): 1회는 기한 전 실행이 4번뿐이라 마지막 실행이 기한 직전에 올 수 있고, 실패 재시도 여지가 없다. 2회는 8번 기회를 주며 마지막 실행 여유가 크다. 비용은 일정 식과 경보 평가 수를 다시 계산하고 별도 계획을 받는 것이다. 이 PR에는 적용하지 않았다.
 - 기존 탈퇴 확인 함수의 기한 값은 설정이 아니라 코드 상수다. platform-services `scripts/dev_ai_withdrawal_deadline_check.py` 46행 `DEADLINE_SECONDS = 7 * erase.DAY`, 47행 `SOON_SECONDS = erase.DAY`(due-soon은 기한 1일 전). 같은 값이 고정 커밋 204d209f에도 있다. 인프라의 `modules/withdrawal-check/main.tf` 189~203행 설명 문구는 "7일"이다. 5일로 맞추려면 이 상수 두 곳과 설명을 바꾼다 (이번 작업에서는 바꾸지 않음).
 - 백업 보존: 운영 표의 PITR은 35일로 설정돼 있다. 되돌릴 수 있는 구간은 표를 만든 시점(2026-12-28 08:30Z)부터 시작하므로 지금은 약 1일이다. 35일 구간이 쌓이기 전에는 그 밖의 복원 근거가 없다. 복원 전용 실행서의 "백업 35일" 확인은 설정이 아니라 되돌릴 수 있는 구간을 본다.

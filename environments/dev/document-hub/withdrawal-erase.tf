@@ -158,8 +158,8 @@ variable "withdrawal_erase_deadline_hours" {
   type        = number
   default     = 120
   validation {
-    condition     = var.withdrawal_erase_deadline_hours >= 1 && var.withdrawal_erase_deadline_hours <= 120
-    error_message = "deadline_hours must be between 1 and 120."
+    condition     = var.withdrawal_erase_deadline_hours >= 72 && var.withdrawal_erase_deadline_hours <= 120
+    error_message = "deadline_hours must be between 72 and 120."
   }
 }
 
@@ -168,8 +168,8 @@ variable "withdrawal_erase_start_after_hours" {
   type        = number
   default     = 24
   validation {
-    condition     = var.withdrawal_erase_start_after_hours >= 0 && var.withdrawal_erase_start_after_hours + 48 <= var.withdrawal_erase_deadline_hours
-    error_message = "start_after_hours must be at least 0 and start_after_hours + 48 must not exceed deadline_hours (the tool needs 3 daily runs)."
+    condition     = var.withdrawal_erase_start_after_hours == 24
+    error_message = "start_after_hours must be exactly 24 (Owner-approved start)."
   }
 }
 
