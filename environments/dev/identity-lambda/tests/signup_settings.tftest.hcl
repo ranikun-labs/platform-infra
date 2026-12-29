@@ -30,6 +30,7 @@ variables {
   account_status_clock_skew_seconds = 30
   api_id                            = "abc123"
   disconnect_enabled                = true
+  dev_ai_email_login_enabled        = true
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"
@@ -64,6 +65,7 @@ run "defaults_keep_environment_and_routes" {
       PLATFORM_IDENTITY_DEVAIAUTH_ENABLED                 = "true"
       PLATFORM_IDENTITY_DEVAIAUTH_ENVIRONMENT             = "dev"
       PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED           = "false"
+      PLATFORM_IDENTITY_DEVAIAUTH_EMAILLOGIN_ENABLED      = "true"
       PLATFORM_IDENTITY_DEVAIAUTH_GOOGLE_ENABLED          = "false"
       PLATFORM_IDENTITY_DEVAIAUTH_IDENTITYTABLE           = "reused-identity-table"
       PLATFORM_IDENTITY_DEVAIAUTH_ISSUER                  = "urn:test:issuer"
@@ -101,7 +103,7 @@ run "blank_terms_count_as_unset" {
     dev_ai_privacy_notice_version = ""
   }
   assert {
-    condition     = length(local.signup_settings_env) == 0 && length(local.environment) == 28
+    condition     = length(local.signup_settings_env) == 0 && length(local.environment) == 29
     error_message = "Blank terms must send no key."
   }
 }
@@ -118,7 +120,7 @@ run "signup_on_adds_two_terms_keys" {
       aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED == "true" &&
       aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_TERMS == "1.0|2026-01-01|reagree;1.1|2026-03-01|notice" &&
       aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION == "1.0" &&
-      length(aws_lambda_function.identity[0].environment[0].variables) == 30
+      length(aws_lambda_function.identity[0].environment[0].variables) == 31
     )
     error_message = "Signup on must change the switch and add exactly TERMS and PRIVACYNOTICEVERSION."
   }
@@ -134,7 +136,7 @@ run "disconnect_audience_alone_adds_one_key" {
     dev_ai_disconnect_audience = "devai-identity-disconnect"
   }
   assert {
-    condition     = local.environment.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect" && length(local.environment) == 29 && length(aws_apigatewayv2_route.identity) == 20
+    condition     = local.environment.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect" && length(local.environment) == 30 && length(aws_apigatewayv2_route.identity) == 20
     error_message = "The disconnect audience must add one key and no route."
   }
 }
@@ -148,7 +150,7 @@ run "password_reset_on_adds_two_keys_and_four_routes" {
     condition = (
       aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_ENABLED == "true" &&
       aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_DAILYMAILLIMIT == "50" &&
-      length(aws_lambda_function.identity[0].environment[0].variables) == 30
+      length(aws_lambda_function.identity[0].environment[0].variables) == 31
     )
     error_message = "Password reset on must add exactly ENABLED and DAILYMAILLIMIT."
   }
@@ -188,7 +190,7 @@ run "google_on_adds_ten_routes" {
   }
   assert {
     # 28 + three Google client keys + TERMS, PRIVACYNOTICEVERSION, DISCONNECTAUDIENCE.
-    condition     = length(aws_lambda_function.identity[0].environment[0].variables) == 34 && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect"
+    condition     = length(aws_lambda_function.identity[0].environment[0].variables) == 35 && aws_lambda_function.identity[0].environment[0].variables.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect"
     error_message = "Google on must send the client, terms and disconnect audience keys."
   }
 }
@@ -204,7 +206,7 @@ run "everything_on" {
     dev_ai_password_reset         = { enabled = true, daily_mail_limit = 50 }
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 34 && length(aws_lambda_function.identity[0].environment[0].variables) == 36
+    condition     = length(aws_apigatewayv2_route.identity) == 34 && length(aws_lambda_function.identity[0].environment[0].variables) == 37
     error_message = "Everything on must give 34 routes and 36 environment keys."
   }
   assert {
@@ -226,7 +228,7 @@ run "routes_can_stay_when_reset_is_off" {
     ]
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 7 && contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/password-reset/request") && length(local.environment) == 28
+    condition     = length(aws_apigatewayv2_route.identity) == 7 && contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/password-reset/request") && length(local.environment) == 29
     error_message = "Listed routes must stay while the reset switch is off."
   }
 }
@@ -359,6 +361,7 @@ run "same_audience_twice_rejected" {
   command = plan
   variables {
     dev_ai_disconnect_audience = "devai-identity-disconnect"
+    dev_ai_email_login_enabled = true
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"

@@ -79,6 +79,7 @@ locals {
     PLATFORM_IDENTITY_STORE                           = "dynamodb"
     PLATFORM_IDENTITY_DEVAIAUTH_ENVIRONMENT           = var.dev_ai_auth.environment
     PLATFORM_IDENTITY_DEVAIAUTH_SIGNUPENABLED         = tostring(var.dev_ai_signup_enabled)
+    PLATFORM_IDENTITY_DEVAIAUTH_EMAILLOGIN_ENABLED    = var.dev_ai_email_login_enabled == null ? null : tostring(var.dev_ai_email_login_enabled)
     PLATFORM_IDENTITY_DEVAIAUTH_IDENTITYTABLE         = var.identity_table_name
     PLATFORM_IDENTITY_DEVAIAUTH_ISSUER                = var.dev_ai_auth.issuer
     PLATFORM_IDENTITY_DEVAIAUTH_AUDIENCE              = var.dev_ai_auth.audience
@@ -405,6 +406,11 @@ resource "aws_lambda_function" "identity" {
         var.identity_table_name != null
       )
       error_message = "dev_ai_auth.enabled needs the Owner values: environment, issuer, audience, email_key_id, sender, the four time/count values, allowed_origins and identity_table_name."
+    }
+    # RPL-673: email login must be stated, never left to the app default. A missing key could close login at apply.
+    precondition {
+      condition     = !var.dev_ai_auth.enabled || var.dev_ai_email_login_enabled != null
+      error_message = "dev_ai_email_login_enabled is required while dev_ai_auth.enabled (RPL-673). Set it to true explicitly; a missing value would drop PLATFORM_IDENTITY_DEVAIAUTH_EMAILLOGIN_ENABLED."
     }
     precondition {
       condition     = !var.dev_ai_auth.enabled || var.dev_ai_auth.sender != "ses" || (var.ses_identity_arn != null && var.ses_from_address != null)
