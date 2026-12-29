@@ -53,6 +53,10 @@ variable "job_workflow_ref_by_product" {
   type        = map(string)
   default     = {}
   validation {
+    condition     = length(setsubtract(keys(var.job_workflow_ref_by_product), toset(["identity", "devai-oauth", "devai-mcp", "document-hub"]))) == 0
+    error_message = "job_workflow_ref_by_product may contain only the four product keys."
+  }
+  validation {
     condition = alltrue([
       for v in values(var.job_workflow_ref_by_product) :
       can(regex("^ranikun-labs/platform-infra/\\.github/workflows/dev-lambda-release\\.yml@[0-9a-f]{40}$", v))

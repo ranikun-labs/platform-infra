@@ -122,7 +122,7 @@ run "one_product_identity" {
     condition = (
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "\"StringEquals\"") &&
       length(regexall("StringLike", aws_iam_role.release["identity"].assume_role_policy)) == 0 &&
-      strcontains(aws_iam_role.release["identity"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000001:environment:dev-lambda") &&
+      strcontains(aws_iam_role.release["identity"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000001:environment:dev-lambda\"") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:repository\"") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "ranikun-labs/platform-services") &&
       strcontains(aws_iam_role.release["identity"].assume_role_policy, "token.actions.githubusercontent.com:repository_id") &&
@@ -182,9 +182,9 @@ run "all_products_on" {
 
   assert {
     condition = (
-      strcontains(aws_iam_role.release["devai-oauth"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda") &&
-      strcontains(aws_iam_role.release["devai-mcp"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda") &&
-      strcontains(aws_iam_role.release["document-hub"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000004:environment:dev-lambda")
+      strcontains(aws_iam_role.release["devai-oauth"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda\"") &&
+      strcontains(aws_iam_role.release["devai-mcp"].assume_role_policy, "repo:ranikun-labs@900000001/oh-my-ai@200000002:environment:dev-lambda\"") &&
+      strcontains(aws_iam_role.release["document-hub"].assume_role_policy, "repo:ranikun-labs@900000001/platform-services@200000004:environment:dev-lambda\"")
     )
     error_message = "Each product's sub must name its own calling repository and environment."
   }
@@ -420,6 +420,18 @@ run "bad_job_workflow_ref_wildcard_rejected" {
   }
 
   expect_failures = [var.job_workflow_ref]
+}
+
+run "bad_by_product_key_rejected" {
+  command = plan
+
+  variables {
+    job_workflow_ref_by_product = {
+      "finance" = "ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@0123456789abcdef0123456789abcdef01234567"
+    }
+  }
+
+  expect_failures = [var.job_workflow_ref_by_product]
 }
 
 run "bad_job_workflow_ref_wrong_file_rejected" {

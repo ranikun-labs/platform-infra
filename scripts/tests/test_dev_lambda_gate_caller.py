@@ -18,7 +18,7 @@ HUB_RELEASE = "ranikun-labs/platform-services/.github/workflows/dev-document-hub
 
 
 class GateCallerWorkflowTest(unittest.TestCase):
-    def gate(self, product, repo, workflow_ref, ref="refs/heads/dev"):
+    def gate(self, product, repo, workflow_ref, ref="refs/heads/dev", account="111122223333"):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LAMBDA_RELEASE_ENABLED": "",  # switch off: the gate only decides, it never calls AWS
@@ -32,6 +32,7 @@ class GateCallerWorkflowTest(unittest.TestCase):
             "WORKFLOW_SHA": HEAD_SHA,
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
             "CALLER_WORKFLOW_REF": workflow_ref,
+            "DEV_AWS_ACCOUNT_ID": account,
         }
         return subprocess.run(["bash", str(GATE)], env=env, capture_output=True, text=True, timeout=60)
 
@@ -53,6 +54,12 @@ class GateCallerWorkflowTest(unittest.TestCase):
         proc = self.gate("devai-oauth", "ranikun-labs/oh-my-ai", f"{OMAI_AUTO}@refs/heads/feature")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("caller workflow is not allowed", proc.stderr)
+
+    def test_account_id_must_be_twelve_digits(self):
+        for bad in ("", "1111", "11112222333X", "1111222233334"):
+            proc = self.gate("devai-oauth", "ranikun-labs/oh-my-ai", f"{OMAI_AUTO}@refs/heads/dev", account=bad)
+            self.assertNotEqual(proc.returncode, 0, bad)
+            self.assertIn("DEV_AWS_ACCOUNT_ID", proc.stderr)
 
     def test_empty_workflow_ref_is_refused(self):
         proc = self.gate("devai-oauth", "ranikun-labs/oh-my-ai", "")
