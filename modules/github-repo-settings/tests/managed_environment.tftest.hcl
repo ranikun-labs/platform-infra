@@ -93,3 +93,192 @@ run "managed_environment_gets_branch_policy_without_id" {
     error_message = "ID 없는 정책은 관리 대상 environment의 것만 1개여야 한다(다른 저장소 정책 0개)."
   }
 }
+
+# RPL-647 C안: 승인자 0명은 dev-lambda environment에서만, allow_no_reviewers=true일 때만 허용한다.
+run "dev_lambda_zero_reviewers_allowed_with_flag" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = contains(keys(github_repository_environment.managed), "oh-my-ai/dev-lambda")
+    error_message = "dev-lambda는 managed 리소스여야 한다."
+  }
+
+  assert {
+    condition     = length(github_repository_environment.managed["oh-my-ai/dev-lambda"].reviewers) == 0
+    error_message = "승인자 0명이면 reviewers 블록을 만들지 않아야 한다."
+  }
+
+  assert {
+    condition     = github_repository_environment.managed["oh-my-ai/dev-lambda"].can_admins_bypass == false
+    error_message = "dev-lambda는 관리자 우회를 막아야 한다."
+  }
+}
+
+run "zero_reviewers_refused_without_flag" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_for_other_environment" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["ai-review"]
+        environment_branches = { "ai-review" = ["dev"] }
+        managed_environment_protection = {
+          "ai-review" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "flag_with_reviewers_refused" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = [133094660]
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+# RPL-647 보강: 승인자 0명 환경은 우회 허용, 다른 배포 브랜치 추가, 브랜치 누락을 거절한다.
+run "zero_reviewers_refused_when_admin_bypass_allowed" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = true
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_with_extra_branch" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = { "dev-lambda" = ["dev", "main"] }
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_when_branch_missing" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        environments         = ["dev-lambda"]
+        environment_branches = {}
+        managed_environment_protection = {
+          "dev-lambda" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}

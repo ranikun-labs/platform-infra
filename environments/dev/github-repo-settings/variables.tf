@@ -29,6 +29,8 @@ variable "repositories" {
       reviewer_user_ids   = list(number)
       prevent_self_review = bool
       can_admins_bypass   = bool
+      # true면 승인자 0명을 허용한다. dev-lambda environment 하나에서만 쓴다(검증). 배포 게이트 없이 배포 브랜치 정책만 건다.
+      allow_no_reviewers = optional(bool, false)
     })), {})
     # 추가 branch ruleset(모듈과 같은 형식). 키는 ruleset 이름, ruleset_id가 있으면 import한다.
     extra_rulesets = optional(map(object({
@@ -83,13 +85,14 @@ variable "repositories" {
       dev_ruleset_enabled = true
       # 체크 이름은 매트릭스 job이라 정확한 이름을 확인하지 못했다. 빈 목록 유지(필수 체크 없음).
       required_status_checks = []
-      environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy", "dev-lambda-document-hub"]
+      environments           = ["dev-gateway-publish", "dev-gateway-deploy", "dev-core-publish", "dev-core-deploy", "dev-lambda-document-hub", "dev-lambda"]
       environment_branches = {
         "dev-gateway-publish"     = ["main", "dev"]
         "dev-gateway-deploy"      = ["main", "dev"]
         "dev-core-publish"        = ["main", "dev"]
         "dev-core-deploy"         = ["main", "dev"]
         "dev-lambda-document-hub" = ["dev"]
+        "dev-lambda"              = ["dev"]
       }
       # RPL-647 1단계: 문서 허브 배포 환경. 승인자는 Owner 1명(oh-my-ai ai-review와 같은 값). 자기 승인은 허용하고(1인 운영), 관리자 우회는 막는다.
       managed_environment_protection = {
@@ -97,6 +100,14 @@ variable "repositories" {
           reviewer_user_ids   = [133094660] # Owner (aixion1506), 같은 파일 oh-my-ai ai-review와 같은 값
           prevent_self_review = false       # 1인 환경이라 켜면 아무도 승인할 수 없다
           can_admins_bypass   = false
+        }
+        # RPL-647 C안: 저장소별 DEV 공용 배포 environment. 승인자 0명(Owner 결정). 배포 브랜치는 dev만, 관리자 우회 차단, 삭제 방지(lifecycle).
+        # 실행 비밀값은 environment에 넣지 않는다. 함수 실행 설정은 SSM이다.
+        "dev-lambda" = {
+          reviewer_user_ids   = []
+          prevent_self_review = false
+          can_admins_bypass   = false
+          allow_no_reviewers  = true
         }
       }
     }
@@ -222,9 +233,9 @@ variable "repositories" {
       required_status_checks = []
       # RPL-541: AI 자동 검수(ai-review) environment. 승인자는 Owner 1명이다.
       # 승인은 workflow가 environment를 쓸 때 Owner 승인을 받는 용도다.
-      environments = ["ai-review"]
-      # ai-review environment는 dev 브랜치에서만 쓸 수 있다.
-      environment_branches = { "ai-review" = ["dev"] }
+      environments = ["ai-review", "dev-lambda"]
+      # ai-review environment는 dev 브랜치에서만 쓸 수 있다. dev-lambda도 dev만(RPL-647 C안).
+      environment_branches = { "ai-review" = ["dev"], "dev-lambda" = ["dev"] }
       managed_environment_protection = {
         "ai-review" = {
           reviewer_user_ids = [133094660] # Owner (aixion1506)
@@ -232,6 +243,13 @@ variable "repositories" {
           prevent_self_review = false
           # false: 관리자도 승인 게이트를 우회하지 못하게 한다(권장값).
           can_admins_bypass = false
+        }
+        # RPL-647 C안: 저장소별 DEV 공용 배포 environment. 승인자 0명(Owner 결정). 배포 브랜치 dev만, 관리자 우회 차단.
+        "dev-lambda" = {
+          reviewer_user_ids   = []
+          prevent_self_review = false
+          can_admins_bypass   = false
+          allow_no_reviewers  = true
         }
       }
       extra_rulesets = {

@@ -30,6 +30,8 @@ variable "repositories" {
       reviewer_user_ids   = list(number)
       prevent_self_review = bool
       can_admins_bypass   = bool
+      # true면 승인자 0명을 허용한다. dev-lambda environment 하나에서만 쓴다(검증). 배포 게이트 없이 배포 브랜치 정책만 건다.
+      allow_no_reviewers = optional(bool, false)
     })), {})
     # 저장소의 추가 branch ruleset(RPL-393 oh-my-ai). 키는 ruleset 이름이다.
     # ruleset_id가 있으면 기존 ruleset을 import하고, 없으면 새로 만든다. 본문(rules)은 무시하지 않고 Terraform이 전부 관리한다.
@@ -84,8 +86,20 @@ variable "repositories" {
   }
 
   validation {
-    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : length(p.reviewer_user_ids) > 0])])
-    error_message = "managed_environment_protection의 reviewer_user_ids는 최소 1명이어야 한다(빈 목록이면 승인 게이트가 없다)."
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : length(p.reviewer_user_ids) > 0 || (p.allow_no_reviewers && env == "dev-lambda")])])
+    error_message = "managed_environment_protection의 reviewer_user_ids는 최소 1명이어야 한다. 0명은 allow_no_reviewers=true인 dev-lambda environment에서만 허용한다(RPL-647)."
+  }
+
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : !(p.allow_no_reviewers && length(p.reviewer_user_ids) > 0)])])
+    error_message = "allow_no_reviewers=true는 reviewer_user_ids가 빈 목록일 때만 쓴다(둘을 같이 쓰면 의도가 모호하다)."
+  }
+
+  # 승인자 0명 환경은 관리자 우회가 꺼져 있고 배포 브랜치가 정확히 ["dev"] 하나일 때만 통과한다(RPL-647 보강).
+  # 값이 없거나, 순서·추가 항목이 다르거나, 우회를 허용하면 거절한다.
+  validation {
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : !p.allow_no_reviewers || (!p.can_admins_bypass && tolist(lookup(v.environment_branches, env, [])) == tolist(["dev"]))])])
+    error_message = "allow_no_reviewers=true(승인자 0명)는 can_admins_bypass=false이고 environment_branches가 정확히 [\"dev\"] 하나여야 한다(RPL-647)."
   }
 
   validation {
