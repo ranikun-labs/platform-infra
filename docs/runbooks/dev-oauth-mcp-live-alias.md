@@ -103,8 +103,11 @@ Terraform은 경로를 한 번 켠 뒤 끈 사실을 알 수 없으므로 이 �
 
 ## MCP 문서 허브 호출 권한 (RPL-633)
 
-- 기본값은 켜짐(`mcp_document_hub_invoke_enabled = true`). mcp_resource 역할은 문서 허브 Lambda의 `mcp` 별칭 하나만 호출한다.
-- 적용 순서: 전용 상한 `/dev-boundary/dev-platform-mcp-resource`를 release-boundaries에서 먼저 적용한다. platform 루트를 먼저 적용하면 역할 상한 변경이 실패한다.
-- 되돌리기: `mcp_document_hub_invoke_enabled = false`로 바꾼다. 역할은 공통 상한으로 돌아가고 호출 권한은 빠진다.
+- 기본값은 꺼짐(`mcp_document_hub_invoke_enabled = false`). 꺼져 있으면 mcp_resource 역할은 공통 상한을 쓰고 호출 권한이 없다.
+- 상한이 AWS에 있고 문장 5개가 확인되기 전에는 이 스위치를 켠 코드를 dev에 병합하지 않는다. 병합하면 이후 platform 적용이 모두 이 변경에서 실패한다.
+- 켜는 방법: 전용 상한 `/dev-boundary/dev-platform-mcp-resource`를 release-boundaries에서 먼저 적용한 뒤, 별도 PR에서 `environments/dev/platform/dev-pinned.tfvars`에 한 줄을 넣는다.
+  - `mcp_document_hub_invoke_enabled = true`
+  - 주석: `RPL-633: MCP role may invoke only the mcp alias of the document hub. Apply the dedicated ceiling (release-boundaries) first.`
+- 되돌리기: 그 한 줄을 지우거나 `false`로 바꾸는 PR을 낸다. 역할은 공통 상한으로 돌아가고 호출 권한은 빠진다.
+  - 주소를 `mcp_resource_permissions_boundary_arn`에 직접 입력한 경우에는 상한이 남는다. 되돌리려면 그 입력도 `null`로 바꾼다.
 - 적용은 기존 Owner 승인 환경에서만 한다. 이 문서는 적용 승인을 대신하지 않는다.
-

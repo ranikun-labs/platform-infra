@@ -84,7 +84,7 @@ DEV 릴리즈 역할(publish, deploy)의 권한 상한(permissions boundary) 정
 
 1. 관리자가 상한을 만든다(`document_hub_mcp_boundary_enabled`).
 2. 출력 ARN을 `mcp_resource_permissions_boundary_arn`에 넣는다. 이때 호출 스위치는 켜지 않는다.
-3. 마지막으로 `mcp_document_hub_invoke_enabled`를 켠다. 전용 상한 ARN이 없으면 계획이 실패한다.
+3. 마지막으로 `mcp_document_hub_invoke_enabled`를 켠다. 호출 스위치를 켜면 전용 상한 주소를 계정 번호로 만든다. 상한이 AWS에 없어도 계획은 성공하고 적용이 실패한다. 켜기 전에 상한이 있는지 직접 확인한다.
 
 ### 되돌리기
 

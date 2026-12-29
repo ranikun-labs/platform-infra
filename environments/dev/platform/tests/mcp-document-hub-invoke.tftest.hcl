@@ -45,12 +45,8 @@ variables {
   }
 }
 
-run "explicit_off_creates_no_invoke" {
+run "off_by_default" {
   command = plan
-
-  variables {
-    mcp_document_hub_invoke_enabled = false
-  }
 
   assert {
     condition     = length(aws_iam_role_policy.u10_lambda) == 0 && !strcontains(join("", values(output.u10_lambda_policy_json)), "lambda:InvokeFunction")
@@ -100,7 +96,7 @@ run "exact_mcp_alias" {
   }
 }
 
-run "default_on_allows_only_the_mcp_alias" {
+run "default_keeps_the_shared_ceiling_and_grants_no_invoke" {
   command = plan
 
   variables {
@@ -109,8 +105,27 @@ run "default_on_allows_only_the_mcp_alias" {
   }
 
   assert {
+    condition     = aws_iam_role.u10_lambda["mcp_resource"].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    error_message = "By default the MCP role must keep the shared ceiling (no change)."
+  }
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.u10_lambda["mcp_resource"].policy).Statement) == 3 && !strcontains(aws_iam_role_policy.u10_lambda["mcp_resource"].policy, "lambda:InvokeFunction")
+    error_message = "By default the MCP policy must keep its three statements and grant no invoke."
+  }
+}
+
+run "switch_on_allows_only_the_mcp_alias" {
+  command = plan
+
+  variables {
+    mcp_document_hub_invoke_enabled = true
+    u10_lambda_roles_enabled        = { mcp_resource = true }
+    lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+  }
+
+  assert {
     condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.u10_lambda["mcp_resource"].policy).Statement : s.Resource if s.Sid == "DocumentHubMcpAliasInvoke"]) == jsonencode([["arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-document-hub:mcp"]])
-    error_message = "By default the MCP role may invoke exactly the mcp alias: no web alias, no bare function, no wildcard."
+    error_message = "With the switch on the MCP role may invoke exactly the mcp alias: no web alias, no bare function, no wildcard."
   }
   assert {
     condition     = length([for s in jsondecode(aws_iam_role_policy.u10_lambda["mcp_resource"].policy).Statement : s if s.Sid == "DocumentHubMcpAliasInvoke"]) == 1
@@ -118,10 +133,11 @@ run "default_on_allows_only_the_mcp_alias" {
   }
 }
 
-run "default_on_uses_the_dedicated_ceiling_and_other_roles_stay_shared" {
+run "switch_on_uses_the_dedicated_ceiling_and_other_roles_stay_shared" {
   command = plan
 
   variables {
+    mcp_document_hub_invoke_enabled = true
     u10_lambda_roles_enabled        = { mcp_resource = true, oauth = true }
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
   }
@@ -163,6 +179,7 @@ run "direct_ceiling_arn_wins_over_the_computed_one" {
   command = plan
 
   variables {
+    mcp_document_hub_invoke_enabled       = true
     u10_lambda_roles_enabled              = { mcp_resource = true }
     lambda_permissions_boundary_arn       = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
     mcp_resource_permissions_boundary_arn = "arn:aws:iam::999988887777:policy/dev-boundary/dev-platform-mcp-resource"
