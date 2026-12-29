@@ -2,7 +2,9 @@ name: Terraform validation
 
 on:
   pull_request:
+  # push는 통합 브랜치만 돌린다. 같은 커밋이 push와 PR로 두 번 검사되어 대기열이 밀리던 문제를 줄인다(RPL-249).
   push:
+    branches: [dev, main]
 
 permissions:
   contents: read
