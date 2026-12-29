@@ -96,7 +96,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 
 1. **비밀 전달 방식(차단 항목).** 현재 핸들러는 환경변수로 비밀을 읽는다. 이 구성은 비밀 값을 받지 않고, 환경변수는 비밀 아닌 이름 목록과 값 검사만 통과시키므로 전달 경로가 정해질 때까지 `enabled = true`가 실패한다. Owner가 방식(예: 실행 시 비밀 조회 또는 ECS와 같은 주입)을 정하고 `secret_delivery_ready`를 true로 바꿔야 한다.
 2. **권한 경계 정책(차단 항목).** 제품별 `dev-boundary` 정책 ARN이 있어야 한다. 후보 정의는 `release-boundaries/lambda-exec-boundary.tf`(finance·carelog만, 제품 경로·자기 함수 로그 그룹으로 제한)다. Finance 부트스트랩의 실행 경계(`…-execution`)는 ECS 실행 역할용 내용(이미지 pull, ECS 로그 스트림)이라 Lambda 실행 역할에 그대로 쓰면 권한이 맞지 않는다. Carelog ECS 경계는 tfvars로 지정되는 값이며, Lambda용 상한은 `lambda-exec-boundary.tf`에 finance·carelog 것이 있다. AWS에 적용됐는지는 확인하지 않았다(NOT_RUN). Owner 또는 관리자 경로에서 적용한 뒤 ARN을 넣는다.
-   - 지원 범위(D1): 이 상한은 아직 `db_type = none` 함수만 지원한다. PostgreSQL(VPC 필수)과 DynamoDB 함수는 권한이 없어 생성 또는 실행에서 실패할 것으로 본다(실제 AWS 확인은 하지 않음). 계획은 통과하므로 계획 성공을 근거로 삼지 않는다. 상한에 권한을 추가하는 PR을 먼저 병합하고 적용한다.
+   - 지원 범위: 이 상한은 아직 VPC를 쓰지 않는 `db_type = none` 함수만 지원한다. PostgreSQL(VPC 필수)과 DynamoDB 함수는 권한이 없어 생성 또는 실행에서 실패할 것으로 본다(실제 AWS 확인은 하지 않음). 계획은 통과하므로 계획 성공을 근거로 삼지 않는다. 상한에 권한을 추가하는 PR을 먼저 병합하고 적용한다.
 3. **Owner 값.** 예약 동시성, Aurora 연결 예산(`db_connection_limit`, Aurora `max_connections` 확인 필요), route 목록(제품 검토), 비밀 ARN 목록을 정한다.
 4. **VPC 연결(Aurora 접속에 필수).** 현재 구성은 non-VPC다. Aurora에 닿으려면 다음이 필요하다.
    - Lambda 보안 그룹 → 공유 `database` 보안 그룹의 인바운드 규칙 1개(포트 5432). `shared`의 보안 그룹은 이번에 바꾸지 않았다. 이 규칙은 `shared`의 `database_ingress_security_group_ids`로 추가하는 별도 변경이다.
