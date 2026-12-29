@@ -43,7 +43,7 @@
 
 1. 권한 상한 두 개를 관리자가 로컬에서 적용한다 (`environments/dev/release-boundaries`, `withdrawal_erase_boundary_enabled = true`, `withdrawal_erase_scheduler_boundary_enabled = true`). CI는 이 루트를 적용하지 않는다.
 2. 출력 `withdrawal_erase_boundary_arn`과 `withdrawal_erase_scheduler_boundary_arn`을 `environments/dev/document-hub`의 `withdrawal_erase_permissions_boundary_arn`, `withdrawal_erase_scheduler_permissions_boundary_arn`에 넣는다.
-3. 검수된 ZIP을 S3에 올리고 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
+3. 검수된 ZIP을 S3에 올리기 전에(S3 업로드 전) 같은 HEAD에서 묶음 명령을 다시 돌려 세 해시를 확인한다. 올린 뒤 버전과 base64 SHA-256을 확정한다. 네 값을 모두 넣는다. 도구 고정값: PR 256 검수 HEAD(커밋 SHA는 rebase 병합 뒤 바뀔 수 있음, 고정 기준은 아래 두 해시) `42e2c7fc5f1970fce761e087676b39258921c2da`, 묶음 SHA-256 `2fa6c7cddc9895cbcf2f0b532463b1ed09d3e96f8f501976b7e6a0bea1a71ffa`, source_code_hash `L6bHzdyYlcvPLwtTJGOx7QnT6W+PUBl2t+agvqGnH/o=`. 문서화된 묶음 명령을 같은 HEAD에서 다시 돌려 세 값이 일치함을 확인했다. 적용 전 조건: 병합된 dev에서 묶음을 다시 만들어 SHA-256과 source_code_hash가 위 값과 같은지 확인한다. 다르면 적용하지 않는다.
 4. `withdrawal_erase_enabled = true`만 켜고 적용한다. 모드는 `preview`, 일정은 끈다. 승인 번호는 넣지 않는다.
 5. 함수를 손으로 한 번 실행한다 (§6의 명령). 결과의 개수와 오류를 확인한다. 쓰기는 없다.
 6. §7의 필수 조건 4개가 모두 확인되고 Owner가 승인 번호를 주면 `withdrawal_erase_mode = "execute"`와 `withdrawal_erase_execute_approval_id`를 넣는다. 이때 환경 변수와 역할 정책(쓰기 권한 3개)이 함께 바뀌므로 적용은 정책 변경으로 보인다.
@@ -89,9 +89,9 @@
 | 읽기 불가 (`unreadable`, 지표 WithdrawalHubEraseUnreadable) | 상태 표나 허브 표의 행을 읽지 못했다 | 표 권한과 행 형식을 확인한다. 그 계정은 건너뛰고 다음 날 다시 본다. |
 
 경보 평가 창: 기한 임박은 1시간 창 12개 중 1개 이상, 기한 초과는 1개 중 1개, 백로그는 12개 중 1개 이상(10 초과), 하트비트는 26시간 동안 신호가 없으면 울린다. 매일 다시 울리는 것은 설계상 기대이며 AWS에서 미확인이다. OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
-기한 임박 기준의 자세한 정의는 §5 한 곳에만 적는다.
+
 OK 알림은 삭제 완료가 아니다. 완료는 실행 결과의 개수와 완료 기록으로만 확인한다.
-기한 임박 기준: 기한까지 48시간 이하 남은 미삭제 계정이 있으면 임박이다 (도구 NEAR_SECONDS = 2일, platform-services PR 256 42e2c7fc). 이 값은 이 실행서 §5에만 적는다.
+기한 임박 기준: 기한까지 48시간 이하 남은 미삭제 계정이 있으면 임박이다 (도구 NEAR_SECONDS = 2일, platform-services PR 256 42e2c7fc).
 기한을 넘겨 지운 날: DeadlineExceeded 1과 함께 함수가 오류로 끝나 errors 경보도 같이 울릴 수 있다. 다음 날에는 정상으로 돌아온다. 도구는 기한이 지난 계정도 계속 지운다.
 로그에는 계정 번호를 남기지 않는다. 확인은 개수와 결과 코드로만 한다.
 
