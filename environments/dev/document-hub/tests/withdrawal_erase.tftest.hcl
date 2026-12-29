@@ -181,7 +181,7 @@ run "erase_enabled_preview_schedule_off" {
     error_message = "Both table names must be set in the environment."
   }
   assert {
-    condition     = length(output.withdrawal_erase_summary.alarms) == 5 && output.withdrawal_erase_summary.schedule_name == null
+    condition     = length(output.withdrawal_erase_summary.alarms) == 7 && output.withdrawal_erase_summary.schedule_name == null
     error_message = "Schedule off: three alarms (errors, at-risk, mass-withdrawal), no schedule, no completed alarm."
   }
   assert {
@@ -225,7 +225,7 @@ run "erase_enabled_schedule_on" {
     error_message = "Schedule retry must be 0 and the scheduler carries its ceiling."
   }
   assert {
-    condition     = length(output.withdrawal_erase_summary.alarms) == 6 && contains(keys(output.withdrawal_erase_summary.alarms), "heartbeat")
+    condition     = length(output.withdrawal_erase_summary.alarms) == 8 && contains(keys(output.withdrawal_erase_summary.alarms), "heartbeat")
     error_message = "Schedule on: four alarms, including the 26-hour completed alarm."
   }
   assert {
@@ -339,5 +339,49 @@ run "window_defaults_plan_cleanly" {
     withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
     withdrawal_erase_package_s3_object_version = "3VersionIdExample"
     withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+}
+
+run "window_start_must_be_24" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_start_after_hours         = 23
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_start_after_hours]
+}
+
+run "window_deadline_under_72_is_refused" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_deadline_hours            = 71
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  expect_failures = [var.withdrawal_erase_deadline_hours]
+}
+
+run "erase_timeout_is_900_seconds" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  assert {
+    condition     = output.withdrawal_erase_summary.timeout_seconds == 900 && output.withdrawal_erase_summary.alarms["failed"].evaluation_periods == 1
+    error_message = "The erase function timeout is fixed at 900 seconds, and a Failed alarm must exist."
   }
 }

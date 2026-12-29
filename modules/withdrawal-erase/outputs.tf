@@ -59,6 +59,7 @@ output "summary" {
       dimensions         = alarm.dimensions
       actions            = alarm.alarm_actions
     } }
+    timeout_seconds  = var.timeout_seconds
     erase_policy     = aws_iam_role_policy.erase.policy
     logs_policy      = aws_iam_role_policy.logs.policy
     scheduler_policy = one(aws_iam_role_policy.scheduler_invoke[*].policy)
