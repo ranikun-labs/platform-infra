@@ -45,6 +45,24 @@ resolve_product() {
   [[ "$FUNCTION_NAME" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || die "product list: function name is empty or invalid; refused before AWS"
   [[ "$ALLOWED_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "product list: repository is empty or invalid; refused before AWS"
   [[ -n "$RELEASE_ALIASES" ]] || die "product list: no alias to move; refused before AWS"
+  # Type and shape checks (RPL-647 review). Error text names only the product and the item, never a value.
+  local key
+  for key in requires_db_check route_required writes_manifest; do
+    jq -e --arg p "$p" --arg k "$key" '.products[$p] | has($k) and (.[$k] | type == "boolean")' "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 \
+      || die "product list: $p.$key must be true or false (JSON boolean); refused before AWS"
+  done
+  jq -e --arg p "$p" '.products[$p].route_required == false or ((.products[$p].public_host | type) == "string" and (.products[$p].public_host | length) > 0)' \
+    "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 \
+    || die "product list: $p.public_host is required when route_required is true; refused before AWS"
+  jq -e --arg p "$p" '(.products[$p].aliases | type == "array") and all(.products[$p].aliases[]; type == "string")' \
+    "$PRODUCT_CONFIG_FILE" >/dev/null 2>&1 || die "product list: $p.aliases must be a list of names; refused before AWS"
+  while IFS= read -r alias_name; do
+    [[ "$alias_name" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || die "product list: $p has an alias name with an invalid format; refused before AWS"
+  done < <(jq -r --arg p "$p" '.products[$p].aliases[]' "$PRODUCT_CONFIG_FILE")
+  # Caller files must sit under this product's own repository (.github/workflows/).
+  while IFS= read -r caller_file; do
+    [[ "$caller_file" == "$ALLOWED_REPO/.github/workflows/"* ]] || die "product list: $p has a caller file outside its repository; refused before AWS"
+  done < <(jq -r --arg p "$p" '((.products[$p].caller_workflows.release // []) + (.products[$p].caller_workflows.rollback // []))[]' "$PRODUCT_CONFIG_FILE")
   # DB migration gate: declared per product (no database = off), never by an empty input.
   PRODUCT_HAS_DB="$(jq -r --arg p "$p" 'if .products[$p].requires_db_check then "yes" else "no" end' "$PRODUCT_CONFIG_FILE")"
   # Route check: the API must be verified to point at alias live before any write (identity, OAuth, MCP).

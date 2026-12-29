@@ -38,6 +38,20 @@ FIELDS = ("FUNCTION_NAME", "ALLOWED_REPO", "RELEASE_ALIASES", "PRODUCT_HAS_DB", 
           "BUILDER_MANIFEST", "CALLER_WORKFLOWS")
 
 
+def _reject_duplicates(pairs):
+    """object_pairs_hook: a product name that appears twice in the JSON is an error, not the last one silently."""
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate product name: {key}")
+        seen[key] = value
+    return seen
+
+
+def load_products(path):
+    return json.loads(Path(path).read_text(), object_pairs_hook=_reject_duplicates)["products"]
+
+
 class ProductListTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rpl647-list-"))
@@ -154,6 +168,65 @@ class ProductListTest(unittest.TestCase):
         text = (REPO / "scripts" / "dev-lambda-release" / "lib.sh").read_text()
         self.assertEqual(text.count('PRODUCT_CONFIG_FILE="$LAMBDA_ROOT/config/dev-lambda-products.json"'), 1)
         self.assertNotIn("PRODUCT_CONFIG_FILE=${", text)
+
+
+    # ---- review 234: each type and shape item must be present and of the right JSON type
+    def test_each_boolean_item_must_be_a_real_boolean(self):
+        for product in EXPECTED:
+            for key in ("requires_db_check", "route_required", "writes_manifest"):
+                for label, value in (("missing", "__missing__"), ("null", None), ("string", "true")):
+                    with self.subTest(product=product, key=key, kind=label):
+                        data = json.loads(REAL_CONFIG.read_text())  # fresh copy each subtest
+                        if value == "__missing__":
+                            del data["products"][product][key]
+                        else:
+                            data["products"][product][key] = value
+                        self.write_config(data)
+                        self.assert_refused(self.resolve(product), f"{product}.{key} must be true or false")
+
+    def test_route_required_true_needs_a_public_host(self):
+        for product, empty in (("identity", ""), ("devai-oauth", None), ("devai-mcp", "")):
+            with self.subTest(product=product):
+                data = self.config()
+                data["products"][product]["public_host"] = empty
+                self.write_config(data)
+                self.assert_refused(self.resolve(product), f"{product}.public_host is required")
+
+    def test_alias_names_have_a_safe_format(self):
+        data = self.config()
+        data["products"]["finance"]["aliases"] = ["live/../x"]
+        self.write_config(data)
+        self.assert_refused(self.resolve("finance"), "alias name with an invalid format")
+
+    def test_aliases_must_be_strings(self):
+        data = self.config()
+        data["products"]["finance"]["aliases"] = [5]
+        self.write_config(data)
+        self.assert_refused(self.resolve("finance"), "aliases must be a list of names")
+
+    def test_caller_file_must_sit_under_the_product_repository(self):
+        data = self.config()
+        data["products"]["devai-mcp"]["caller_workflows"]["release"] = [
+            "ranikun-labs/platform-services/.github/workflows/dev-lambda-auto-deploy.yml"]
+        self.write_config(data)
+        self.assert_refused(self.resolve("devai-mcp"), "caller file outside its repository")
+
+    # ---- the product names are exactly the six expected ones (duplicates are refused by the loader below)
+    def test_product_names_are_exactly_the_expected_six(self):
+        self.assertEqual(set(load_products(REAL_CONFIG)), set(EXPECTED))
+        self.assertEqual(len(EXPECTED), 6)
+
+    def test_duplicate_product_name_in_the_json_is_refused(self):
+        text = REAL_CONFIG.read_text()
+        dup = text.replace('"finance": {', '"finance": {"function_name": "x", "repository": "a/b", "aliases": ["live"],'
+                           ' "caller_workflows": {"release": [], "rollback": []}, "requires_db_check": true,'
+                           ' "route_required": false, "public_host": null, "writes_manifest": false},\n    "finance": {', 1)
+        self.assertNotEqual(dup, text)
+        path = self.tmp / "dup.json"
+        path.write_text(dup)
+        with self.assertRaises(ValueError):
+            load_products(path)
+        self.assertEqual(len(set(EXPECTED)), 6)
 
 
 if __name__ == "__main__":

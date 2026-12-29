@@ -13,7 +13,7 @@ on:
         value: ${{ jobs.release.outputs.deploy_state || jobs.rollback.outputs.deploy_state }}
     inputs:
       product:
-        description: finance, carelog, document-hub, identity, devai-oauth or devai-mcp. Allowlisted with its function name, caller repository, aliases, public domain and checks in scripts/dev-lambda-release/lib.sh.
+        description: finance, carelog, document-hub, identity, devai-oauth or devai-mcp. Allowlisted in config/dev-lambda-products.json (read by scripts/dev-lambda-release/lib.sh); the checks stay in lib.sh.
         required: true
         type: string
       mode:
