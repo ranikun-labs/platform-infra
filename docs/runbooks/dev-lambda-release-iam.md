@@ -37,7 +37,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 |---|---|---|---|
 | `aws_account_id` | 둘 다 | DEV 계정 12자리 | 코드에 쓰지 않는다. 실행할 때만 넘긴다 |
 | `aws_region` | 둘 다 | DEV 리전 | Lambda와 같은 리전 |
-| `github_ids` | iam | 제품별 호출 저장소의 숫자 `owner_id`와 `repo_id` | 비면 그 제품 역할을 켤 수 없다. 8절의 진단으로 확인한다. platform-services 값은 아직 확인되지 않았다(UNKNOWN) |
+| `github_ids` | iam | 제품별 호출 저장소의 숫자 `owner_id`와 `repo_id` | 비면 그 제품 역할을 켤 수 없다. 8절의 진단으로 확인한다. platform-services의 owner·repo ID는 2026-12-29에 GitHub API 값과 대조했다. 실제 토큰 값은 아직 확인하지 않았다(NOT_RUN) |
 | `job_workflow_ref` | iam | `ranikun-labs/platform-infra/.github/workflows/dev-lambda-release.yml@<승인된 40자리 SHA>` | 비우면 역할을 켤 수 없다. 와일드카드·브랜치는 거절된다 |
 | `route_targets` / `release_route_targets` | 둘 다, 같은 값 | identity, devai-oauth, devai-mcp별 API ID(`api_id`)와 정확한 integration ID 목록 | 비우면 그 제품 역할을 켤 수 없다. 와일드카드·경로는 거절된다. 라우트가 바뀌면 목록도 바꾼다 |
 | `ssm_parameter_arns` / `release_ssm_parameter_arns` | 둘 다, 같은 값 | DB 적용 SHA를 읽을 때만, 정확한 파라미터 ARN 하나 | 기본은 비움(7절 SSM 항목) |
@@ -120,7 +120,7 @@ Dev AI Lambda(로그인 identity, OAuth, MCP, 문서 허브)를 자동 배포하
 
 1. 라우트 목록은 정확한 값이다. API에 integration이 추가되면 목록에 없는 integration을 읽을 때 권한이 거절되고 릴리스가 멈춘다(fail closed). 그때 목록을 고친다.
 2. 실제 토큰 클레임은 NOT_RUN이다(8절). 조건 키 지원 자체는 8절에서 AWS 문서로 확인했다.
-3. platform-services의 owner·repo ID는 확인되지 않았다(UNKNOWN). 확인 전에는 identity와 document-hub 역할을 켤 수 없다.
+3. platform-services의 owner·repo ID는 2026-12-29에 GitHub API 값과 대조했다. 실제 토큰 값은 아직 확인하지 않았다(NOT_RUN). 실제 토큰 확인 전에는 identity와 document-hub 역할을 켤 수 없다.
 4. 경계 자원이 실제 계정에 있는지, 그 내용이 역할 권한과 맞는지는 적용 뒤 확인이다(NOT_RUN).
 5. 문서 허브 별칭(web, mcp) 소유권(Terraform과 릴리스 도구)은 PR 172 문서 8.1절의 Owner 결정이다.
 6. 보관소 객체 보존 기간은 정하지 않았다(Owner 결정).
