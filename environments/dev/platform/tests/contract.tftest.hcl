@@ -1400,8 +1400,6 @@ run "u10_lambda_roles_trust_and_boundary" {
       snapshot_read   = true
     }
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
-    # RPL-633: this run checks the shared ceiling on all four roles, so the invoke switch is explicitly off here.
-    mcp_document_hub_invoke_enabled = false
   }
 
   assert {

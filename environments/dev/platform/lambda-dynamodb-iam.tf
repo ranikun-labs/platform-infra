@@ -47,9 +47,9 @@ variable "mcp_resource_permissions_boundary_arn" {
 }
 
 variable "mcp_document_hub_invoke_enabled" {
-  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). On by default. The role gets the dedicated mcp_resource ceiling (computed from aws_account_id unless mcp_resource_permissions_boundary_arn is given). Off = no invoke and the shared ceiling again."
+  description = "Let the mcp_resource role invoke the mcp alias of the document hub Lambda (RPL-633). Off by default. Turn on only after the dedicated mcp_resource ceiling (release-boundaries) is applied. When on, the ceiling ARN is built from aws_account_id unless mcp_resource_permissions_boundary_arn is given."
   type        = bool
-  default     = true
+  default     = false
 }
 
 locals {
