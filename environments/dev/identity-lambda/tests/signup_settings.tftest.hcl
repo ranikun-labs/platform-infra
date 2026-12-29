@@ -31,6 +31,7 @@ variables {
   api_id                            = "abc123"
   disconnect_enabled                = true
   dev_ai_email_login_enabled        = true
+  dev_ai_email_signup_enabled = false
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"
@@ -362,6 +363,7 @@ run "same_audience_twice_rejected" {
   variables {
     dev_ai_disconnect_audience = "devai-identity-disconnect"
     dev_ai_email_login_enabled = true
+    dev_ai_email_signup_enabled = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
