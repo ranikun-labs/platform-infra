@@ -48,7 +48,7 @@
 - Identity의 `live` 별칭은 `ignore_changes = [function_version]`이라서 **apply는 `live`를 옮기지 않는다.** apply는 새 버전만 게시하고, `live`는 12.8절 3번 순서(RevisionId 기록, CodeSha256 확인, `update-alias` 1회)로 따로 옮긴다. 이 단계에서는 옮기지 않는다. 코드 필드(빌드 위치·해시)도 Terraform이 관리하지 않는다(`ignore_changes`).
 - 따라서 apply 전에 Plan에서 **함수 설정 수정 1건과 `document-hub` 별칭 추가 1건뿐이고, 코드와 `live` 변경이 없는지** 확인하고, apply 전의 `live` 버전과 RevisionId를 기록해 둔다.
 - Owner 실계정 시험이 끝난 뒤에만 apply한다. 이 적용은 `document-hub` 별칭을 새 버전으로 처음 만들므로 `live`는 옮기지 않는다(12.8절 4번). apply 뒤 아래를 모두 확인한다. 로그인 항목은 `live`가 그대로인지 보는 확인이다.
-- apply가 중간에 실패하면: 새 계획에서 `document-hub` 함수의 `function_version`을 확인한다. 적용 전 최신 게시 번호와 같으면 다시 적용하지 않고, 상태를 보고한다.
+- apply가 중간에 실패하면: 새 계획에서 로그인 서버 함수(`ranikun-platform-dev-identity`)의 `document-hub` 별칭이 가리킬 `function_version`을 확인한다. 이 값은 허브 함수(`dev-platform-document-hub`)의 버전이 아니다. 적용 전 최신 게시 번호와 같으면 다시 적용하지 않고, 상태를 보고한다.
 
 | 확인 항목 | 기대 결과 | 실패 시 |
 |---|---|---|
@@ -147,9 +147,10 @@
 ## 6. 환경 변수 변경과 별칭
 
 - 현재 `origin/dev` 기준:
-  - 허브 별칭 `web`·`mcp`는 `coalesce(var.<별칭>_alias_version, 최신 게시 버전)`이다(`environments/dev/document-hub/main.tf:220-225`). Terraform apply는 별칭을 최신 게시 버전으로 옮긴다. 환경 변수 변경은 그 apply에서 바로 반영된다.
-  - 배포 도구(`docs/dev-lambda-release.md` §8.1)가 별칭을 옮기면, 다음 Terraform plan이 변수 값으로 되돌리려 한다. 두 주체가 서로 되돌리는 충돌이다. 소유권은 Owner가 정한다(§8).
-- PR 170(별칭 버전 무시, `ignore_changes`)이 `dev`에 병합되면 달라진다. 그때는 Terraform이 별칭을 무시하므로 환경 변수 변경은 **배포 도구가 별칭을 옮길 때까지 실제 트래픽에 반영되지 않는다.** 옛 버전으로 되돌리면 옛 환경 변수(표 이름, Identity ARN, CORS)도 함께 돌아온다. 이 절차서의 확인 단계는 두 경우 모두에서 "별칭이 옮겨진 뒤 반영을 확인한다"를 따른다.
+  - 허브 별칭 `web`·`mcp`는 `ignore_changes = [function_version]`이라 **Terraform apply는 별칭을 옮기지 않는다**(`environments/dev/document-hub/main.tf:240-250`). 별칭은 생성 때만 `coalesce(var.<별칭>_alias_version, 최신 게시 버전)`을 쓴다.
+  - 환경 변수 변경은 apply로 새 버전만 게시한다. 실제 트래픽에 반영되는 것은 배포 도구가 별칭을 새 버전으로 옮긴 뒤다(6-1절과 같다).
+  - 옛 버전으로 되돌리면 옛 환경 변수(표 이름, Identity ARN, CORS)도 함께 돌아온다. 이 절차서의 확인 단계는 "별칭이 옮겨진 뒤 반영을 확인한다"를 따른다.
+  - 배포 도구와 Terraform의 별칭 소유 충돌(`docs/dev-lambda-release.md` §8.1)은 이 설정으로 해소됐다. 별칭 소유 기준은 §8을 본다.
 
 ### 6-1. SnapStart 켜기 (RPL-633)
 
