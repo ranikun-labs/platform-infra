@@ -18,8 +18,8 @@ mock_provider "aws" {
 }
 
 variables {
-  dev_ai_email_login_enabled  = true
-  dev_ai_email_signup_enabled = false
+  dev_ai_email_login_enabled        = true
+  dev_ai_email_signup_enabled       = false
   aws_region                        = "ap-northeast-2"
   aws_account_id                    = "111122223333"
   identity_lambda_enabled           = true
@@ -52,7 +52,7 @@ variables {
 run "email_login_true_sends_true" {
   command = apply
   variables {
-    dev_ai_email_login_enabled = true
+    dev_ai_email_login_enabled  = true
     dev_ai_email_signup_enabled = false
   }
 

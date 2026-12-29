@@ -31,7 +31,7 @@ variables {
   api_id                            = "abc123"
   disconnect_enabled                = true
   dev_ai_email_login_enabled        = true
-  dev_ai_email_signup_enabled = false
+  dev_ai_email_signup_enabled       = false
   dev_ai_auth = {
     enabled                 = true
     environment             = "dev"
@@ -361,8 +361,8 @@ run "google_without_disconnect_audience_rejected" {
 run "same_audience_twice_rejected" {
   command = plan
   variables {
-    dev_ai_disconnect_audience = "devai-identity-disconnect"
-    dev_ai_email_login_enabled = true
+    dev_ai_disconnect_audience  = "devai-identity-disconnect"
+    dev_ai_email_login_enabled  = true
     dev_ai_email_signup_enabled = false
     dev_ai_auth = {
       enabled                 = true
