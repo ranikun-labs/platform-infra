@@ -17,7 +17,7 @@
 ## 1. 선행 조건 (모두 끝나기 전에는 이 실행서를 실행하지 않는다)
 
 1. `scripts/dev-terraform`의 허용 루트에 `document-hub`가 없다(`case "$root"` 목록). PR 175가 병합돼 루트가 허용된 뒤에만 `scripts/dev-terraform` 명령이 돈다.
-2. 호출 워크플로(`ranikun-labs/platform-services`), 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`, 배포 역할 `DEV_LAMBDA_RELEASER_ROLE_ARN`, 버킷 `DEV_LAMBDA_ARTIFACT_BUCKET`, environment `dev-lambda-document-hub`(필수 검토자, 배포 브랜치 `dev`만), 신뢰 정책과 S3 접두사 권한은 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절에 따라 Owner가 만든다. 이번 변경에서는 만들지 않았다.
+2. 호출 워크플로(`ranikun-labs/platform-services`), 저장소 변수 `DEV_LAMBDA_RELEASE_ENABLED`, 배포 역할 `DEV_LAMBDA_RELEASER_ROLE_ARN`, 버킷 `DEV_LAMBDA_ARTIFACT_BUCKET`, environment(현재 운영 중: `dev-lambda-document-hub`, 필수 검토자. 전환 뒤: 저장소 공용 `dev-lambda`, 승인자 0명, 배포 브랜치 `dev`만), 신뢰 정책과 S3 접두사 권한은 릴리스 문서(`docs/dev-lambda-release.md`) 8.2절에 따라 Owner가 만든다. 이번 변경에서는 만들지 않았다.
 3. 릴리스 도구의 초록 결과만으로 성공이라고 보지 않는다. 실행 결과의 `deploy_state`와 두 별칭의 버전을 직접 확인한다(5절, 7절). `deployed_unverified`, `failed_manual_required`, `reverted`, `superseded`는 성공이 아니다. 단 document-hub는 공개 확인 주소가 없어 `deployed_unverified`가 정상 결과일 수 있다. 이때는 5절의 해시·버전 대조로 판단한다.
 4. Terraform 적용과 별칭 이동은 각각 별도 Owner 승인이 있어야 한다.
 
@@ -66,7 +66,7 @@ M1을 통과하면 되돌리기 모드로 두 별칭을 N으로 옮긴다.
 
 - 워크플로: `ranikun-labs/platform-services`의 `dev-lambda-release.yml` 호출. `product=document-hub`, `mode=rollback`, `rollback_version=N`, `rollback_confirm_config_diff=true`.
 - `rollback_confirm_config_diff=true`는 환경 값이 바뀌었다는 사실을 사람이 확인했다는 표시다. 확인 없이 실행하면 도구가 설정 차이(환경 값 포함)를 보고 멈춘다(`rollback.sh`의 설정 비교, `lib.sh`의 `CONFIG_FIELDS`).
-- 환경 승인: `dev-lambda-document-hub` environment의 필수 검토자가 승인해야 실행된다.
+- 환경 승인: 현재는 `dev-lambda-document-hub` environment의 필수 검토자가 승인해야 실행된다. 전환 뒤에는 승인자 0명이라 이 승인 단계가 없어진다(Owner 확인 전까지 확인했다고 쓰지 않는다).
 - 도구는 `web`을 먼저 옮기고 `mcp`를 나중에 옮긴다. 두 번째가 실패하면 옮긴 별칭을 이전 버전으로 되돌리고 실패로 끝난다.
 
 ## 5. 이동 후 확인
