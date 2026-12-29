@@ -6,7 +6,7 @@
 #   withdrawal_erase_schedule_enabled   true (needs the first): the daily run at 11:00 UTC. Off = run by hand only.
 #   withdrawal_erase_mode               preview (default) reports only. execute deletes withdrawn accounts' document-hub rows (ACCT#, RL#).
 #                                       Sign-up data, the account-status row and other products' data are never deleted. Execute needs
-#                                       withdrawal_erase_execute_approval_id (the Owner's approval number). Switching only changes one environment variable.
+#                                       withdrawal_erase_execute_approval_id (the Owner's approval number). Switching changes one environment variable and the role's three write statements, and keeps erasing after the deadline.
 # Not here, on purpose: the two permissions ceilings (release-boundaries, environments/dev/release-boundaries/withdrawal-erase-boundary.tf),
 # the alert topic (alarm_topic_arns above), the hub table (document-hub root), the account-status table (environments/dev/platform).
 
@@ -158,8 +158,8 @@ variable "withdrawal_erase_deadline_hours" {
   type        = number
   default     = 120
   validation {
-    condition     = var.withdrawal_erase_deadline_hours >= 72 && var.withdrawal_erase_deadline_hours <= 120
-    error_message = "deadline_hours must be between 72 and 120."
+    condition     = var.withdrawal_erase_deadline_hours >= 96 && var.withdrawal_erase_deadline_hours <= 120 && floor(var.withdrawal_erase_deadline_hours) == var.withdrawal_erase_deadline_hours
+    error_message = "deadline_hours must be a whole number between 96 and 120."
   }
 }
 
@@ -178,7 +178,7 @@ variable "withdrawal_erase_batch_size" {
   type        = number
   default     = 10
   validation {
-    condition     = var.withdrawal_erase_batch_size >= 1 && var.withdrawal_erase_batch_size <= 10
+    condition     = var.withdrawal_erase_batch_size >= 1 && var.withdrawal_erase_batch_size <= 10 && floor(var.withdrawal_erase_batch_size) == var.withdrawal_erase_batch_size
     error_message = "batch_size must be between 1 and 10."
   }
 }

@@ -4,8 +4,9 @@
 # products' data are never deleted by this function.
 # Permissions: modules/withdrawal-erase-policy (exact statements, no PutItem or batch verb, no account-status write, no other table).
 # UpdateItem can create an item when its key is absent, so "no insert" is not a guarantee by itself; the keys are limited to ACCT#*.
-# Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline (accounts already past the deadline only with include_late). Changing the mode
-# changes only an environment variable of the function (no resource is added or removed).
+# Mode: preview (default) counts and reports only. execute deletes document rows of withdrawn accounts from +24h after withdrawal until the +120h deadline (accounts past the deadline are still erased and counted as deadline_exceeded). Changing the mode
+# changes one environment variable and the role's three write statements (only in execute). No resource is added or removed.
+# Known limit (E6): until platform-services PR 256 is merged, the tool's ledger and restore contract items are not fully implemented.
 # Order is in docs/runbooks/dev-withdrawal-erase.md.
 
 locals {
@@ -166,7 +167,7 @@ resource "aws_scheduler_schedule" "daily" {
 #                     (The old mass-withdrawal metric WithdrawalsLast24Hours has no source in the tool, so it was replaced.)
 #   config-rejected   ConfigRejected >= 1, 5-minute windows, 1 of 1. Bad environment values.
 #   failed            Failed Sum >= 1, 1-hour windows, 1 of 1, missing data = not breaching (no-signal is heartbeat's job).
-#   unreadable        Unreadable Maximum >= 1, 1-hour windows, 1 of 1, missing data = not breaching.
+#   unreadable        Unreadable Maximum >= 1, 1-hour windows, 1 of 1, missing data = not breaching. A status or hub table row that could not be read.
 #   heartbeat         Heartbeat Sum < 1 over 26 one-hour windows, 26 of 26, missing data = breaching. Only when the schedule is on.
 #                     The tool sends Heartbeat on every completed run, so a silent day or a renamed metric shows as an alarm.
 locals {
@@ -204,7 +205,7 @@ locals {
     unreadable = {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseUnreadable", statistic = "Maximum", period = 3600, evaluations = 1, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
-      description = "Erase run could not read the status or hub table rows. Runbook section 5.", on = true
+      description = "Erase run could not read a row (status or hub table) it needed. Runbook section 5.", on = true
     }
     heartbeat = {
       namespace   = local.metric_namespace, metric = "WithdrawalHubEraseHeartbeat", statistic = "Sum", period = 3600, evaluations = 26, datapoints = 26,
