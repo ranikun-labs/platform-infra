@@ -230,7 +230,7 @@ run "script_contract_commands_match_actions" {
       ))),
       toset([
         "lambda get-alias", "lambda update-alias", "lambda get-function-configuration", "lambda update-function-code",
-        "lambda publish-version", "lambda wait", "lambda get-function-url-config",
+        "lambda publish-version", "lambda wait", "lambda get-function-url-config", "lambda invoke",
         "s3api head-object", "s3api put-object",
         "apigatewayv2 get-integration", "apigatewayv2 get-api-mappings", "apigatewayv2 get-routes",
         "ssm get-parameter",
@@ -243,7 +243,7 @@ run "script_contract_commands_match_actions" {
     condition = length(aws_iam_role_policy.release) >= 0 && length(setsubtract(
       toset([
         "lambda get-alias", "lambda update-alias", "lambda get-function-configuration", "lambda update-function-code",
-        "lambda publish-version", "lambda wait", "lambda get-function-url-config",
+        "lambda publish-version", "lambda wait", "lambda get-function-url-config", "lambda invoke",
         "s3api head-object", "s3api put-object",
         "apigatewayv2 get-integration", "apigatewayv2 get-api-mappings", "apigatewayv2 get-routes",
         "ssm get-parameter",
@@ -269,6 +269,8 @@ run "script_contract_commands_match_actions" {
             "lambda:PublishVersion", "lambda:GetFunction", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:PutObject",
           ],
           contains(["identity", "devai-oauth", "devai-mcp"], k) ? ["apigateway:GET", "lambda:GetFunctionUrlConfig"] : [],
+          # RPL-647: the hub's web-alias check calls lambda invoke. Allowed for the hub only. Not required (see the next assert).
+          k == "document-hub" ? ["lambda:InvokeFunction"] : [],
         ))
       )) == 0
     ])
@@ -560,4 +562,51 @@ run "github_owner_id_not_numeric_rejected" {
   }
 
   expect_failures = [var.github_ids]
+}
+
+# RPL-647: the web-alias invoke is off by default. Off = no invoke grant anywhere and no guard resource (no plan change).
+run "hub_invoke_off_adds_no_grant_and_no_resource" {
+  command = plan
+
+  variables {
+    artifact_bucket_enabled = true
+    release_roles_enabled   = ["identity", "devai-oauth", "devai-mcp", "document-hub"]
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.release : !anytrue([
+        for s in jsondecode(p.policy).Statement : contains(s.Action, "lambda:InvokeFunction")
+      ])
+    ])
+    error_message = "With document_hub_invoke_web_alias off, no role may hold lambda:InvokeFunction."
+  }
+
+  # The guard resource itself is checked in modules/dev-lambda-release-policy/tests (module resources are not visible here).
+  assert {
+    condition     = !strcontains(module.policy["document-hub"].policy_json, "InvokeWebAliasAuthCheck")
+    error_message = "With the switch off the hub policy must not contain the invoke statement."
+  }
+}
+
+# RPL-647: on for the hub only. The grant is exactly the web alias ARN, and no other role gets it.
+run "hub_invoke_on_grants_only_the_web_alias_to_the_hub" {
+  command = plan
+
+  variables {
+    artifact_bucket_enabled       = true
+    release_roles_enabled         = ["identity", "devai-oauth", "devai-mcp", "document-hub"]
+    document_hub_invoke_web_alias = true
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.release : k == "document-hub" ? anytrue([
+        for s in jsondecode(p.policy).Statement : s.Action == ["lambda:InvokeFunction"] && s.Resource == ["arn:aws:lambda:ap-northeast-2:111122223333:function:dev-platform-document-hub:web"]
+        ]) : !anytrue([
+        for s in jsondecode(p.policy).Statement : contains(s.Action, "lambda:InvokeFunction")
+      ])
+    ])
+    error_message = "The invoke grant must be the document-hub web alias ARN only, and no other role may hold it."
+  }
 }
