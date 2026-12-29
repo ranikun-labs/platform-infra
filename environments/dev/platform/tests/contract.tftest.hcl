@@ -1733,3 +1733,30 @@ run "u10_oauth_code_issue_and_handoff_permissions" {
     error_message = "TransactWriteItems is not an IAM action and Scan is not used at runtime."
   }
 }
+
+run "idle_scale_to_zero_gateway_absent_off_by_default" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled = true
+  }
+
+  assert {
+    condition     = output.idle_scale_to_zero_gateway_absent_enabled == false
+    error_message = "Gateway-absent path must stay off unless the DEV opt-in is set."
+  }
+}
+
+run "idle_scale_to_zero_gateway_absent_opt_in_wires_through" {
+  command = plan
+
+  variables {
+    idle_scale_to_zero_enabled                = true
+    idle_scale_to_zero_gateway_absent_enabled = true
+  }
+
+  assert {
+    condition     = output.idle_scale_to_zero_gateway_absent_enabled == true && output.idle_scale_to_zero_alarm_name == "test-dev-idle-scale-to-zero"
+    error_message = "The DEV opt-in must reach the module and keep the same alarm."
+  }
+}
