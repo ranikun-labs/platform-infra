@@ -31,6 +31,29 @@ run "erase_statements_exact" {
         }
       },
       {
+        Sid      = "AccountStatusScanProjection"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Scan"]
+        Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }
+          StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+          "Null"                      = { "dynamodb:Attributes" = "false" }
+        }
+      },
+      {
+        Sid      = "AccountStatusGetItem"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
+      },
+      {
+        Sid      = "DevAiGrantStatusTableName"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table"]
+      },
+      {
         Sid      = "DocumentHubEraseDeleteRowsNoReturn"
         Effect   = "Allow"
         Action   = ["dynamodb:DeleteItem"]
@@ -53,27 +76,10 @@ run "erase_statements_exact" {
         }
       },
       {
-        Sid      = "AccountStatusScanProjection"
+        Sid      = "AccountStatusConditionCheck"
         Effect   = "Allow"
-        Action   = ["dynamodb:Scan"]
+        Action   = ["dynamodb:ConditionCheckItem"]
         Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
-        Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["accountId", "accountStatus", "withdrawnAt"] }
-          StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
-          "Null"                      = { "dynamodb:Attributes" = "false" }
-        }
-      },
-      {
-        Sid      = "AccountStatusReadOnly"
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
-        Resource = ["arn:aws:dynamodb:ap-northeast-2:111122223333:table/dev-platform-account-status"]
-      },
-      {
-        Sid      = "DevAiGrantStatusTableName"
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter"]
-        Resource = ["arn:aws:ssm:ap-northeast-2:111122223333:parameter/dev/platform/devai-grant/account-status-table"]
       },
     ]
     error_message = "Erase statements must match the reviewed grant exactly."
@@ -127,5 +133,16 @@ run "ceiling_is_the_same_grant" {
   assert {
     condition     = jsondecode(output.scheduler_boundary_json).Statement == output.scheduler_statements
     error_message = "The scheduler ceiling must hold exactly the invoke statement."
+  }
+}
+
+run "read_only_mode_has_no_write_action" {
+  command = plan
+  variables {
+    write_enabled = false
+  }
+  assert {
+    condition     = length([for s in output.erase_statements : s if contains(s.Action, "dynamodb:DeleteItem") || contains(s.Action, "dynamodb:UpdateItem") || contains(s.Action, "dynamodb:ConditionCheckItem")]) == 0
+    error_message = "Preview role must carry no write or ConditionCheckItem statement."
   }
 }

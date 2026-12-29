@@ -21,7 +21,8 @@ variable "withdrawal_erase_scheduler_boundary_enabled" {
 }
 
 module "withdrawal_erase_policy" {
-  source = "../../../modules/withdrawal-erase-policy"
+  source        = "../../../modules/withdrawal-erase-policy"
+  write_enabled = true
 
   aws_region     = var.aws_region
   aws_account_id = var.aws_account_id

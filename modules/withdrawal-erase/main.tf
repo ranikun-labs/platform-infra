@@ -34,7 +34,8 @@ locals {
 
 # Statements live in modules/withdrawal-erase-policy (shared with the ceiling in environments/dev/release-boundaries).
 module "policy" {
-  source = "../withdrawal-erase-policy"
+  source        = "../withdrawal-erase-policy"
+  write_enabled = var.mode == "execute"
 
   aws_region                = var.aws_region
   aws_account_id            = var.aws_account_id
@@ -89,16 +90,14 @@ resource "aws_lambda_function" "erase" {
   source_code_hash  = var.package_source_code_hash
 
   environment {
-    variables = {
-      DEV_AI_ACCOUNT_STATUS_TABLE   = var.account_status_table_name
-      DEV_AI_DOCUMENT_HUB_TABLE     = var.document_hub_table_name
-      DEV_AI_HUB_ERASE_MODE         = var.mode
-      DEV_AI_HUB_ERASE_INCLUDE_LATE = var.include_late ? "true" : "false"
-      # TEMPORARY names below: confirm with the Product implementation.
+    variables = merge({
+      DEV_AI_ACCOUNT_STATUS_TABLE = var.account_status_table_name
+      DEV_AI_DOCUMENT_HUB_TABLE   = var.document_hub_table_name
+      # Names are the platform-services tool names (dev_ai_withdrawal_hub_erase.py). Start, deadline and batch are the Product-confirmed values.
       DEV_AI_HUB_ERASE_START_HOURS    = tostring(var.start_after_hours)
       DEV_AI_HUB_ERASE_DEADLINE_HOURS = tostring(var.deadline_hours)
       DEV_AI_HUB_ERASE_BATCH_SIZE     = tostring(var.batch_size)
-    }
+    }, { for k, v in { DEV_AI_WITHDRAWAL_HUB_ERASE_MODE = "EXECUTE_V1" } : k => v if var.mode == "execute" })
   }
 
   depends_on = [aws_cloudwatch_log_group.erase, aws_iam_role_policy.erase, aws_iam_role_policy.logs]
@@ -159,13 +158,15 @@ resource "aws_scheduler_schedule" "daily" {
 }
 
 # ---- Alarms. Names start with dev-devai- (the alert topic accepts only that prefix). All use the caller's topics.
-#   errors          5-minute windows, 1 of 1. A crash or timeout shows in the run's own window.
-#   at-risk         1-hour windows, 1 of 12. At-risk = withdrawn accounts not yet erased, where the remaining regular runs are 1 or fewer,
-#                   or the deadline is within 48 hours. Count >= 1 means act (runbook section 5). It sounds again each day while the
-#                   count stays at 1 or more; that daily repeat is the designed behaviour and is not yet confirmed in AWS.
-#   mass-withdrawal 1-hour windows, 1 of 12. More than 10 withdrawals in 24 hours: check before any execute run.
-#   completed-missing  1-hour windows, 26 of 26 breaching. Only when the schedule is on (a healthy daily run always gives a
-#                      Completed inside any 26-hour span).
+# Metric names are the tool's own (namespace DevAI/DocumentHub, prefix WithdrawalHubErase, no dimensions).
+#   errors            AWS/Lambda Errors, 5-minute windows, 1 of 1. A crash or timeout shows in the run's own window.
+#   deadline-near     DeadlineNear >= 1 in 1-hour windows, 12 of 12. Accounts within 24 hours of the deadline.
+#   deadline-exceeded DeadlineExceeded >= 1, 1 of 1. Accounts already past the deadline (still erased, reported here).
+#   backlog           Backlog > 10, 12 of 12. Accounts left after a run: more than one run's cap is waiting.
+#                     (The old mass-withdrawal metric WithdrawalsLast24Hours has no source in the tool, so it was replaced.)
+#   config-rejected   ConfigRejected >= 1, 5-minute windows, 1 of 1. Bad environment values.
+#   heartbeat         Heartbeat Sum < 1 over 26 one-hour windows, 26 of 26, missing data = breaching. Only when the schedule is on.
+#                     The tool sends Heartbeat on every completed run, so a silent day or a renamed metric shows as an alarm.
 locals {
   alarms = {
     errors = {
@@ -173,20 +174,30 @@ locals {
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = { FunctionName = var.name },
       description = "Withdrawn-document erase function error (crash, timeout, or unfinished run).", on = true
     }
-    at-risk = {
-      namespace   = local.metric_namespace, metric = "WithdrawalEraseAtRiskAccounts", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
+    deadline-near = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseDeadlineNear", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
       operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
-      description = "Erase at risk: withdrawn accounts not erased, with 1 or fewer regular runs left or under 48 hours to the deadline. Runbook section 5.", on = true
+      description = "Erase deadline near: withdrawn accounts within 24 hours of the deadline and not yet erased. Runbook section 5.", on = true
     }
-    mass-withdrawal = {
-      namespace   = local.metric_namespace, metric = "WithdrawalsLast24Hours", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
+    deadline-exceeded = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseDeadlineExceeded", statistic = "Maximum", period = 3600, evaluations = 1, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Erase deadline exceeded: withdrawn accounts past the deadline. They are still erased. Runbook section 5.", on = true
+    }
+    backlog = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseBacklog", statistic = "Maximum", period = 3600, evaluations = 12, datapoints = 1,
       operator    = "GreaterThanThreshold", threshold = 10, missing = "notBreaching", dimensions = {},
-      description = "More than 10 withdrawals in 24 hours. Check before any execute run.", on = true
+      description = "Erase backlog above one run's cap (10). Check before any extra run. Runbook section 5.", on = true
     }
-    completed-missing = {
-      namespace   = local.metric_namespace, metric = "WithdrawalEraseCompleted", statistic = "Sum", period = 3600, evaluations = 26, datapoints = 26,
+    config-rejected = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseConfigRejected", statistic = "Maximum", period = 300, evaluations = 1, datapoints = 1,
+      operator    = "GreaterThanOrEqualToThreshold", threshold = 1, missing = "notBreaching", dimensions = {},
+      description = "Erase function refused its configuration (window or batch values). Runbook section 5.", on = true
+    }
+    heartbeat = {
+      namespace   = local.metric_namespace, metric = "WithdrawalHubEraseHeartbeat", statistic = "Sum", period = 3600, evaluations = 26, datapoints = 26,
       operator    = "LessThanThreshold", threshold = 1, missing = "breaching", dimensions = {},
-      description = "No withdrawn-document erase run completed in the last 26 hours.", on = var.schedule_enabled
+      description = "No withdrawn-document erase run completed in 26 hours, or the metric name is wrong. Runbook section 5.", on = var.schedule_enabled
     }
   }
   enabled_alarms = { for key, alarm in local.alarms : key => alarm if alarm.on }

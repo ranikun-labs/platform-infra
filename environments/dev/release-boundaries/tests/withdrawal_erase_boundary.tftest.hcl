@@ -76,8 +76,8 @@ run "erase_function_ceiling_exact" {
   }
 
   assert {
-    condition     = length(jsondecode(aws_iam_policy.withdrawal_erase[0].policy).Statement) == 8
-    error_message = "Function ceiling must hold the eight erase statements (seven role statements plus the own-log statement)."
+    condition     = length(jsondecode(aws_iam_policy.withdrawal_erase[0].policy).Statement) == 9
+    error_message = "Function ceiling must hold the nine statements (eight role statements: five read, three write; plus the own-log statement)."
   }
 
   assert {

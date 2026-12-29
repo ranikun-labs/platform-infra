@@ -7,8 +7,6 @@
 #   withdrawal_erase_mode               preview (default) reports only. execute deletes withdrawn accounts' document-hub rows (ACCT#, RL#).
 #                                       Sign-up data, the account-status row and other products' data are never deleted. Execute needs
 #                                       withdrawal_erase_execute_approval_id (the Owner's approval number). Switching only changes one environment variable.
-#   withdrawal_erase_include_late       false (default). True also erases accounts already past the deadline. Needs execute mode and a
-#                                       separate withdrawal_erase_include_late_approval_id that differs from the execute approval.
 # Not here, on purpose: the two permissions ceilings (release-boundaries, environments/dev/release-boundaries/withdrawal-erase-boundary.tf),
 # the alert topic (alarm_topic_arns above), the hub table (document-hub root), the account-status table (environments/dev/platform).
 
@@ -56,22 +54,6 @@ variable "withdrawal_erase_execute_approval_id" {
     condition     = var.withdrawal_erase_mode == "preview" || (var.withdrawal_erase_execute_approval_id == null ? false : length(trimspace(var.withdrawal_erase_execute_approval_id)) > 0)
     error_message = "execute mode needs withdrawal_erase_execute_approval_id (the Owner's approval number)."
   }
-}
-
-variable "withdrawal_erase_include_late_approval_id" {
-  description = "RPL-633: a separate Owner approval number for including late accounts. Needed only when withdrawal_erase_include_late is true."
-  type        = string
-  default     = null
-  validation {
-    condition     = !var.withdrawal_erase_include_late || (var.withdrawal_erase_mode == "execute" && try(trimspace(var.withdrawal_erase_include_late_approval_id), "") != "" && try(trimspace(var.withdrawal_erase_include_late_approval_id), "") != try(trimspace(var.withdrawal_erase_execute_approval_id), ""))
-    error_message = "include_late needs execute mode and its own non-blank withdrawal_erase_include_late_approval_id. Spaces are trimmed; it must differ from the execute approval number after trimming."
-  }
-}
-
-variable "withdrawal_erase_include_late" {
-  description = "RPL-633: also erase accounts already past the deadline (DEV_AI_HUB_ERASE_INCLUDE_LATE). Off by default."
-  type        = bool
-  default     = false
 }
 
 variable "withdrawal_erase_account_status_table" {
@@ -160,7 +142,6 @@ module "withdrawal_erase" {
   alarm_topic_arns                   = var.alarm_topic_arns
   schedule_enabled                   = var.withdrawal_erase_schedule_enabled
   mode                               = var.withdrawal_erase_mode
-  include_late                       = var.withdrawal_erase_include_late
   start_after_hours                  = var.withdrawal_erase_start_after_hours
   deadline_hours                     = var.withdrawal_erase_deadline_hours
   batch_size                         = var.withdrawal_erase_batch_size
@@ -187,8 +168,8 @@ variable "withdrawal_erase_start_after_hours" {
   type        = number
   default     = 24
   validation {
-    condition     = var.withdrawal_erase_start_after_hours >= 0 && var.withdrawal_erase_start_after_hours < var.withdrawal_erase_deadline_hours
-    error_message = "start_after_hours must be at least 0 and less than deadline_hours."
+    condition     = var.withdrawal_erase_start_after_hours >= 0 && var.withdrawal_erase_start_after_hours + 48 <= var.withdrawal_erase_deadline_hours
+    error_message = "start_after_hours must be at least 0 and start_after_hours + 48 must not exceed deadline_hours (the tool needs 3 daily runs)."
   }
 }
 

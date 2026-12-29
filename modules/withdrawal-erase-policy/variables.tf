@@ -24,3 +24,9 @@ variable "document_hub_table_name" {
   type    = string
   default = "dev-platform-document-hub"
 }
+
+# true (default) gives the full execute set: the ceiling uses it. The function role passes true only when mode is execute.
+variable "write_enabled" {
+  type    = bool
+  default = true
+}
