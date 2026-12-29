@@ -21,6 +21,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts" / "dev-lambda-release"
+# RPL-647 test-only caller file (used only in the temp copy of lib.sh made by setUp).
+TEST_CALLER_FILE = "ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml"
 
 SHA_A = "a" * 40
 HEAD_SHA = __import__("subprocess").run(
@@ -148,6 +150,25 @@ class ReleaseScriptTest(unittest.TestCase):
         curl = self.bin / "curl"
         curl.write_text(CURL_STUB.format(python=sys.executable))
         curl.chmod(curl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        # RPL-647 test-only setup: run the scripts from a temp copy whose lib.sh caller line is replaced by a test caller file.
+        # The repository lib.sh stays unchanged (finance, carelog, identity have no caller file = refused; see test_dev_lambda_gate_caller.py).
+        # LAMBDA_ROOT is derived from the lib.sh location, so the copy is a small git repo whose HEAD is the WORKFLOW_SHA.
+        copy_root = self.tmp / "repo"
+        self.scripts = copy_root / "scripts" / "dev-lambda-release"
+        shutil.copytree(SCRIPTS, self.scripts)
+        lib = self.scripts / "lib.sh"
+        original = 'CALLER_WORKFLOWS=""'
+        text = lib.read_text()
+        if text.count(original) != 1:
+            raise RuntimeError(f"test setup: expected exactly 1 caller line in lib.sh, found {text.count(original)}")
+        lib.write_text(text.replace(original, f'CALLER_WORKFLOWS="{TEST_CALLER_FILE}"'))
+        git_id = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        subprocess.run(["git", "-C", str(copy_root), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(copy_root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(copy_root), *git_id, "commit", "-q", "-m", "test copy"], check=True)
+        self.workflow_sha = subprocess.run(
+            ["git", "-C", str(copy_root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
         self.gh_seq = self.tmp / "gh-seq.json"
         self.gh_state = self.tmp / "gh-state"
         self.set_tips([SHA_A])
@@ -186,7 +207,8 @@ class ReleaseScriptTest(unittest.TestCase):
             "AWS_REGION": REGION,
             "CALLER_REF": "refs/heads/dev",
             "EVENT_NAME": "push",
-            "WORKFLOW_SHA": HEAD_SHA,
+            "WORKFLOW_SHA": self.workflow_sha,
+            "CALLER_WORKFLOW_REF": TEST_CALLER_FILE + "@refs/heads/dev",
             "FAKE_GH_SEQ": str(self.gh_seq),
             "FAKE_GH_STATE": str(self.gh_state),
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
@@ -206,7 +228,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.state.unlink(missing_ok=True)
         self.gh_state.unlink(missing_ok=True)
         proc = subprocess.run(
-            ["bash", str(SCRIPTS / name)],
+            ["bash", str(self.scripts / name)],
             env=self.env(**env_extra),
             capture_output=True,
             text=True,
@@ -367,7 +389,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.script_file.write_text("{}")
         env = self.env()
         del env["LAMBDA_RELEASE_ENABLED"]
-        proc = subprocess.run(["bash", str(SCRIPTS / "release.sh")], env=env, capture_output=True, text=True)
+        proc = subprocess.run(["bash", str(self.scripts / "release.sh")], env=env, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.calls(), [])
 
@@ -926,6 +948,9 @@ class ReleaseScriptTest(unittest.TestCase):
         env = self.no_db_change_env()
         self.set_tips([env["TEST_SHA"]])
         base.update(env)
+        if product in ("devai-oauth", "devai-mcp"):
+            # These products have their own real caller files in lib.sh (not the test file of setUp).
+            base["CALLER_WORKFLOW_REF"] = "ranikun-labs/oh-my-ai/.github/workflows/dev-lambda-auto-deploy.yml@refs/heads/dev"
         # Saved output of the oh-my-ai builder. Only the OAuth and MCP packages come from it.
         if product in ("devai-oauth", "devai-mcp"):
             base["MANIFEST_PATH"] = self.write_manifest(self.manifest_lines(env["TEST_SHA"]))

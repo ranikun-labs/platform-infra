@@ -160,13 +160,14 @@ class HubReleaseTest(unittest.TestCase):
             "ARTIFACT_BUCKET": BUCKET,
             "AWS_REGION": REGION,
             "WORKFLOW_SHA": HEAD_SHA,
+            "CALLER_WORKFLOW_REF": "ranikun-labs/platform-services/.github/workflows/dev-document-hub-release.yml@refs/heads/dev",
             "WORKFLOW_REPOSITORY": "ranikun-labs/platform-infra",
             "HOME": str(self.tmp),
         }
         env.update(extra)
         return env
 
-    def run_script(self, name, script, **env_extra):
+    def run_script(self, name, script, scripts_dir=None, **env_extra):
         # RPL-647 fixture: the configuration read (fingerprint) answers with the same settings unless a test overrides it.
         cfg = json.dumps({"Environment": {"Variables": {"FEATURE_FLAG": "on"}}, "MemorySize": 256,
                           "Timeout": 10, "Runtime": "java21", "Handler": "app.Handler"})
@@ -175,7 +176,7 @@ class HubReleaseTest(unittest.TestCase):
         self.state.unlink(missing_ok=True)
         self.gh_state.unlink(missing_ok=True)
         return subprocess.run(
-            ["bash", str(SCRIPTS / name)], env=self.env(**env_extra), capture_output=True, text=True, timeout=60
+            ["bash", str((scripts_dir or SCRIPTS) / name)], env=self.env(**env_extra), capture_output=True, text=True, timeout=60
         )
 
     def calls(self):
@@ -595,8 +596,20 @@ class HubReleaseTest(unittest.TestCase):
             "lambda get-function-configuration query=RevisionId": [_resp(out="REVF1")],
             "lambda update-function-code": [_resp(rc=1, err="ResourceConflictException")],
         }
-        proc = self.run_script("release.sh", script, PRODUCT="finance",
-                               CALLER_REPOSITORY="ranikun-labs/finance-harness-be")
+        # RPL-647 test-only: finance has no caller file in lib.sh (refused). A copy gets one line replaced to reach the
+        # update-function-code failure path that this message belongs to. The repository lib.sh is not changed.
+        copy = self.tmp / "scripts"
+        shutil.copytree(SCRIPTS, copy)
+        lib = (copy / "lib.sh").read_text()
+        self.assertEqual(lib.count('CALLER_WORKFLOWS=""'), 1)
+        lib = lib.replace('CALLER_WORKFLOWS=""', 'CALLER_WORKFLOWS="ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml"')
+        # Same LAMBDA_ROOT pointing as the copy above: the commit check reads this checkout (HEAD = WORKFLOW_SHA).
+        lib, n = re.subn(r"(?m)^LAMBDA_ROOT=.*$", f"LAMBDA_ROOT='{REPO}'", lib)
+        self.assertEqual(n, 1)
+        (copy / "lib.sh").write_text(lib)
+        proc = self.run_script("release.sh", script, scripts_dir=copy, PRODUCT="finance",
+                               CALLER_REPOSITORY="ranikun-labs/finance-harness-be",
+                               CALLER_WORKFLOW_REF="ranikun-labs/finance-harness-be/.github/workflows/test-caller.yml@refs/heads/dev")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("FAIL: update-function-code failed; alias live unchanged (not retried)", proc.stderr)
         self.assertNotIn("unbound", proc.stderr)
