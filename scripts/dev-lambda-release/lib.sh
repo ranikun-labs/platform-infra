@@ -583,8 +583,65 @@ route_check() {
 # earlier in the same check does: 503 then 429 stays failed. One failed check makes the whole result failed.
 # Transient results (no answer, 429, 502, 503, 504) are retried at most 2 times. --max-time is above the API's 30 s limit,
 # so a hanging function shows up as an HTTP 5xx answer (failed) and not as a missing answer.
+# document-hub only (RPL-647): one unauthenticated call to the web alias after the switch. It passes only when the alias
+# answers HTTP 401 with error UNAUTHENTICATED (the handler refuses before any data access) and ExecutedVersion is the version
+# this run published (CHECK_EXPECTED_VERSION). The answer body is read from a temporary file, never printed, and deleted.
+# The mcp alias is NOT covered: this check proves nothing about mcp.
+# Unverified (deployed_unverified, no revert): invoke refused (for example access denied), throttled (reserved concurrency 0),
+# transport errors. Failed (the usual failure rules): a function error, another version, or another answer.
+hub_web_check() {
+  local event="$WORK/hub-event.json" meta="$WORK/hub-meta.json" body="$WORK/hub-body.json" err="$WORK/hub-err.txt" verdict
+  printf '%s' '{"httpMethod":"GET","path":"/api/v1/document-hub/documents","resource":"/api/v1/document-hub/documents","headers":{},"multiValueHeaders":{},"queryStringParameters":null,"multiValueQueryStringParameters":null,"pathParameters":null,"stageVariables":null,"requestContext":{"resourcePath":"/api/v1/document-hub/documents","httpMethod":"GET","path":"/api/v1/document-hub/documents","stage":"dev"},"body":null,"isBase64Encoded":false}' >"$event"
+  if ! aws lambda invoke --function-name "$FUNCTION_NAME:web" --invocation-type RequestResponse \
+    --cli-binary-format raw-in-base64-out --payload "fileb://$event" --log-type None "$body" >"$meta" 2>"$err"; then
+    rm -f "$event" "$meta" "$body" "$err"
+    PUBLIC_RESULT="unverified"
+    info "public check: document-hub web alias NOT confirmed (invoke refused, throttled or no answer)"
+    return 0
+  fi
+  verdict="$(python3 -I - "$meta" "$body" "$CHECK_EXPECTED_VERSION" <<'PY'
+import json, sys
+
+meta_path, body_path, expected = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    meta = json.load(open(meta_path))
+except Exception:
+    print("failed_unreadable_meta")
+    sys.exit(0)
+if meta.get("FunctionError"):
+    print("failed_function_error")
+    sys.exit(0)
+if str(meta.get("ExecutedVersion")) != expected:
+    print("failed_other_version")
+    sys.exit(0)
+try:
+    answer = json.load(open(body_path))
+    inner = json.loads(answer.get("body") or "{}")
+    ok = answer.get("statusCode") == 401 and inner.get("error") == "UNAUTHENTICATED"
+except Exception:
+    ok = False
+print("passed" if ok else "failed_other_answer")
+PY
+)" || verdict="failed_checker"
+  rm -f "$event" "$meta" "$body" "$err"
+  case "$verdict" in
+    passed)
+      PUBLIC_RESULT="passed"
+      info "public check: document-hub web alias -> HTTP 401 UNAUTHENTICATED on version $CHECK_EXPECTED_VERSION (as expected; mcp alias not covered)"
+      ;;
+    *)
+      PUBLIC_RESULT="failed"
+      info "public check: document-hub web alias answer not as expected ($verdict; mcp alias not covered)"
+      ;;
+  esac
+}
+
 public_checks() {
   PUBLIC_RESULT="none"
+  if [[ "$PRODUCT" == "document-hub" ]]; then
+    hub_web_check
+    return 0
+  fi
   if (( ${#PUBLIC_CHECKS[@]} == 0 )); then
     info "public check: none defined for $PRODUCT (UNKNOWN: no evidence-backed address in the code)"
     return 0
