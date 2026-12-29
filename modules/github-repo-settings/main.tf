@@ -120,8 +120,12 @@ resource "github_repository_environment" "managed" {
   prevent_self_review = each.value.p.prevent_self_review
   can_admins_bypass   = each.value.p.can_admins_bypass
 
-  reviewers {
-    users = each.value.p.reviewer_user_ids
+  # 승인자 0명(allow_no_reviewers, dev-lambda 전용)이면 reviewers 블록을 만들지 않는다. 승인자가 있는 기존 environment의 plan은 바뀌지 않는다.
+  dynamic "reviewers" {
+    for_each = length(each.value.p.reviewer_user_ids) > 0 ? [1] : []
+    content {
+      users = each.value.p.reviewer_user_ids
+    }
   }
 
   deployment_branch_policy {
