@@ -1,6 +1,6 @@
 # Product Lambda (RPL-643). Shape: function + published versions + alias `live` + exec role + log group + dedicated HTTP API.
 # API traffic goes through the alias (SnapStart-compatible). Every route is AWS_IAM; there is no $default route.
-# Rollback: point the alias at an older version (alias_version), or switch the caller back to ECS.
+# Rollback: the release tool moves the alias to an older published version (alias_version only sets it at creation), or switch the caller back to ECS.
 # Policies are jsonencode locals (plain values), so tests can inspect every statement without a provider call.
 
 locals {
@@ -316,9 +316,15 @@ resource "aws_lambda_function" "this" {
 resource "aws_lambda_alias" "live" {
   count            = local.on
   name             = "live"
-  description      = "API traffic target. Rollback: set alias_version to an older version."
+  description      = "API traffic target. Moved by the release tool only (rollback: docs/dev-lambda-release.md). alias_version sets it at creation."
   function_name    = aws_lambda_function.this[0].function_name
   function_version = coalesce(var.alias_version, aws_lambda_function.this[0].version)
+
+  # The release tool moves live between published versions. A plan must not move it back to alias_version or the newest version
+  # (RPL-641, same rule as identity-lambda and document-hub). alias_version therefore applies only when the alias is created.
+  lifecycle {
+    ignore_changes = [function_version]
+  }
 }
 
 # ---- Dedicated HTTP API (not the shared API). Payload 1.0 matches StreamLambdaHandler (API Gateway REST proxy events).

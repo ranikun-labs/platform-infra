@@ -100,7 +100,7 @@ variable "snap_start" {
 }
 
 variable "alias_version" {
-  description = "Function version the live alias points to. Null means the latest published version. Set an older version number to roll back through the alias."
+  description = "Function version the live alias points to at creation only. Null means the latest published version. After creation the release tool owns the alias (ignore_changes), so changing this later does not move it; roll back with the release tool."
   type        = string
   default     = null
 }
