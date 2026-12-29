@@ -152,7 +152,7 @@
 ## Gateway 내부 비밀을 SSM에서 읽기 (RPL-636, 기본 꺼짐)
 
 - 대상: Gateway 컨테이너의 `PLATFORM_GATEWAY_INTERNAL_SECRET` 하나. 이 값의 `valueFrom`만 `/ranikun/dev/shared/gateway-internal` SSM ARN으로 바뀐다(`gateway-internal-ssm.tf`). 다른 비밀과 옛 읽기 권한은 그대로다.
-- 스위치: platform 루트의 `gateway_internal_from_ssm_enabled`(기본 false). 켜려면 `gateway_execution_ssm_enabled = true`가 먼저 켜져 있어야 한다. 아니면 계획 단계에서 거부된다. `dev-pinned.tfvars`에는 아직 켜지 않는다.
+- 스위치: platform 루트의 `gateway_internal_from_ssm_enabled`(기본 false). 켜려면 `gateway_execution_ssm_enabled = true`가 먼저 켜져 있어야 한다. 아니면 계획 단계에서 거부된다. 이 PR이 `dev-pinned.tfvars`에 `true`를 넣어 켠다(기본 false는 코드에 유지). 켜기 전 확인: `gateway_runtime.secrets`에 `PLATFORM_GATEWAY_INTERNAL_SECRET` 키가 있어야 한다(비공개 secret tfvars, 저장소 밖이라 계획이 거부하면 멈춘다).
 - 켜는 순서:
   1. 실행 역할 권한(`gateway_execution_ssm_enabled`)과 상한 입력이 적용되어 있는지 확인한다(위 바 단계).
   2. 파라미터 값을 한 번 복사한다(Owner 승인된 일회성 작업, 이 PR은 복사하지 않는다).
