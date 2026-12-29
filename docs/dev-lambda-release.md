@@ -121,7 +121,7 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 | 이름 | 종류 | 값 |
 |---|---|---|
 | `DEV_LAMBDA_RELEASE_ENABLED` | 변수 | 꺼짐 상태에서는 설정하지 않는다. 켤 때만 `true` |
-| `DEV_LAMBDA_RELEASER_ROLE_ARN` | 전환 전(ffa9bed3 호출)에만 필요. 전환 뒤 워크플로는 역할 주소를 계산하므로 쓰지 않는다 | 저장소(제품별) |
+| `DEV_LAMBDA_RELEASER_ROLE_ARN` | 변수 | 전환 전(ffa9bed3 호출)에만 필요. 전환 뒤에는 워크플로가 역할 주소를 계산하므로 쓰지 않는다. 저장소(제품별) |
 | `DEV_LAMBDA_ARTIFACT_BUCKET` | 변수 | 5.2의 버킷 이름 |
 | `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 변수 | 기존 값 재사용 |
 | `dev-lambda` (저장소마다 하나) | environment | 승인자 0명(관리자 우회 금지), 배포 브랜치 `dev`로 제한(7절). 주의: 문서 허브가 이 환경으로 옮기면 배포마다 받던 Owner 환경 승인이 없어진다(Owner가 이 점을 확인했다고 쓰지 않는다). GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400). 기존 `dev-lambda-<제품>` 환경은 지우지 않는다(보호 유지) |
@@ -523,7 +523,6 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 | oh-my-ai의 OAuth와 MCP 허용 파일 | 자동 배포 파일은 파일에 제품이 고정돼 있다 | 롤백 파일은 입력으로 제품을 고르므로 두 제품을 파일 수준에서 나누지 못한다 |
 | 문서 허브 배포별 Owner 승인 | 승인자 0명으로 제거된다 | dev 병합이 마지막 관문이 된다 |
 
-platform-services의 보호 규칙 세부(필수 체크 유무)는 공개 문서에 적지 않는다.
 
 병합 순서 (전환 절차, 스위치는 끈 상태에서 시작):
 1. PR 227 병합과 main 반영(환경 정의 코드). 호출 저장소에 영향이 없다.
@@ -538,7 +537,7 @@ platform-services의 보호 규칙 세부(필수 체크 유무)는 공개 문서
 위험한 순서: 5번(호출 고정 버전 변경)을 2번(환경 적용)보다 먼저 하고 스위치까지 켜면, `dev-lambda`가 보호 없이 자동 생성된 채 배포가 실행될 수 있다. 3번(이 PR 병합)과 2번은 순서를 바꿔도 안전하다(호출 쪽은 ffa9bed3 고정, 스위치 꺼짐). 4번보다 먼저 5번을 하면 역할 인증이 실패한다(닫힌 실패, 배포는 안 된다). 역할 신뢰를 바꾸면 옛 고정 버전 호출은 실패하므로, 역할 적용과 호출 고정 버전 올리기는 같은 시간대에 한다.
 적용 전 확인과 덮어쓰기 방지 (읽기 전용 조회만, 값은 출력하지 않는다):
 - 같은 이름의 environment가 있는지 `gh api repos/<owner>/<repo>/environments/dev-lambda`로 본다. 있으면 보호 규칙과 배포 브랜치 정책을 읽고, 다르면 적용을 멈춘다. 없으면 만든다. 기존 environment는 지우거나 덮어쓰지 않는다.
-- 변수는 `gh api repos/<owner>/<repo>/actions/variables`로 목록만 보고, 같은 이름이 있으면 값을 바꾸지 않는다(값이 맞는지만 확인).
+- 변수는 `gh api repos/<owner>/<repo>/actions/variables --jq '.variables[].name'`로 이름만 보고, 같은 이름이 있으면 값을 바꾸지 않는다(값이 맞는지만 확인, 값은 출력하지 않는다).
 - 전환이 끝날 때까지 옛 환경(`dev-lambda-document-hub`, `dev-lambda-finance`, `dev-lambda-carelog`, `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`)은 지우지 않는다. 되돌리기에 필요하다.
 
 멈출 수 있는 구간:
@@ -546,12 +545,14 @@ platform-services의 보호 규칙 세부(필수 체크 유무)는 공개 문서
 - 호출 고정 버전 변경 뒤 ~ 역할 적용 전: 새 고정 버전 호출이 `dev-lambda`로 인증하지 못해 실패한다.
 - 문서 허브 배포와 되돌리기는 이 두 구간에서 실패할 수 있으므로, Product 시험 기간과 겹치지 않게 같은 시간대에 끝낸다.
 
-예전 방식으로 되돌리는 순서 (옛 환경과 옛 역할 신뢰가 남아 있어야 한다):
+되돌리는 순서 (옛 환경과 옛 역할 신뢰가 남아 있어야 한다. 한 시간대에 끝낸다):
 1. 스위치(`DEV_LAMBDA_RELEASE_ENABLED`)를 끈다.
-2. 역할 신뢰를 옛 값(`environment:dev-lambda-<제품>`)으로 되돌리는 적용을 한다. 옛 커밋 기준 Plan을 다시 만들고 승인을 받는다.
-3. 같은 시간대에 호출 고정 버전을 ffa9bed3으로 되돌린다.
-4. 옛 environment와 보호 설정이 그대로 있는지 확인한다.
-5. 배포와 되돌리기를 시험 1회 한다.
-옛 environment가 없으면 2단계 뒤 인증이 실패한다. 그래서 옛 environment는 되돌리기 가능 기간 동안 남겨 둔다.
+2. 옛 환경 `dev-lambda-<제품>`과 보호 설정이 실제로 있는지 읽기로 확인한다(`gh api repos/<owner>/<repo>/environments/dev-lambda-<제품>`). 없으면 여기서 멈춘다. GitHub은 없는 환경을 보호 없이 자동으로 만들 수 있어 배포가 열릴 수 있다.
+3. 역할 신뢰를 되돌린다. 역할 코드는 PR 231 병합 직전 dev 커밋 `295abe15`을 쓰고, `job_workflow_ref` 값만 `ffa9bed3` 커밋으로 넣는다. `ffa9bed3` 코드로 계획하면 문서 허브 별칭 권한이 빠지므로 쓰지 않는다. 계획에 신뢰 정책 말고 다른 변경이 있으면 멈춘다. 계획을 만든 뒤 승인을 받는다.
+4. 호출 저장소의 고정 버전을 `ffa9bed3`으로 되돌린다(3단계와 같은 시간대).
+5. `DEV_LAMBDA_RELEASER_ROLE_ARN` 변수가 전환 전 값으로 있는지 확인한다(값은 출력하지 않는다).
+6. Owner 결정으로 스위치를 다시 켠다. 문서 허브는 `DEV_LAMBDA_RELEASE_DOCUMENT_HUB_ENABLED`도 켠다.
+7. 배포와 되돌리기를 시험 1회 한다.
+옛 environment는 되돌리기 가능 기간 동안 남겨 둔다.
 
 되돌리기: 호출 고정 버전을 옛 커밋으로 되돌리면 옛 환경 이름을 쓰므로, 위 순서대로 역할 신뢰도 함께 되돌려야 한다.

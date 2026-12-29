@@ -1569,7 +1569,8 @@ class ReleaseScriptTest(unittest.TestCase):
                 proc, state = self.run_product("devai-mcp", change)
                 self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(state, "")
-                self.assertRegex(proc.stdout, r"Only the package was uploaded.*may remain in S3 at dev-lambda/devai-mcp/")
+                self.assertRegex(proc.stdout, r"Only the package was uploaded.*may remain in S3 at dev-lambda/devai-mcp/",
+                                 msg=f"stop={name}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
                 self.assertEqual(self.calls_of("lambda update-function-code"), [])
 
     def test_failed_rollback_records_a_state(self):
