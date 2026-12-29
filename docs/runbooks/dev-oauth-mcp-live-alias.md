@@ -100,3 +100,11 @@ Terraform은 경로를 한 번 켠 뒤 끈 사실을 알 수 없으므로 이 �
 ## 7. 시험 (코드 변경 검증)
 
 `environments/dev/platform`에서 `terraform test`. 새 시험 파일 `tests/devai-live-alias.tftest.hcl`은 기본 꺼짐의 URI·권한 불변, 별칭만 켬, 경로 켬(옛 권한 유지), 옛 권한 제거, 거부 조합, OAuth·MCP 따로 켜기를 확인한다. 실제 AWS 계획의 "두 값 동시 거부"는 시험하지 않았다(NOT_RUN).
+
+## MCP 문서 허브 호출 권한 (RPL-633)
+
+- 기본값은 켜짐(`mcp_document_hub_invoke_enabled = true`). mcp_resource 역할은 문서 허브 Lambda의 `mcp` 별칭 하나만 호출한다.
+- 적용 순서: 전용 상한 `/dev-boundary/dev-platform-mcp-resource`를 release-boundaries에서 먼저 적용한다. platform 루트를 먼저 적용하면 역할 상한 변경이 실패한다.
+- 되돌리기: `mcp_document_hub_invoke_enabled = false`로 바꾼다. 역할은 공통 상한으로 돌아가고 호출 권한은 빠진다.
+- 적용은 기존 Owner 승인 환경에서만 한다. 이 문서는 적용 승인을 대신하지 않는다.
+

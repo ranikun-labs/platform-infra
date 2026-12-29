@@ -45,17 +45,18 @@ variables {
   }
 }
 
-run "null_keeps_the_shared_ceiling" {
+run "switch_off_keeps_the_shared_ceiling" {
   command = plan
 
   variables {
     u10_lambda_roles_enabled        = { mcp_resource = true }
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
+    mcp_document_hub_invoke_enabled = false
   }
 
   assert {
     condition     = aws_iam_role.u10_lambda["mcp_resource"].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
-    error_message = "Without mcp_resource_permissions_boundary_arn the role must keep the shared ceiling."
+    error_message = "With the invoke switch off the role must keep the shared ceiling."
   }
 }
 
@@ -79,14 +80,16 @@ run "own_ceiling_only_for_mcp_role" {
   }
 }
 
-run "invoke_without_own_ceiling_fails" {
+run "switch_on_without_direct_arn_uses_the_computed_ceiling" {
   command = plan
 
   variables {
     u10_lambda_roles_enabled        = { mcp_resource = true }
     lambda_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-lambda"
-    mcp_document_hub_invoke_enabled = true
   }
 
-  expect_failures = [aws_iam_role.u10_lambda]
+  assert {
+    condition     = aws_iam_role.u10_lambda["mcp_resource"].permissions_boundary == "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-mcp-resource"
+    error_message = "On by default the mcp_resource role must get the dedicated ceiling built from aws_account_id."
+  }
 }
