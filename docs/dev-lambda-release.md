@@ -39,7 +39,7 @@
 호출자는 같은 실행(run) 안에서 ZIP을 아티팩트로 올린 뒤 이 워크플로를 호출한다. 입력은 `product`, `mode=release`, `test_sha`(호출자 커밋 전체 SHA), `artifact_name`, `artifact_sha256`(ZIP의 SHA-256 소문자 hex 64자)다.
 
 1. 게이트(environment 없는 `gate` 작업): 스위치, 모드, 제품 허용 목록, 호출 저장소, 배포 ref(`refs/heads/dev`), 이벤트(릴리스는 `push`만, 되돌리기는 `push` 또는 `workflow_dispatch`), `test_sha == 호출자 커밋`, 스크립트 체크아웃이 이 워크플로의 커밋(`job.workflow_sha`)과 같은지 확인한다. 실패하면 승인도 OIDC도 없이 멈춘다. 스위치가 꺼져 있으면 여기서 `OFF`로 끝난다.
-2. 환경 승인: 릴리스·되돌리기 작업이 `dev-lambda-<제품>` environment에 묶인다. 필수 검토자는 environment 설정에서 정한다.
+2. 환경 승인: 릴리스·되돌리기 작업이 저장소별 공용 `dev-lambda` environment에 묶인다(RPL-647 C안, 제품마다 따로 만들지 않는다). 필수 검토자는 environment 설정에서 정한다.
 3. 같은 게이트를 한 번 더 확인한 뒤 OIDC로 릴리스 역할을 맡는다(허용 계정 한정).
 4. 아티팩트 수신: 같은 실행의 아티팩트 한 개(파일 한 개, `.zip`)만 받는다. devai-oauth와 devai-mcp는 `manifest.txt`도 함께 받는다(12.1절).
 4a. 호출자 저장소를 `test_sha`로 전체 이력(`fetch-depth: 0`)까지 체크아웃한다. DB 게이트에 필요하다.
@@ -79,7 +79,7 @@ qualifier 규칙: 함수를 호출할 때는 항상 alias `live` 또는 게시 �
 
 ## 5. 권한과 자원(켜기 전에 사람이 만든다. 이번 변경은 만들지 않았다)
 
-### 5.1 릴리스 IAM 역할 (`DEV_LAMBDA_RELEASER_ROLE_ARN`)
+### 5.1 릴리스 IAM 역할 (`dev-lambda-release-<제품>`)
 
 자원은 정확한 ARN으로 한정한다. 와일드카드 자원은 쓰지 않는다.
 
@@ -121,10 +121,10 @@ RPL-633 이유: `GetAlias`·`UpdateAlias`는 별칭을 Qualifier가 아니라 Na
 | 이름 | 종류 | 값 |
 |---|---|---|
 | `DEV_LAMBDA_RELEASE_ENABLED` | 변수 | 꺼짐 상태에서는 설정하지 않는다. 켤 때만 `true` |
-| `DEV_LAMBDA_RELEASER_ROLE_ARN` | 변수 | 5.1의 역할 ARN |
+| ~~`DEV_LAMBDA_RELEASER_ROLE_ARN`~~ | 더 이상 쓰지 않는다 | 역할 주소는 `arn:aws:iam::<DEV_AWS_ACCOUNT_ID>:role/dev-lambda-release-<제품>`으로 워크플로가 만든다. 함수마다 변수를 등록하지 않는다 |
 | `DEV_LAMBDA_ARTIFACT_BUCKET` | 변수 | 5.2의 버킷 이름 |
 | `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 변수 | 기존 값 재사용 |
-| `dev-lambda-finance`, `dev-lambda-carelog` | environment | 필수 검토자 설정, 배포 브랜치 `dev`로 제한(7절). GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400) |
+| `dev-lambda` (저장소마다 하나) | environment | 필수 검토자 설정, 배포 브랜치 `dev`로 제한(7절). GitHub 환경 설정은 운영 세션 한 곳만 바꾼다(RPL-400). 기존 `dev-lambda-<제품>` 환경은 지우지 않는다(보호 유지) |
 
 스크립트는 공개 저장소 `ranikun-labs/platform-infra`에서 토큰 없이 체크아웃한다. 비밀 값이 필요 없다.
 
@@ -422,7 +422,7 @@ identity의 다른 별칭 `document-hub`도 API 통합으로는 허용하지 않
 | 릴리스 역할 | `lambda:GetFunctionConfiguration` | 제품 함수 ARN(한정자 포함) | 5.1절에 있음 |
 | 릴리스 역할 | 환경 변수가 고객 관리 키로 암호화된 함수면 `kms:Decrypt` | 그 키 ARN | 확인 안 됨. 없으면 설정 비교가 환경 오류로 거절된다 |
 | 릴리스 역할 | `lambda:PublishVersion`, `lambda:UpdateAlias`, `lambda:GetAlias` | identity: `live`만. oauth·mcp: 별칭 생성 후 `live` | oauth·mcp 별칭 없음 |
-| 신뢰 정책 | `sub` = `repo:<호출 저장소>:environment:dev-lambda-<제품>` | 제품별 한 개 | identity(`platform-services`), oauth·mcp(`oh-my-ai`) 없음 |
+| 신뢰 정책 | `sub` = `repo:<호출 저장소>:environment:dev-lambda` | 제품별 역할 한 개(환경은 저장소 공용) | identity(`platform-services`), oauth·mcp(`oh-my-ai`) 없음 |
 | environment | `dev-lambda-identity`, `dev-lambda-devai-oauth`, `dev-lambda-devai-mcp`: 필수 검토자 없음(추천), 배포 브랜치 `dev`만 | 호출 저장소마다 | 없음. 검토자 설정은 Owner 결정 |
 | 호출 저장소 변수 | `DEV_LAMBDA_RELEASE_ENABLED`(꺼짐), `DEV_LAMBDA_RELEASER_ROLE_ARN`, `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_AWS_ACCOUNT_ID`, `AWS_REGION` | 저장소 | 확인 안 됨(켜기 전 필요) |
 
@@ -492,3 +492,23 @@ Terraform이 `$LATEST`의 설정을 바꾼 뒤 배포하는 순서:
 - 되돌리는 값: 2. 같은 명령에 `--reserved-concurrent-executions 2`를 넣는다. 0으로 두면 MCP 호출이 모두 막히므로 긴급 차단에만 쓴다. 긴급 차단을 풀 때는 아래 확인 명령으로 5인지 본다.
 - Terraform으로 넘길 때: 기존 함수를 import하고 `reserved_concurrent_executions`를 그때의 AWS 값과 같게 적는다. plan에 이 값의 변경이 없는지 확인한 뒤 적용한다.
 - 확인하지 않은 것(UNKNOWN): 계정의 미예약 동시 실행 풀 여유. 이 저장소에서 확인하지 않았다.
+
+### 12.12 새 Lambda 추가 절차와 DEV 배포 환경 (RPL-647 C안)
+
+결정(Owner 승인): 저장소마다 DEV 배포 environment `dev-lambda` 하나를 쓰고, 함수마다 역할 `dev-lambda-release-<제품>`을 둔다. 함수 권한은 역할별로 따로 제한한다.
+
+- 역할 주소: 워크플로가 `arn:aws:iam::<DEV_AWS_ACCOUNT_ID>:role/dev-lambda-release-<제품>`으로 만든다. 제품 이름은 게이트의 허용 목록을 통과한 뒤에만 쓰인다.
+- 역할 신뢰: `sub`는 `environment:dev-lambda`, `job_workflow_ref`는 제품별로 정한다(`job_workflow_ref_by_product`). 한 제품의 도구 버전을 올려도 다른 제품 역할은 바뀌지 않는다.
+- 함수 실행 설정(SSM 파라미터)과 GitHub 배포 환경은 다른 것이다. 실행 비밀값은 GitHub 환경에 넣지 않는다.
+
+| 순서 | 담당 | 내용 | Owner 승인 |
+|---|---|---|---|
+| 1 | 제품 저장소 담당 | 호출 워크플로(배포·되돌리기)를 dev 브랜치에서 `uses:`로 호출, `DEV_AWS_ACCOUNT_ID`·`AWS_REGION` 변수 확인 | 병합 |
+| 2 | 공통 인프라 담당 | 함수 허용 목록(`lib.sh`)에 제품 한 줄, 역할 목록(`release-iam`)과 상한(`release-boundaries`)에 제품 한 항목, 필요하면 `job_workflow_ref_by_product` | 한 번에 묶은 AWS 계획 승인 |
+| 3 | 공통 인프라 담당 | 상한 계획 → 역할 계획 → 적용(순서 고정) | 위 승인에 포함 |
+| 4 | 공통 인프라 담당 | 저장소 `dev-lambda` 환경이 있는지 확인(없으면 GitHub 설정 세션이 만든다) | GitHub 설정 승인 1회 |
+
+한계(알려진 것):
+- 호출 워크플로 파일 검사(`github.workflow_ref`)는 아직 넣지 않았다. 재사용 워크플로 안에서 호출자 파일을 가리키는 값을 공식 문서로 확실히 확인하지 못했다. 확인 전까지 같은 저장소의 dev 병합 권한이 있으면 다른 제품의 역할을 호출할 수 있다. 실제 배포 1회로 확인한 뒤 넣는다.
+- `dev-lambda` 환경은 같은 저장소의 모든 제품이 공유한다. 검토자 0명은 보호 모듈이 허용하지 않아, 이 환경은 관리 대상이 아니다(검토자·관리자 우회 설정을 코드로 강제하지 못한다).
+- 환경이 없으면 GitHub이 보호 없이 자동으로 만든다. 워크플로 병합 전에 환경을 먼저 만든다.
