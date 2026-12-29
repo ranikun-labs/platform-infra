@@ -250,7 +250,8 @@ class ReleaseScriptTest(unittest.TestCase):
     # ---- RPL-647: wait for the published version to be Active before any alias moves.
     # The poll interval is 0 and the budget small, so no test sleeps. Each poll costs at least one budget unit.
     WAIT_QUERY = "[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]"
-    FAST_WAIT = {"LAMBDA_RELEASE_POLL_SECONDS": "0", "LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS": "2"}
+    FAST_WAIT = {"LAMBDA_RELEASE_POLL_SECONDS": "0", "LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS": "2",
+                 "LAMBDA_RELEASE_MAX_POLLS": "3"}
 
     def _is_wait_call(self, line, version):
         """A fake-aws log line of the readiness poll (the log holds the raw argument list)."""
@@ -313,6 +314,36 @@ class ReleaseScriptTest(unittest.TestCase):
         script = self.happy_script()
         script[self._wait_key(6)] = [_resp(out="Active\tPublishedVersions\tOff")]
         proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_inactive_version_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="Inactive\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Inactive", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_unknown_state_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="Weird\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unknown state", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_empty_readiness_answer_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_rollback_snapstart_off_keeps_alias(self):
+        script = self.rollback_script()
+        script[self._wait_key(5)] = [_resp(out="Active\tPublishedVersions\tOff")]
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5", **self.FAST_WAIT)
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.calls_of("lambda update-alias"), [])
 

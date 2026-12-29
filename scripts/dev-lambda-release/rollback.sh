@@ -18,7 +18,7 @@ fi
 TARGET="${ROLLBACK_VERSION:-}"
 is_published_version "$TARGET" || die "rollback_version must be a published version number (\$LATEST and other values are refused)"
 # RPL-647: the target must be Active (and SnapStart optimized when on) before any alias moves; it waits a bounded time.
-wait_version_active "$TARGET" || die "version $TARGET is not found or not Active ($WAIT_REASON) (nothing changed)"
+wait_version_active "$TARGET" 300 || die "version $TARGET is not found or not Active ($WAIT_REASON) (nothing changed)"
 
 # ---- 2. Already there, or move every alias with RevisionId (no retry). All aliases must point at one version first.
 declare -a ATTEMPTED=()
