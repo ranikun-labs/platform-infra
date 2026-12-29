@@ -163,6 +163,7 @@ AI 세션은 이미 Owner 본인 GitHub 계정으로 동작한다(Claude GitHub 
      - `+ create`(import가 빠졌거나 리소스가 새로 생김). 단 RPL-541 기대 계획의 create 1건(`oh-my-ai/ai-review`의 dev 배포 정책)은 예외다. 18번 절의 기대 목록과 정확히 같을 때만 허용한다.
      - update 또는 delete. 단 RPL-541 기대 계획의 update 1건(`github_repository_environment.managed["oh-my-ai/ai-review"]`)은 예외다. 18번 절과 같을 때만 허용한다.
    - `will be created`가 기존 리소스(기본 브랜치, dev 브랜치, environment, 배포 브랜치 정책)에 나오면 import가 빠진 것이다. 승인하지 않는다. 단 18번 절의 `oh-my-ai/ai-review` dev 배포 정책 create 1건은 예외다.
+   - RPL-647 예외: `platform-services/dev-lambda-document-hub` 환경 create 1건과 그 `dev` 배포 정책 create 1건만 허용한다. 적용 직전에 이 환경이 GitHub에 없음을 화면에서 확인한 경우에만 해당한다. 다른 create·update·delete가 있으면 승인하지 않는다.
    - `github_repository_ruleset`이 나오면 1단계에서는 잘못된 것이다(`dev_ruleset_ids`가 비어 있으면 나오지 않아야 한다). 승인하지 않는다.
    - 파괴 게이트가 실패하면 승인하지 않는다(삭제·교체 있음).
 3. 2번 조건을 만족하고(import만 또는 변경 0), 0~0-2번 확인이 끝났고, 내려받은 `.txt`·`.json`의 SHA-256이 plan job Job Summary의 `SHA-256(상세 .txt)`·`SHA-256(plan .json)` 값과 같을 때만 apply를 승인한다(S3에 저장된 digest와 비교하지 않는다). 확인 전에는 승인하지 않는다. 적용 뒤 다시 plan해서 `No changes`를 확인한다.
