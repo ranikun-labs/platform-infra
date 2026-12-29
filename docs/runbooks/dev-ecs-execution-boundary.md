@@ -164,3 +164,15 @@
 - 꺼진 상태의 배포는 자동으로 되돌리지 않는다.
 - 옛 비밀을 지우기 전 남은 소비자: Core의 `PLATFORM_IDENTITY_PRODUCT_CLAIMS_SERVICE_SECRET`(`dev_dual_auth.product_claims_secret_arn`, 비공개 tfvars 값이 같은 비밀을 가리키는지 UNKNOWN), Carelog의 `GATEWAY_INTERNAL_SECRET`(carelog 루트, 비공개 값), Finance와 Lambda(저장소 안에서 참조 없음, UNKNOWN). 모두 옮기고 관찰한 뒤에만 옛 비밀 삭제를 예약한다(별도 Owner 승인).
 - 모든 소비자를 옮기기 전에는 이 비밀 값을 교체하지 않는다. 급히 교체해야 하면 두 저장소를 같은 값으로 함께 바꾸고, 이 비밀을 쓰는 서비스를 모두 다시 기동한다.
+
+## Core Redis 비밀번호를 SSM에서 읽기 (RPL-636, 코드 기본 꺼짐, DEV 미적용)
+
+- 대상: Core 컨테이너의 `PLATFORM_IDENTITY_REDIS_PASSWORD` 하나. 옛 값은 Secrets Manager `ranikun/dev/shared-identity/redis`의 password 항목이다. 새 위치는 SSM `/ranikun/dev/shared/redis/password`다. 다른 키와 옛 읽기 권한은 그대로다(`core-redis-ssm.tf`).
+- 스위치: platform 루트의 `core_redis_from_ssm_enabled`(기본 false). 켜려면 `core_execution_ssm_enabled = true`가 먼저 켜져 있어야 하고, `core_runtime.secrets`에 이 키가 있어야 한다. 아니면 계획 단계에서 거부된다. `dev-pinned.tfvars`에는 이 PR에서 켜지 않는다.
+- 순서:
+  1. 값 복사: 기존 복사 도구로 값 1개를 옮긴다(값은 출력하지 않는다. Owner 승인된 일회성 작업).
+  2. 실행 역할 권한: `core_execution_ssm_enabled = true`를 적용한다. 상한과 실행 정책 변경 2건이다. 상한은 이미 적용돼 있다는 보고가 있으나 적용 상태는 계획으로 다시 확인한다.
+  3. 시험 작업 1회: 파라미터를 읽을 수 있는지 확인한다.
+  4. 스위치: `core_redis_from_ssm_enabled = true`를 Owner 승인 PR로 넣는다. 기대 변경은 Core 기준 작업 정의 교체 1건(추가 1, 삭제 1로 표시, skip_destroy로 옛 리비전은 AWS에 남는다).
+  5. 배포: 실행 중인 서비스는 새 기준 리비전을 쓰지 않는다. Core 릴리스(`dev-ecs-release`)가 새 기준 리비전을 복사해 서비스에 올려야 적용된다. 이 배포는 DB 마이그레이션 게이트(`migration_path_regex`, `DB_APPLIED_SHA`)에 막혀 있다. V4~V6 DB 변경이 `DB_APPLIED_SHA`로 확인되기 전에는 배포가 `blocked_migration`으로 건너뛰어진다. 이 게이트는 Terraform 계획·적용과 값 복사를 막지 않는다.
+- 되돌리기: 스위치를 `false`로 적용하면 옛 참조 기준 리비전이 새로 만들어진다. 그 뒤 Core를 릴리스해야 실행 중인 서비스가 옛 참조로 돌아간다. 실행 역할 권한 스위치는 SSM 참조 리비전이 쓰이는 동안 끄지 않는다. 옛 비밀은 Core·Carelog·Gateway 소비자를 모두 옮기고 관찰한 뒤에만 별도 Owner 승인으로 지운다.
