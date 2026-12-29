@@ -193,7 +193,10 @@ resource "aws_lambda_alias" "live" {
 }
 ```
 
-후속으로 정리할 것: `alias_version` 변수는 최초 생성 때만 쓰인다는 설명으로 바꾸거나 제거한다. `published_version` 출력은 최신 값을 보장하지 않는다는 설명을 붙인다. `modules/product-lambda` 시험에 `ignore_changes` 검사를 추가한다.
+후속 상태(RPL-641, 2026-12-29 기준):
+- 완료: `modules/product-lambda`의 `live` 별칭에 `ignore_changes = [function_version]`을 넣었다. 이제 Terraform apply는 배포 도구가 옮긴 별칭을 옛 버전이나 최신 버전으로 되돌리지 않는다. `alias_version`은 별칭을 처음 만들 때만 쓰인다(설명과 Finance·Carelog 루트 설명도 같이 고쳤다). 되돌리기는 릴리스 도구로 한다.
+- 완료: 시험 `modules/product-lambda/tests/alias_ownership.tftest.hcl`을 추가했다. 생성 때 `alias_version`이 가리키는 버전, 미지정 때 최신 게시 버전을 확인하고, 별칭 블록에 `ignore_changes`가 있는지 블록 본문으로 검사한다. 실제 드리프트 재현(배포 뒤 apply)은 시험으로 보지 못한다(실계정 NOT_RUN).
+- 아직 아님: `published_version` 출력이 최신 값을 보장하지 않는다는 설명. 제품 함수의 코드 필드(`s3_key`·`source_code_hash`)는 `ignore_changes`가 없어 배포 뒤 apply가 옛 코드 ZIP으로 되돌릴 수 있다. 이 항목은 Owner 결정 뒤 별도 PR로 한다(SnapStart 기본값과 함께 묶지 않는다).
 
 숨은 비용: Terraform이 코드 드리프트를 더 이상 잡지 못한다. 현재 배포 상태의 근거는 S3 키, Lambda 버전 기록, 워크플로 로그로 옮겨간다. 감사 추적은 이 세 곳에서 확인해야 한다.
 

@@ -124,7 +124,7 @@ variable "snap_start" {
 }
 
 variable "alias_version" {
-  description = "Pin the live alias to an older version to roll back. Null = latest."
+  description = "Live alias version at creation only (later changes do not move the alias; the release tool moves it). Null = latest."
   type        = string
   default     = null
 }
