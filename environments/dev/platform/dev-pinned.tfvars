@@ -40,3 +40,6 @@ gateway_execution_ssm_enabled = true
 # Plan: one Gateway baseline task definition replacement (shown as add 1, change 0, destroy 1; skip_destroy keeps the old revision in AWS).
 # The running service does not change until the next Gateway release (td-source=release) takes the new baseline.
 gateway_internal_from_ssm_enabled = true
+# RPL-633: public document hub web routes (17 routes, web alias only). Merge and apply only after the runbook prerequisites
+# (withdrawal check deployed, hub concurrency limit applied) and the Owner public approval. Expected plan: add 35, change 0, destroy 0.
+document_hub_web_routes_enabled = true
