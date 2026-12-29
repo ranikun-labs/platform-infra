@@ -48,6 +48,7 @@
 - Identity의 `live` 별칭은 `ignore_changes = [function_version]`이라서 **apply는 `live`를 옮기지 않는다.** apply는 새 버전만 게시하고, `live`는 12.8절 3번 순서(RevisionId 기록, CodeSha256 확인, `update-alias` 1회)로 따로 옮긴다. 이 단계에서는 옮기지 않는다. 코드 필드(빌드 위치·해시)도 Terraform이 관리하지 않는다(`ignore_changes`).
 - 따라서 apply 전에 Plan에서 **함수 설정 수정 1건과 `document-hub` 별칭 추가 1건뿐이고, 코드와 `live` 변경이 없는지** 확인하고, apply 전의 `live` 버전과 RevisionId를 기록해 둔다.
 - Owner 실계정 시험이 끝난 뒤에만 apply한다. 이 적용은 `document-hub` 별칭을 새 버전으로 처음 만들므로 `live`는 옮기지 않는다(12.8절 4번). apply 뒤 아래를 모두 확인한다. 로그인 항목은 `live`가 그대로인지 보는 확인이다.
+- apply가 중간에 실패하면: 새 계획에서 `document-hub` 함수의 `function_version`을 확인한다. 적용 전 최신 게시 번호와 같으면 다시 적용하지 않고, 상태를 보고한다.
 
 | 확인 항목 | 기대 결과 | 실패 시 |
 |---|---|---|

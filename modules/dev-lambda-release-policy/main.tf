@@ -25,8 +25,10 @@ locals {
       route_domain          = "mcp.devai.ranikunlabs.com"
       alias_by_function_arn = false
     }
-    # RPL-633: GetAlias and UpdateAlias take the alias NAME, and AWS checks them against the function ARN. Only the hub
-    # needs the function ARN added (its alias ARNs stay). Only the hub: other products keep the alias ARNs alone.
+    # RPL-633: GetAlias and UpdateAlias take the alias NAME. AWS reference material lists the function as the target, so an
+    # alias-only grant may be refused (not confirmed against real AWS). Only the hub gets the function ARN added (its alias
+    # ARNs stay). Only the hub: other products keep the alias ARNs alone. Review this value again before a new alias is
+    # created on the hub.
     document-hub = {
       function              = "dev-platform-document-hub"
       aliases               = ["web", "mcp"]
