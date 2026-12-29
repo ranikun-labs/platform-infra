@@ -29,19 +29,43 @@
 
 ## 2. 적용 순서 (기본 꺼짐에서 열기까지)
 
-**웹 경로 적용 전 선행 조건 (모두 끝난 뒤에만 7단계를 승인한다)**
+**웹 경로 적용 전 선행 조건 (아래 전부. 하나라도 확인하지 못하면 병합하지 않는다)**
 
-- 탈퇴 문서 삭제 매일 확인(`withdrawal-check`)이 배포되고 알림 경로가 확인됐다(§12.2 항목 9, `docs/runbooks/dev-withdrawal-check.md`). 점검이 없으면 탈퇴 뒤 문서 삭제 누락을 알 수 없다.
-- 허브 동시 실행 한도 10이 적용됐다(Owner 값, 6단계와 R13의 한도). 한도 0 상태에서는 웹 경로를 켜도 요청이 거부된다.
-- `dev-pinned.tfvars`에 `document_hub_web_routes_enabled = true`가 들어간 변경은 `dev` 병합이 곧 plan·apply 대상이다(`dev-terraform-apply.yml`, 승인 게이트 `dev-infra-apply`). 병합 전에 위 두 조건과 Owner 공개 승인을 확인한다.
-- 이 스위치를 끄는 일은 Terraform 변경이다(웹 route 17개, 호출 권한 17개, 연결 1개 삭제, 예상 35건 삭제). 긴급 차단은 아래 "긴급 차단" 표를 따른다.
+계약 원문: `harness-foundation-docs`의 `docs/contracts/backend-service-foundation/document-hub-contract.md` §12.2 (dev 기준, 9개 MUST).
+
+1. 계약 발효 승인(DH-1). 현재 미정(계약 §13 DH-1, 방향 승인은 발효가 아님).
+2. 쓰기 거래 구현과 실제 엔진에서의 동시 저장·중복·삭제 경쟁 시험.
+3. 실제 계정 확인과 호출 제한(§3, identity 계정 확인).
+4. 계정 삭제 절차와 도구가 문서 허브 항목을 모두 다룸(§4·§5 재삭제 도구).
+5. 인증 계약 개정과 새 권한 승인 (AI 도구를 켤 때만 해당. 웹만 켤 때는 해당 없음).
+6. 개인정보 안내와 이용 안내 개정.
+7. DEV에서 웹 경로 전체 시험과 독립 검수(AI 경로 포함 조건은 5번과 같이 본다).
+8. 공개에 대한 별도 Owner 승인.
+9. 탈퇴 문서 삭제 기한의 매일 확인과 실패 알림 경로(§10.2). 기능 켜짐 전에 준비된다. 현재 상태: 배포 확인 전(AWS 읽기 기준 함수·스케줄·알람 미확인, 이 브랜치에서는 확인 안 함).
+
+추가 선행 조건:
+
+- 웹 alias `web`이 버전 2를 가리키고, 적용 직전 `get-function-configuration --qualifier web`으로 재조회해 버전 2인지 확인한다.
+- 로그인 서버(identity) 예약 동시 실행 20 적용 확인(Product 배포 뒤 Owner 값).
+- 허브 동시 실행 한도 10 적용 확인(Owner 값).
+- `dev-pinned.tfvars`의 `document_hub_web_routes_enabled = true` 병합은 dev 적용 대상이다(`dev-terraform-apply.yml`, 승인 게이트 `dev-infra-apply`). 병합 = 웹 열기이므로 위 조건을 모두 확인한 뒤에만 병합한다.
+
+**웹만 닫기 (스위치 끄기 병합만으로는 닫히지 않는다)**
+
+- CI 계획(`dev-platform-plan.yml`, `allow_destroy: 'false'`)은 삭제 35건을 막는다. 스위치 끄기 병합은 계획 단계에서 멈춘다.
+- 기존 허용 경로: `scripts/dev-terraform plan platform --allow-delete-address <주소> ... --approval-ref <Jira 키>`. 허용 주소는 정확히 35개를 적고(와일드카드 금지), Owner 별도 승인 뒤 같은 계획 파일을 검토 SHA로 적용한다.
+- 35개 주소(키는 `document-hub-routes.tf`의 route 17개 키): `aws_apigatewayv2_integration.document_hub[0]` 1개, `aws_apigatewayv2_route.document_hub["<키>"]` 17개, `aws_lambda_permission.document_hub["<키>"]` 17개.
+- 삭제 없이 웹만 막는 기존 구성은 없다(확인: `devai-api-domains.tf`·`document-hub-routes.tf`에 route 단위 throttling 없음). 추천 1개: 급하면 허브 한도 0(아래), 웹 경로를 계속 닫아 둘 것이면 위 정확 주소 절차를 Owner 승인으로 실행. 구현은 이번 작업 범위 밖.
+- 이 절차를 정하고 계획을 확인하기 전에는 웹을 열지 않는다.
 
 **긴급 차단 (웹·MCP를 빨리 막아야 할 때)**
 
 | 차단 범위 | 방법 | 영향 | 뒤처리 |
 |---|---|---|---|
 | 허브 전체 (웹·MCP 함께) | `document-hub` `reserved_concurrency=0` | 웹과 MCP 호출이 함께 막힌다 | Terraform 입력이므로 0으로 바꾸는 plan·apply가 필요하다. 콘솔·CLI로 먼저 0을 적용했다면 Terraform 값도 0으로 맞춘다. 맞추지 않으면 다음 apply가 한도를 되돌린다 |
-| 웹만 | `document_hub_web_routes_enabled=false` (pinned tfvars 변경 → plan·apply) | 웹 route 17개와 호출 권한 17개 삭제(예상 35건 삭제, 추가 0, 변경 0) | 적용까지 시간이 걸린다. 급하면 위 전체 차단을 쓴다 |
+| 웹만 | 위 "웹만 닫기"의 정확 주소 35개 삭제 절차(Owner 승인) | 웹 route 17개와 호출 권한 17개 삭제 | 계획 확인 전에는 실행하지 않는다. 급하면 위 전체 차단을 쓴다 |
+
+- 긴급 0 설정의 실행자와 승인 방법은 공개 전에 정한다(미정, Owner 결정 필요).
 
 | 단계 | 할 일 (스위치·값) | 실행 주체 | 확인할 것 | 멈출 조건 |
 |---|---|---|---|---|
@@ -52,7 +76,7 @@
 | 4 | DEV 시험 계정으로 재삭제 도구 1회 통과 (삭제 역할을 쓰기 전 필수) | 운영자 + Owner 확인 | 도구 결과 `tool_checks: PASSED`, 시험 계정 행 0건 | 실패하면 삭제 역할 스위치를 켜지 않는다 |
 | 5 | `platform`: `mcp_resource_permissions_boundary_arn`(먼저) → `mcp_document_hub_invoke_enabled`. `document_hub_erasure_role_enabled` + 신뢰 역할·경계 ARN | 관리자 | MCP 경계가 역할에 붙었는지 | MCP 경계 없이 호출 스위치를 켜면 전용 상한 주소를 계정 번호로 만든다. 상한이 AWS에 없어도 계획은 성공하고 적용이 실패한다. 켜기 전에 상한이 있는지 직접 확인한다. |
 | 6 | `document-hub` `reserved_concurrency`를 1 이상으로(Owner 값, 선행 조건의 한도 10). Terraform 입력이라 plan·apply로 적용한다. 웹 경로는 아직 끔 | 관리자 | 함수 동시 실행 상한 값, 내부 호출만 가능 | 값 0 이하·50 초과(검증 실패) |
-| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, 선행 조건과 공개 승인 뒤**. pinned tfvars 병합 = plan·apply 대상). 켜기 전 필수: `document-hub`의 `PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS`가 정확히 `https://devai.ranikunlabs.com`이어야 한다. 함수를 켜 둔 상태에서는 Plan이 이 값을 검사해 거부한다. 켜기 전 확인(읽기 한 번, 이 값만 출력): `aws lambda get-function-configuration --function-name <dev 허브 함수> --qualifier web --query "Environment.Variables.PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS" --output text`. 결과가 허용 주소 한 개와 정확히 같아야 한다. 다른 환경 값은 출력하지 않는다 | 관리자 + Owner 공개 승인 | 켠 뒤 확인: 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사. 허용 주소로 OPTIONS를 보내면 `Access-Control-Allow-Origin`이 정확히 그 주소이고 `Vary: Origin`이 있어야 한다: `curl -i -X OPTIONS -H "Origin: https://devai.ranikunlabs.com" -H "Access-Control-Request-Method: GET" https://<웹 도메인>/<경로>`. 다른 주소(예: `https://example.com`)로 같은 요청을 보내면 응답 코드와 헤더를 확인한다. 공개 전 예상: 헤더 없음과 거부(403). 이 예상은 platform-services 코드(DocumentHubCorsConfigurer, Spring CORS)를 읽은 결과이고, DEV에서 실제 응답은 아직 확인하지 못했다(UNKNOWN) | 응답이 예상과 다르면 `document_hub_web_routes_enabled=false` |
+| 7 | `platform`: `document_hub_web_routes_enabled=true` (**마지막 단계, §2 선행 조건 9개 전부와 공개 승인 뒤**. pinned tfvars 병합 = plan·apply 대상). 켜기 전 필수: `document-hub`의 `PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS`가 정확히 `https://devai.ranikunlabs.com`이어야 한다. 함수를 켜 둔 상태에서는 Plan이 이 값을 검사해 거부한다. 켜기 전 확인(읽기 한 번, 이 값만 출력): `aws lambda get-function-configuration --function-name <dev 허브 함수> --qualifier web --query "Environment.Variables.PLATFORM_DOCUMENT_HUB_CORS_ALLOWED_ORIGINS" --output text`. 결과가 허용 주소 한 개와 정확히 같아야 한다. 다른 환경 값은 출력하지 않는다 | 관리자 + Owner 공개 승인 | 켠 뒤 확인: 웹 경로 11개와 OPTIONS 6개의 응답, 로그인 토큰 검사. 허용 주소로 OPTIONS를 보내면 `Access-Control-Allow-Origin`이 정확히 그 주소이고 `Vary: Origin`이 있어야 한다: `curl -i -X OPTIONS -H "Origin: https://devai.ranikunlabs.com" -H "Access-Control-Request-Method: GET" https://<웹 도메인>/<경로>`. 다른 주소(예: `https://example.com`)로 같은 요청을 보내면 응답 코드와 헤더를 확인한다. 공개 전 예상: 헤더 없음과 거부(403). 이 예상은 platform-services 코드(DocumentHubCorsConfigurer, Spring CORS)를 읽은 결과이고, DEV에서 실제 응답은 아직 확인하지 못했다(UNKNOWN) | 응답이 예상과 다르면 §2 긴급 차단(한도 0)을 먼저 하고, 웹 닫기는 정확 주소 35개 Owner 승인 절차로 한다. 스위치 끄기 병합만으로는 닫히지 않는다 |
 
 복원 절차(서비스를 닫고 새 표를 다시 지운 뒤 연결하고, 옛 표를 지우는 것까지)는 §5에 따로 적었다. 복원 역할은 §2의 어느 단계에서도 켜지 않는다.
 
@@ -187,7 +211,7 @@
 
 | 순서 | 할 일 | 확인할 것 |
 |---|---|---|
-| 1 | 웹 경로 끄기: `platform` `document_hub_web_routes_enabled=false` (Terraform 변경, 예상 삭제 35건) | 웹 요청 거부 |
+| 1 | 웹 경로 닫기: 스위치 끄기 병합만으로는 CI가 삭제 35건에서 멈춘다. 정확 주소 35개를 허용한 Owner 승인 계획·적용(§2 "웹만 닫기")으로 한다. 급하면 먼저 2·3번 | 웹 요청 거부(route·권한 삭제 확인) |
 | 2 | MCP 호출 끄기: `mcp_document_hub_invoke_enabled=false` | MCP 호출 거부 |
 | 3 | 허브 동시 실행 상한 0: `document-hub` `reserved_concurrency=0` (Terraform 입력 변경. 긴급 콘솔·CLI 변경을 했다면 Terraform 값도 0으로 맞춘다) | 함수 호출 0 |
 | 4 | 허브의 Identity 호출 권한 끄기: `identity_invoke_enabled=false` (5단계보다 **먼저**. 끄지 않으면 Identity 출력이 null이 되어 허브 Plan이 실패한다) | 허브 Plan 통과 |
