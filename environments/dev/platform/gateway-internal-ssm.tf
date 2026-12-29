@@ -2,7 +2,7 @@
 # entry of gateway_runtime.secrets (set in the secret tfvars, not in this repo), and only that entry's valueFrom changes.
 # Every other secret and the old Secrets Manager grant stay as they are. The execution role must already be able to
 # read the parameter (gateway_execution_ssm_enabled), so this switch refuses to plan without it.
-# Default false: the Gateway task definition is exactly as before. Not turned on in dev-pinned.tfvars.
+# Default false: the code default keeps the Gateway task definition as before. DEV turns it on in dev-pinned.tfvars.
 variable "gateway_internal_from_ssm_enabled" {
   description = "Point the Gateway container's PLATFORM_GATEWAY_INTERNAL_SECRET at the SSM parameter /ranikun/dev/shared/gateway-internal. Requires gateway_execution_ssm_enabled = true and the key present in gateway_runtime.secrets. False keeps the Secrets Manager reference from gateway_runtime.secrets. A new task definition revision is only used after a release (see docs/runbooks/dev-ecs-execution-boundary.md)."
   type        = bool
