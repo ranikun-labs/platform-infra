@@ -182,7 +182,7 @@ run "erase_enabled_preview_schedule_off" {
   }
   assert {
     condition     = length(output.withdrawal_erase_summary.alarms) == 7 && output.withdrawal_erase_summary.schedule_name == null
-    error_message = "Schedule off: three alarms (errors, at-risk, mass-withdrawal), no schedule, no completed alarm."
+    error_message = "Schedule off: seven alarms (errors, deadline-near, deadline-exceeded, backlog, config-rejected, failed, unreadable), no schedule, no heartbeat."
   }
   assert {
     condition     = output.withdrawal_erase_summary.alarms["backlog"].threshold == 10 && output.withdrawal_erase_summary.alarms["backlog"].operator == "GreaterThanThreshold" && output.withdrawal_erase_summary.alarms["backlog"].evaluation_periods == 12 && output.withdrawal_erase_summary.alarms["deadline-near"].evaluation_periods == 12
@@ -190,7 +190,7 @@ run "erase_enabled_preview_schedule_off" {
   }
   assert {
     condition     = output.withdrawal_erase_summary.alarms["deadline-near"].metric == "WithdrawalHubEraseDeadlineNear" && output.withdrawal_erase_summary.alarms["deadline-near"].namespace == "DevAI/DocumentHub"
-    error_message = "At-risk alarm must use DevAI/DocumentHub and WithdrawalEraseAtRiskAccounts."
+    error_message = "Deadline-near alarm must use DevAI/DocumentHub and WithdrawalHubEraseDeadlineNear."
   }
   assert {
     condition     = !strcontains(output.withdrawal_erase_summary.erase_policy, "PutItem") && !strcontains(output.withdrawal_erase_summary.erase_policy, "BatchWriteItem") && !strcontains(output.withdrawal_erase_summary.erase_policy, "TransactWriteItems")
@@ -230,7 +230,7 @@ run "erase_enabled_schedule_on" {
   }
   assert {
     condition     = output.withdrawal_erase_summary.alarms["heartbeat"].evaluation_periods == 26 && output.withdrawal_erase_summary.alarms["heartbeat"].metric == "WithdrawalHubEraseHeartbeat"
-    error_message = "Completed alarm: 26 hourly windows on WithdrawalEraseCompleted."
+    error_message = "Heartbeat alarm: 26 hourly windows on WithdrawalHubEraseHeartbeat."
   }
 }
 
@@ -356,11 +356,11 @@ run "window_start_must_be_24" {
   expect_failures = [var.withdrawal_erase_start_after_hours]
 }
 
-run "window_deadline_under_72_is_refused" {
+run "window_deadline_under_96_is_refused" {
   command = plan
   variables {
     withdrawal_erase_enabled                   = true
-    withdrawal_erase_deadline_hours            = 71
+    withdrawal_erase_deadline_hours            = 95
     withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
     withdrawal_erase_package_s3_bucket         = "artifact-bucket"
     withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
@@ -383,5 +383,39 @@ run "erase_timeout_is_900_seconds" {
   assert {
     condition     = output.withdrawal_erase_summary.timeout_seconds == 900 && output.withdrawal_erase_summary.alarms["failed"].evaluation_periods == 1
     error_message = "The erase function timeout is fixed at 900 seconds, and a Failed alarm must exist."
+  }
+}
+
+run "preview_policy_has_no_write_action" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  assert {
+    condition     = !strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:DeleteItem") && !strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:UpdateItem") && !strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:ConditionCheckItem")
+    error_message = "Preview role must carry no DeleteItem, UpdateItem or ConditionCheckItem."
+  }
+}
+
+run "execute_policy_has_the_three_write_actions" {
+  command = plan
+  variables {
+    withdrawal_erase_enabled                   = true
+    withdrawal_erase_mode                      = "execute"
+    withdrawal_erase_execute_approval_id       = "OWNER-APPROVAL-1"
+    withdrawal_erase_permissions_boundary_arn  = "arn:aws:iam::111122223333:policy/dev-boundary/dev-platform-withdrawal-hub-erase"
+    withdrawal_erase_package_s3_bucket         = "artifact-bucket"
+    withdrawal_erase_package_s3_key            = "withdrawal-erase/tools.zip"
+    withdrawal_erase_package_s3_object_version = "3VersionIdExample"
+    withdrawal_erase_package_source_code_hash  = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+  }
+  assert {
+    condition     = strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:DeleteItem") && strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:UpdateItem") && strcontains(output.withdrawal_erase_summary.erase_policy, "dynamodb:ConditionCheckItem")
+    error_message = "Execute role must carry DeleteItem, UpdateItem and ConditionCheckItem."
   }
 }
