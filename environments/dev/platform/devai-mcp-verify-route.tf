@@ -25,8 +25,9 @@ locals {
   devai_mcp_verify_path = "/.well-known/openai-apps-challenge"
   devai_mcp_verify_on   = var.devai_mcp_verify_route_enabled && local.devai_mcp_route_on == 1 ? 1 : 0
   # One source ARN for both verify permissions: stage any, GET, this path only.
-  # try(): locals are evaluated even when the API count is 0 (switch off); the value is only used when the permission exists.
-  devai_mcp_verify_source_arn = try("${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET${local.devai_mcp_verify_path}", "")
+  # null when the switch is off: the permissions are not created then, so no API index is read.
+  # Never use "" here: an empty source_arn is dropped by the AWS provider and the permission would allow every path.
+  devai_mcp_verify_source_arn = local.devai_mcp_verify_on == 1 ? "${aws_apigatewayv2_api.devai_mcp[0].execution_arn}/*/GET${local.devai_mcp_verify_path}" : null
 }
 
 resource "aws_apigatewayv2_route" "devai_mcp_verify" {
@@ -44,6 +45,13 @@ resource "aws_lambda_permission" "devai_mcp_verify" {
   function_name = local.devai_mcp_fn_arn
   principal     = "apigateway.amazonaws.com"
   source_arn    = local.devai_mcp_verify_source_arn
+
+  lifecycle {
+    precondition {
+      condition     = local.devai_mcp_verify_source_arn != null
+      error_message = "The verify permission needs its exact GET source ARN; an empty source would allow every path."
+    }
+  }
 }
 
 # Qualified permission for alias live, created with the live route (same rule as AllowDevaiMcpApiLive).
@@ -55,5 +63,12 @@ resource "aws_lambda_permission" "devai_mcp_verify_live" {
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
   source_arn    = local.devai_mcp_verify_source_arn
-  depends_on    = [aws_lambda_alias.devai_mcp_live, data.aws_lambda_alias.devai_mcp_live_exists]
+
+  lifecycle {
+    precondition {
+      condition     = local.devai_mcp_verify_source_arn != null
+      error_message = "The verify permission needs its exact GET source ARN; an empty source would allow every path."
+    }
+  }
+  depends_on = [aws_lambda_alias.devai_mcp_live, data.aws_lambda_alias.devai_mcp_live_exists]
 }
