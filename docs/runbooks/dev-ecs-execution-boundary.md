@@ -105,10 +105,10 @@
 - 멈출 조건: 권한 거부 또는 KMS 거부. 실패하면 멈추고, 상한의 `kms:Decrypt` 조건을 고친 뒤 Owner 승인을 다시 받는다.
 
 바. 서비스 하나에 새 상한 연결 (별도 Owner 승인, 비밀은 아직 Secrets Manager)
-- 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_execution_ssm_enabled`, core는 `core_preserve.execution_permissions_boundary_arn`, carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
+- 서비스 하나의 역할 상한 ARN만 새 상한으로 바꾼다. 한 번에 한 서비스만 한다. 연결 위치: gateway는 platform 루트의 `gateway_execution_ssm_enabled`, core는 platform 루트의 `core_execution_ssm_enabled`(권장. 기존 `core_preserve.execution_permissions_boundary_arn` 방식은 스위치가 꺼져 있을 때만 쓴다. 두 방식을 함께 쓰지 않는다), carelog-api는 carelog 루트의 `preserve.execution_permissions_boundary_arn`.
 - 적용 경로(코드 기준, `.github/workflows/dev-platform-plan.yml`·`dev-terraform-apply.yml`):
   - gateway(RPL-636): 환경 secret을 바꾸지 않는다. `environments/dev/platform/dev-pinned.tfvars`의 `gateway_execution_ssm_enabled = true` 한 줄로 켠다. 새 상한 ARN과 SSM 이름 1개(`/ranikun/dev/shared/gateway-internal`)는 코드(`gateway-execution-ssm.tf`)가 만든다. 불리언이라 preserve 객체를 덮어쓰지 않는다. dev 병합으로 계획이 시작되고 `dev-infra-apply` 승인으로 적용한다. 기대 변경은 2건(실행 역할의 상한, 실행 정책)이다. 되돌리기는 이 값을 `false`로 바꾸는 PR과 같은 승인 경로다.
-  - core(RPL-636 스위치, 기본 꺼짐): `core_execution_ssm_enabled`(platform 루트, `core-execution-ssm.tf`)를 켜면 Core 실행 역할 상한은 코드가 만든 `ranikun-platform-dev-core-execution-ssm`이 되고, SSM 이름 `/ranikun/dev/shared/redis/password` 하나만 추가된다. 옛 Secrets Manager ARN은 그대로다. 켜기 전 조건: release-boundaries의 core 입력 `ssm_parameter_names`에 이 이름이 있어야 한다(비공개 tfvars, 코드로 확인 불가). 없으면 기동 시 권한 거부가 난다. `dev-pinned.tfvars`에는 켜지 않는다. 기존 `core_preserve` 연결 방식은 스위치가 꺼져 있을 때 그대로 쓴다.
+  - core(RPL-636 스위치, 기본 꺼짐): `core_execution_ssm_enabled`(platform 루트, `core-execution-ssm.tf`)를 켜면 Core 실행 역할 상한은 코드가 만든 `ranikun-platform-dev-core-execution-ssm`이 되고, SSM 이름 `/ranikun/dev/shared/redis/password` 하나만 추가된다. 옛 Secrets Manager ARN은 그대로다. 켜기 전 조건: release-boundaries의 core 입력에 (1) 현재 Core 작업 정의가 읽는 옛 비밀 주소 전부, (2) 본체와 보조 이미지 저장소, (3) 이 SSM 이름이 있어야 한다(비공개 tfvars, 코드로 확인 불가). (1)이나 (2)가 빠지면 켠 뒤 새 작업의 기동이 실패한다. (3)이 빠지면 '사' 단계에서 SSM 읽기가 거부된다. 이번 변경은 켜지 않는다. 켤 때는 Owner 승인 뒤 gateway처럼 `dev-pinned.tfvars`에 `core_execution_ssm_enabled = true` 한 줄을 넣는 PR로 한다. 기대 변경은 2건(실행 역할의 상한, 실행 정책)이다. 기존 `core_preserve` 연결 방식은 스위치가 꺼져 있을 때 그대로 쓴다.
   - core: 연결 값은 저장소 커밋이 아니다. 값은 GitHub 환경 secret `DEV_PLATFORM_TFVARS_JSON`에서 읽는다(`dev-platform-plan.yml`의 plan 단계). 실제 순서:
     1. 운영 담당이 secret 값에 새 ARN을 넣는다(GitHub 환경 설정, 운영 세션 담당. secret은 다시 읽을 수 없으므로 원본을 가진 사람이 전체 값을 다시 넣는다).
     2. 계획은 수동 실행이 없다. `environments/dev/platform/**` 등 정해진 경로가 바뀐 dev 푸시로만 시작한다. 그 푸시를 만든다(이 경로 변경이 없으면 계획이 시작되지 않는다).
@@ -138,6 +138,7 @@
 - 상한 정책은 지우지 않는다. `prevent_destroy = true`라서 스위치를 끄면 plan이 실패한다. 역할에서 상한이 떨어질 때까지
   정책은 그대로 둔다.
 - 값 이전의 되돌리기는 사 단계 절차를 따른다.
+- core를 `core_execution_ssm_enabled`로 켰다면 이 값을 `false`로 되돌린다. 켜져 있는 동안 `core_preserve.execution_permissions_boundary_arn`은 무시되므로, 그 값만 바꿔서는 되돌아가지 않는다. 켜기 전에 `core_preserve`에 옛 상한이 그대로 있는지 확인한다.
 
 ## 알려진 한계
 
