@@ -89,10 +89,10 @@ run "identity_table_and_ses" {
   command = plan
 
   variables {
-    identity_lambda_enabled    = true
-    create_identity_table      = true
-    identity_table_name        = "identity-test-table"
-    dev_ai_email_login_enabled = true
+    identity_lambda_enabled     = true
+    create_identity_table       = true
+    identity_table_name         = "identity-test-table"
+    dev_ai_email_login_enabled  = true
     dev_ai_email_signup_enabled = false
     dev_ai_auth = {
       enabled                 = true
@@ -407,7 +407,7 @@ run "identity_table_reused_gets_grant" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -433,9 +433,9 @@ run "devai_enabled_rejects_prod_environment" {
   command = plan
 
   variables {
-    identity_lambda_enabled    = true
-    identity_table_name        = "reused-identity-table"
-    dev_ai_email_login_enabled = true
+    identity_lambda_enabled     = true
+    identity_table_name         = "reused-identity-table"
+    dev_ai_email_login_enabled  = true
     dev_ai_email_signup_enabled = false
     dev_ai_auth = {
       enabled                 = true
@@ -486,7 +486,7 @@ run "devai_enabled_without_owner_values_fails" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled = true
     }
@@ -504,7 +504,7 @@ run "consent_without_clients_fails" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -536,7 +536,7 @@ run "devai_enabled_full_wiring" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -605,7 +605,7 @@ run "devai_ses_requires_from_address" {
     ses_identity_arn                  = "arn:aws:ses:ap-northeast-2:111122223333:identity/notify.example.test"
     ses_configuration_set_arn         = "arn:aws:ses:ap-northeast-2:111122223333:configuration-set/notify-example-test"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -676,7 +676,7 @@ run "google_secret_only_keeps_flag_false" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -723,7 +723,7 @@ run "google_enabled_wires_client_and_secret" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_disconnect_audience        = "devai-identity-disconnect"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -833,7 +833,7 @@ run "google_enabled_without_fe_origin_rejected" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_disconnect_audience        = "devai-identity-disconnect"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -912,7 +912,7 @@ run "disconnect_handoff_route_gated" {
     api_id                            = "abc123"
     disconnect_enabled                = true
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1118,7 +1118,7 @@ run "signup_closed_by_default" {
     account_status_clock_skew_seconds = 30
     api_id                            = "abc123"
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1156,7 +1156,7 @@ run "signup_null_stays_closed" {
     api_id                            = "abc123"
     dev_ai_signup_enabled             = null
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1194,7 +1194,7 @@ run "signup_false_is_closed" {
     api_id                            = "abc123"
     dev_ai_signup_enabled             = false
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1234,7 +1234,7 @@ run "signup_true_opens" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_signup_enabled             = true
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1275,7 +1275,7 @@ run "verification_mail_default_adds_no_key" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_signup_enabled             = true
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1311,7 +1311,7 @@ run "verification_mail_html_is_passed_through" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_signup_enabled             = true
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
@@ -1348,7 +1348,7 @@ run "verification_mail_html_image_is_accepted" {
     dev_ai_privacy_notice_version     = "1.0"
     dev_ai_signup_enabled             = true
     dev_ai_email_login_enabled        = true
-    dev_ai_email_signup_enabled = false
+    dev_ai_email_signup_enabled       = false
     dev_ai_auth = {
       enabled                 = true
       environment             = "dev"
