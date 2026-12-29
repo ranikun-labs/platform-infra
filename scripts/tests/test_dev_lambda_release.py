@@ -240,11 +240,88 @@ class ReleaseScriptTest(unittest.TestCase):
             ],
             "lambda publish-version": [_resp(out="6")],
             "lambda get-function-configuration q=6 query=CodeSha256": [_resp(out=self.b64)],
+            "lambda get-function-configuration q=6 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active\tNone\tNone")],
             "lambda update-alias": [_resp(out="{}")],
             "lambda get-function-configuration q=live query=[State,CodeSha256]": [
                 _resp(out=f"Active\t{self.b64}")
             ],
         }
+
+    # ---- RPL-647: wait for the published version to be Active before any alias moves.
+    # The poll interval is 0 and the budget small, so no test sleeps. Each poll costs at least one budget unit.
+    WAIT_QUERY = "[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]"
+    FAST_WAIT = {"LAMBDA_RELEASE_POLL_SECONDS": "0", "LAMBDA_RELEASE_ACTIVE_TIMEOUT_SECONDS": "2"}
+
+    def _is_wait_call(self, line, version):
+        """A fake-aws log line of the readiness poll (the log holds the raw argument list)."""
+        return line.startswith("lambda get-function-configuration ") and f"--qualifier {version} " in line \
+            and "SnapStart.ApplyOn" in line
+
+    def _wait_key(self, version):
+        return f"lambda get-function-configuration q={version} query={self.WAIT_QUERY}"
+
+    def test_pending_version_is_waited_for_before_the_alias_moves(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [
+            _resp(out="Pending\tNone\tNone"),
+            _resp(out="Pending\tNone\tNone"),
+            _resp(out="Active\tNone\tNone"),
+        ]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assert_moved_not_verified(proc)
+        calls = self.calls()
+        last_wait = max(i for i, c in enumerate(calls) if self._is_wait_call(c, 6))
+        first_update = next(i for i, c in enumerate(calls) if c.startswith("lambda update-alias"))
+        self.assertLess(last_wait, first_update, "the alias must move only after the version is Active")
+        self.assertEqual(len([c for c in calls if self._is_wait_call(c, 6)]), 3)
+
+    def test_failed_version_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="Failed\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not ready", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_timeout_while_pending_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="Pending\tNone\tNone")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("timeout", proc.stderr)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_read_error_while_waiting_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(rc=1, err="ServiceException")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_snapstart_waits_for_optimization_to_be_on(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [
+            _resp(out="Active\tPublishedVersions\tOff"),
+            _resp(out="Active\tPublishedVersions\tOn"),
+        ]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assert_moved_not_verified(proc)
+        self.assertEqual(len(self.calls_of("lambda update-alias")), 1)
+        self.assertEqual(len([c for c in self.calls() if self._is_wait_call(c, 6)]), 2)
+
+    def test_snapstart_never_optimized_moves_no_alias(self):
+        script = self.happy_script()
+        script[self._wait_key(6)] = [_resp(out="Active\tPublishedVersions\tOff")]
+        proc = self.run_script("release.sh", script, **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
+
+    def test_rollback_target_that_is_not_active_moves_nothing(self):
+        script = self.rollback_script()
+        script[self._wait_key(5)] = [_resp(out="Pending\tNone\tNone")]
+        proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5", **self.FAST_WAIT)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of("lambda update-alias"), [])
 
     # ---- gate: default off and allowlist
 
@@ -429,7 +506,7 @@ class ReleaseScriptTest(unittest.TestCase):
 
     def rollback_script(self, alias_before="6\tREVB", alias_after="5\tREVC"):
         return {
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active")],
             "lambda get-alias": [_resp(out=alias_before), _resp(out=alias_before), _resp(out=alias_after)],
             "lambda update-alias": [_resp(out="{}")],
             "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
@@ -487,7 +564,7 @@ class ReleaseScriptTest(unittest.TestCase):
     def test_rollback_write_error_then_reread_at_target_and_active_is_success(self):
         script = {
             "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active")],
             "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
             "lambda update-alias": [_resp(rc=1, err="throttled")],
         }
@@ -661,6 +738,7 @@ class ReleaseScriptTest(unittest.TestCase):
         script["lambda publish-version"] = [_resp(out="5")]
         script["lambda get-function-configuration q=5 query=CodeSha256"] = [_resp(out=self.b64)]
         script["lambda get-alias"] = [_resp(out="5\tREVA")]
+        script[self._wait_key(5)] = [_resp(out="Active\tNone\tNone")]
         out = self.tmp / "gh_output"
         proc = self.run_script("release.sh", script, GITHUB_OUTPUT=str(out))
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -675,7 +753,7 @@ class ReleaseScriptTest(unittest.TestCase):
 
     def test_rollback_may_come_from_workflow_dispatch(self):
         script = {
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active")],
             "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
             "lambda update-alias": [_resp(out="{}")],
             "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
@@ -729,7 +807,7 @@ class ReleaseScriptTest(unittest.TestCase):
     def test_rollback_already_at_target_records_state(self):
         out = self.tmp / "gh_output"
         script = {
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active")],
             "lambda get-alias": [_resp(out="5\tREVC")],
         }
         proc = self.run_script("rollback.sh", script, MODE="rollback", ROLLBACK_VERSION="5",
@@ -1286,6 +1364,7 @@ class ReleaseScriptTest(unittest.TestCase):
             "lambda publish-version": [_resp(out="5")],
             "lambda get-function-configuration q=5 query=CodeSha256": [_resp(out=self.b64)],
             "lambda get-alias": [_resp(out="5\tREVA")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active\tNone\tNone")],
         }
         for code, rc, expected in (("401", 0, "already_deployed"), ("200", 2, "failed_manual_required"),
                                    ("000", 1, "deployed_unverified")):
@@ -1419,7 +1498,7 @@ class ReleaseScriptTest(unittest.TestCase):
     def test_manual_rollback_config_difference_needs_confirmation(self):
         script = {
             "lambda get-alias": [_resp(out="6\tREVB"), _resp(out="6\tREVB"), _resp(out="5\tREVC")],
-            "lambda get-function-configuration q=5 query=State": [_resp(out="Active")],
+            "lambda get-function-configuration q=5 query=[State,SnapStart.ApplyOn,SnapStart.OptimizationStatus]": [_resp(out="Active")],
             "lambda get-function-configuration q=5": [_resp(out=self.CFG_DIFF)],
             "lambda get-function-configuration q=live query=State": [_resp(out="Active")],
             "lambda update-alias": [_resp(out="{}")],
