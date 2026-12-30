@@ -1,7 +1,7 @@
 # GitHub 저장소 설정(기본 브랜치, dev 브랜치, environment, dev ruleset)을 코드로 관리하는 루트.
 # 적용은 Owner 승인 후 apply 워크플로(dev-github-settings-apply.yml)로만 한다. 로컬 apply 금지.
 locals {
-  # RPL-393: 스위치가 켜졌을 때만 oh-my-ai-fe에 devai-web environment를 붙인다. 꺼져 있으면 입력을 그대로 넘긴다(변화 0).
+  # RPL-393: 스위치(devai_web_environment_enabled)가 켜졌을 때 oh-my-ai-fe에 devai-web·devai-web-legal environment를 붙인다. 꺼지면 입력을 그대로 넘긴다(변화 0).
   # devai-web: 일반 FE 배포(승인 없음). devai-web-legal: 법률 문서가 바뀐 배포만 쓰는 environment(Owner 1명 검토).
   # 두 environment 모두 main 브랜치만 허용한다. AWS 배포 역할은 devai-web만 신뢰한다(devai-web-legal은 AWS 역할을 받지 못한다).
   devai_web_overlay = {
