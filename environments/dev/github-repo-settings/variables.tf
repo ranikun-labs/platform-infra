@@ -352,3 +352,13 @@ variable "dev_required_approvals" {
   type        = number
   default     = 0
 }
+
+# RPL-393: oh-my-ai-fe 배포 environment 2개(devai-web: 승인자 없음, devai-web-legal: Owner 1명). 둘 다 main 브랜치만.
+# 기본 켜짐(true): 병합만으로는 GitHub가 바뀌지 않는다. 실제 생성은 dev-github-settings-apply의 plan 승인과 apply 승인 뒤에만 된다.
+# 적용하면 추가 4건(environment 2, 배포 브랜치 정책 2), 변경 0, 삭제 0이다. false로 되돌리면 삭제 계획이 생기고 삭제 게이트가 막는다.
+# 배포 토큰 역할은 github-terraform-apply 루트에서 따로 켠다.
+variable "devai_web_environment_enabled" {
+  description = "Attach the devai-web and devai-web-legal environments (main only) to ranikun-labs/oh-my-ai-fe (RPL-393). On by default; creation still needs the workflow plan and apply approvals."
+  type        = bool
+  default     = true
+}
