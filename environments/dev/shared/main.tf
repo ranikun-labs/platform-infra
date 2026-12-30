@@ -26,7 +26,9 @@ resource "aws_subnet" "private" {
   vpc_id            = aws_vpc.shared.id
   availability_zone = var.availability_zones[count.index]
   cidr_block        = var.private_subnet_cidrs[count.index]
-  tags              = merge(local.tags, { Name = "${local.name}-private-${count.index + 1}" })
+  # null when the switch is off, so the existing subnets keep their planned attributes.
+  ipv6_cidr_block = var.ipv6_ssm_path_enabled ? cidrsubnet(local.vpc_ipv6_cidr, 8, count.index) : null
+  tags            = merge(local.tags, { Name = "${local.name}-private-${count.index + 1}" })
 }
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.shared.id
@@ -67,6 +69,32 @@ resource "aws_route_table_association" "private" {
   count          = 2
   subnet_id      = aws_subnet.private[count.index].id
   route_table_id = aws_route_table.private.id
+}
+
+# RPL-636 IPv6 egress path (switch off = none of these exist).
+resource "aws_vpc_ipv6_cidr_block_association" "shared" {
+  count                            = var.ipv6_ssm_path_enabled ? 1 : 0
+  vpc_id                           = aws_vpc.shared.id
+  assign_generated_ipv6_cidr_block = true
+}
+
+locals {
+  # Null while off. Only read through the switch above.
+  vpc_ipv6_cidr = one(aws_vpc_ipv6_cidr_block_association.shared[*].ipv6_cidr_block)
+}
+
+resource "aws_egress_only_internet_gateway" "shared" {
+  count  = var.ipv6_ssm_path_enabled ? 1 : 0
+  vpc_id = aws_vpc.shared.id
+  tags   = merge(local.tags, { Name = "${local.name}-ipv6-egress" })
+}
+
+# Outbound IPv6 only, private subnets only. Public subnets get no IPv6 route. Inbound IPv6 stays closed.
+resource "aws_route" "private_ipv6_egress" {
+  count                       = var.ipv6_ssm_path_enabled ? 1 : 0
+  route_table_id              = aws_route_table.private.id
+  destination_ipv6_cidr_block = "::/0"
+  egress_only_gateway_id      = aws_egress_only_internet_gateway.shared[0].id
 }
 resource "aws_ecs_cluster" "shared" {
   name = local.name
