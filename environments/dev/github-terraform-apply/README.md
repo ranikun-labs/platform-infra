@@ -234,6 +234,17 @@ External requirements (outside this repository; the bucket is not managed here):
 6. Set the repository variable from the output: `DEV_TERRAFORM_CI_ROLE_ARN` = `role_arn`. This is the only role variable. The workflows fail with `Missing repository variable DEV_TERRAFORM_CI_ROLE_ARN` until it is set.
 7. Delete the private plan and tfvars files after use.
 
+## oh-my-ai-fe Cloudflare deploy token (RPL-393)
+
+- Role: `dev-devai-web-deploy` (`devai-web-deploy-role.tf`). Off by default. Trust: one exact subject, environment `devai-web` of `ranikun-labs/oh-my-ai-fe`. Permission: `ssm:GetParameter` on `/ranikun/dev/devai-web/cloudflare-deploy-token` and `kms:Decrypt` only through SSM for that parameter. Terraform never holds the token value.
+- Owner steps (out of band, no value in code, tfvars, state, shell history or chat):
+  1. In Cloudflare, create an account-owned API token with Workers edit permission for the Worker `devai` only. Do not add other zones or accounts.
+  2. Enter it with a hidden prompt, then write the SecureString. Do not echo it:
+     `read -rs DEVAI_CF_TOKEN; printf '%s' "$DEVAI_CF_TOKEN" | aws ssm put-parameter --name /ranikun/dev/devai-web/cloudflare-deploy-token --type SecureString --overwrite --value file:///dev/stdin; unset DEVAI_CF_TOKEN`
+  3. Check the parameter exists by name only (`aws ssm describe-parameters --parameter-filters Key=Name,Values=/ranikun/dev/devai-web/cloudflare-deploy-token`). Do not print the value.
+- Enable order: step 2 first, then `devai_web_github_repository_id` and `devai_web_deploy_enabled = true` in an administrator local plan. Check that the plan creates only the role and its inline policy.
+- Not verified in AWS (NOT_RUN): no plan or apply has run against the live account.
+
 ## Tests and checks (CI)
 
 - `terraform fmt -check`, `terraform validate` and `terraform test` (`tests/trust.tftest.hcl`, mock provider, no AWS call) run in `terraform-validate.yml`.

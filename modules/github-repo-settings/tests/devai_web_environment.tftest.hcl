@@ -1,0 +1,98 @@
+# RPL-393: devai-web environment (oh-my-ai-fe main deploy, no reviewers, main only). Mock provider, no GitHub call.
+mock_provider "github" {}
+
+variables {
+  repositories = {
+    "oh-my-ai-fe" = {
+      default_branch       = "dev"
+      dev_branch_exists    = true
+      rulesets_enabled     = false
+      environments         = ["devai-web"]
+      environment_branches = { "devai-web" = ["main"] }
+      managed_environment_protection = {
+        "devai-web" = {
+          reviewer_user_ids   = []
+          prevent_self_review = false
+          can_admins_bypass   = false
+          allow_no_reviewers  = true
+        }
+      }
+    }
+  }
+}
+
+run "devai_web_zero_reviewers_main_only" {
+  command = plan
+
+  assert {
+    condition     = contains(keys(github_repository_environment.managed), "oh-my-ai-fe/devai-web") && length(github_repository_environment.managed) == 1
+    error_message = "devai-web must be the one managed environment."
+  }
+
+  assert {
+    condition     = length(github_repository_environment.managed["oh-my-ai-fe/devai-web"].reviewers) == 0
+    error_message = "Zero reviewers must not create a reviewers block."
+  }
+
+  assert {
+    condition     = github_repository_environment.managed["oh-my-ai-fe/devai-web"].can_admins_bypass == false
+    error_message = "devai-web must not let admins bypass."
+  }
+
+  assert {
+    condition     = github_repository_environment_deployment_policy.this["oh-my-ai-fe/devai-web/main"].branch_pattern == "main"
+    error_message = "The only deployment branch must be main."
+  }
+}
+
+run "devai_web_zero_reviewers_refused_when_branch_is_not_main" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai-fe" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        rulesets_enabled     = false
+        environments         = ["devai-web"]
+        environment_branches = { "devai-web" = ["dev"] }
+        managed_environment_protection = {
+          "devai-web" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}
+
+run "zero_reviewers_refused_for_other_environment" {
+  command = plan
+
+  variables {
+    repositories = {
+      "oh-my-ai-fe" = {
+        default_branch       = "dev"
+        dev_branch_exists    = true
+        rulesets_enabled     = false
+        environments         = ["devai-legal"]
+        environment_branches = { "devai-legal" = ["main"] }
+        managed_environment_protection = {
+          "devai-legal" = {
+            reviewer_user_ids   = []
+            prevent_self_review = false
+            can_admins_bypass   = false
+            allow_no_reviewers  = true
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.repositories]
+}

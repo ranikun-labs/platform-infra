@@ -86,8 +86,8 @@ variable "repositories" {
   }
 
   validation {
-    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : length(p.reviewer_user_ids) > 0 || (p.allow_no_reviewers && env == "dev-lambda")])])
-    error_message = "managed_environment_protection의 reviewer_user_ids는 최소 1명이어야 한다. 0명은 allow_no_reviewers=true인 dev-lambda environment에서만 허용한다(RPL-647)."
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : length(p.reviewer_user_ids) > 0 || (p.allow_no_reviewers && contains(["dev-lambda", "devai-web"], env))])])
+    error_message = "managed_environment_protection의 reviewer_user_ids는 최소 1명이어야 한다. 0명은 allow_no_reviewers=true인 dev-lambda(RPL-647) 또는 devai-web(RPL-393) environment에서만 허용한다."
   }
 
   validation {
@@ -98,8 +98,8 @@ variable "repositories" {
   # 승인자 0명 환경은 관리자 우회가 꺼져 있고 배포 브랜치가 정확히 ["dev"] 하나일 때만 통과한다(RPL-647 보강).
   # 값이 없거나, 순서·추가 항목이 다르거나, 우회를 허용하면 거절한다.
   validation {
-    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : !p.allow_no_reviewers || (!p.can_admins_bypass && tolist(lookup(v.environment_branches, env, [])) == tolist(["dev"]))])])
-    error_message = "allow_no_reviewers=true(승인자 0명)는 can_admins_bypass=false이고 environment_branches가 정확히 [\"dev\"] 하나여야 한다(RPL-647)."
+    condition     = alltrue([for k, v in var.repositories : alltrue([for env, p in v.managed_environment_protection : !p.allow_no_reviewers || (!p.can_admins_bypass && tolist(lookup(v.environment_branches, env, [])) == tolist(env == "devai-web" ? ["main"] : ["dev"]))])])
+    error_message = "allow_no_reviewers=true(승인자 0명)는 can_admins_bypass=false이고 environment_branches가 dev-lambda는 정확히 [\"dev\"], devai-web은 정확히 [\"main\"] 하나여야 한다(RPL-647, RPL-393)."
   }
 
   validation {

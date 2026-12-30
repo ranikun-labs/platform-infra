@@ -121,3 +121,31 @@ variable "omai_function_name" {
     error_message = "omai_function_name must match the Lambda pilot function name pattern."
   }
 }
+
+# RPL-393: oh-my-ai-fe main 배포 역할(Cloudflare 배포 토큰 읽기 전용). 기본 꺼짐: 켜기 전에는 역할·정책을 만들지 않는다.
+variable "devai_web_deploy_enabled" {
+  description = "Create the oh-my-ai-fe main deploy read role (RPL-393). Off by default: nothing is created. Needs devai_web_github_repository_id."
+  type        = bool
+  default     = false
+}
+
+variable "devai_web_deploy_role_name" {
+  description = "IAM role name of the oh-my-ai-fe main deploy read role (RPL-393)."
+  type        = string
+  default     = "dev-devai-web-deploy"
+  validation {
+    condition     = can(regex("^dev-devai-web-[a-z0-9-]{1,40}$", var.devai_web_deploy_role_name))
+    error_message = "devai_web_deploy_role_name must start with dev-devai-web- and use lowercase letters, digits or hyphens."
+  }
+}
+
+# Not in code: the immutable repository ID is observed in GitHub and supplied per run. Required when the role is enabled.
+variable "devai_web_github_repository_id" {
+  description = "Observed immutable GitHub repository ID of ranikun-labs/oh-my-ai-fe. Required when devai_web_deploy_enabled is true."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.devai_web_github_repository_id == null || can(regex("^[0-9]+$", var.devai_web_github_repository_id))
+    error_message = "Supply the numeric GitHub repository ID of oh-my-ai-fe or leave it null."
+  }
+}
