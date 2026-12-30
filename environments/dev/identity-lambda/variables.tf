@@ -221,16 +221,22 @@ variable "dev_ai_terms" {
     The date is the effective date at 00:00 Korea time. Never remove a past version. Null or blank (default) sends no key.
     Set together with dev_ai_privacy_notice_version. Required for dev_ai_signup_enabled and dev_ai_google.enabled.
     Whether a version is already in effect is not checked here: before the first effective date the app answers signup with 503.
+    catalog (RPL-393): the app reads the legal document list instead of versions here. Set it together with dev_ai_privacy_notice_version, both exactly "catalog" (no spaces, same case).
   EOT
   type        = string
   default     = null
+  validation {
+    # The app switches to the catalog only when both values are exactly "catalog" (no trim, case-sensitive). One alone stops it at startup.
+    condition     = (var.dev_ai_terms == "catalog") == (var.dev_ai_privacy_notice_version == "catalog")
+    error_message = "dev_ai_terms and dev_ai_privacy_notice_version must both be exactly catalog, or neither (the app compares the exact text: no spaces, same case)."
+  }
   validation {
     condition     = (try(trimspace(var.dev_ai_terms), "") == "") == (try(trimspace(var.dev_ai_privacy_notice_version), "") == "")
     error_message = "Set dev_ai_terms and dev_ai_privacy_notice_version together or leave both null (the app refuses to start with only one)."
   }
   validation {
-    # formatdate parses the date, so 2026-02-30 is refused as well as a wrong shape.
-    condition = try(trimspace(var.dev_ai_terms), "") == "" ? true : alltrue([
+    # formatdate parses the date, so 2026-02-30 is refused as well as a wrong shape. catalog is checked by the first validation and has no version list.
+    condition = try(trimspace(var.dev_ai_terms), "") == "" || var.dev_ai_terms == "catalog" ? true : alltrue([
       for e in split(";", var.dev_ai_terms) :
       can(regex("^[A-Za-z0-9._-]{1,32}\\|[0-9]{4}-[0-9]{2}-[0-9]{2}\\|(reagree|notice)$", trim(e, " \t\r\n"))) &&
       can(formatdate("YYYY-MM-DD", "${split("|", e)[1]}T00:00:00Z"))
@@ -239,7 +245,7 @@ variable "dev_ai_terms" {
   }
   validation {
     # yyyy-MM-dd sorts as text, so "strictly later each time" is the same as "equal to its sorted distinct list".
-    condition = try(trimspace(var.dev_ai_terms), "") == "" ? true : try(
+    condition = try(trimspace(var.dev_ai_terms), "") == "" || var.dev_ai_terms == "catalog" ? true : try(
       length(distinct([for e in split(";", var.dev_ai_terms) : split("|", trim(e, " \t\r\n"))[0]])) == length(split(";", var.dev_ai_terms)) &&
       join(",", sort(distinct([for e in split(";", var.dev_ai_terms) : split("|", e)[1]]))) == join(",", [for e in split(";", var.dev_ai_terms) : split("|", e)[1]]),
       false
@@ -249,7 +255,10 @@ variable "dev_ai_terms" {
 }
 
 variable "dev_ai_privacy_notice_version" {
-  description = "PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION. Version of the privacy notice the signup screen shows. Set together with dev_ai_terms. Null or blank (default) sends no key."
+  description = <<-EOT
+    PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION. Version of the privacy notice the signup screen shows. Set together with dev_ai_terms. Null or blank (default) sends no key.
+    catalog (RPL-393): the app reads the legal document list for both terms and notice. Set this to exactly "catalog" only together with dev_ai_terms = "catalog".
+  EOT
   type        = string
   default     = null
   validation {
