@@ -176,7 +176,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 
 | 변수 | 값 형식 | 넣거나 켜면 |
 |---|---|---|
-| `dev_ai_terms` | `버전\|yyyy-MM-dd\|reagree` 또는 `버전\|yyyy-MM-dd\|notice`. 여러 개는 오래된 순서로 `;`로 잇는다. 예: `1.0\|2026-01-01\|reagree` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_TERMS`. 지난 버전은 지우지 않는다 |
+| `dev_ai_terms` | `버전\|yyyy-MM-dd\|reagree` 또는 `버전\|yyyy-MM-dd\|notice`. 여러 개는 오래된 순서로 `;`로 잇는다. 예: `1.0\|2026-01-01\|reagree`. 법률 목록 파일 방식은 두 변수를 정확히 `catalog`로 함께 넣는다(RPL-393) | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_TERMS`. 지난 버전은 지우지 않는다 |
 | `dev_ai_privacy_notice_version` | 영문·숫자·`.`·`_`·`-` 1~32자 | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION`. 약관과 함께 넣거나 함께 비운다 |
 | `dev_ai_disconnect_audience` | 정확히 `devai-identity-disconnect` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE`. 경로는 추가되지 않는다 |
 | `dev_ai_password_reset` | `{ enabled = true, daily_mail_limit = <1 이상 정수> }` | 환경변수 `PLATFORM_IDENTITY_DEVAIAUTH_PASSWORDRESET_ENABLED`, `_DAILYMAILLIMIT`와 경로 4개 |

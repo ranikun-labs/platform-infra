@@ -109,6 +109,22 @@ run "blank_terms_count_as_unset" {
   }
 }
 
+# RPL-393: both keys exactly "catalog" pass the input checks and are sent as-is (the app reads the legal list).
+run "catalog_on_both_keys_sends_catalog" {
+  command = plan
+  variables {
+    dev_ai_terms                  = "catalog"
+    dev_ai_privacy_notice_version = "catalog"
+  }
+  assert {
+    condition = (
+      local.environment.PLATFORM_IDENTITY_DEVAIAUTH_TERMS == "catalog" &&
+      local.environment.PLATFORM_IDENTITY_DEVAIAUTH_PRIVACYNOTICEVERSION == "catalog"
+    )
+    error_message = "Both catalog keys must be sent as exactly catalog."
+  }
+}
+
 run "signup_on_adds_two_terms_keys" {
   command = apply
   variables {
@@ -327,6 +343,25 @@ run "terms_duplicate_version_rejected" {
   variables {
     dev_ai_terms                  = "1.0|2026-01-01|reagree; 1.0|2026-03-01|notice"
     dev_ai_privacy_notice_version = "1.0"
+  }
+  expect_failures = [var.dev_ai_terms]
+}
+
+# RPL-393: catalog must be set on both keys. Each run sets only one of them.
+run "catalog_terms_without_catalog_notice_rejected" {
+  command = plan
+  variables {
+    dev_ai_terms                  = "catalog"
+    dev_ai_privacy_notice_version = "1.0"
+  }
+  expect_failures = [var.dev_ai_terms]
+}
+
+run "catalog_notice_without_catalog_terms_rejected" {
+  command = plan
+  variables {
+    dev_ai_terms                  = "1.0|2026-01-01|reagree"
+    dev_ai_privacy_notice_version = "catalog"
   }
   expect_failures = [var.dev_ai_terms]
 }
