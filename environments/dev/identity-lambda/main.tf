@@ -46,8 +46,13 @@ locals {
   ]
 
   # The set key is the route key itself, so adding a feature never changes the address of an existing route.
+  # Public legal document read (PR 263 in platform-services): GET for the FE, with its OPTIONS preflight. Always on, no switch.
+  # Authorization is the same as the other public Dev AI routes (the route resource sets none). Same identity integration.
+  legal_route_keys = ["GET /api/v1/auth/dev-ai/legal/current", "OPTIONS /api/v1/auth/dev-ai/legal/current"]
+
   route_keys = toset(concat(
     var.api_route_keys,
+    local.legal_route_keys,
     var.disconnect_enabled ? local.disconnect_route_keys : [],
     var.dev_ai_google.enabled ? local.google_route_keys : [],
     var.dev_ai_password_reset.enabled ? local.password_reset_route_keys : [],

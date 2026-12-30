@@ -89,10 +89,10 @@ run "defaults_keep_environment_and_routes" {
     error_message = "With default inputs the Lambda environment must be exactly these 28 keys and values."
   }
   assert {
-    condition = join("\n", sort(keys(aws_apigatewayv2_route.identity))) == join("\n", sort(concat(var.api_route_keys, [
+    condition = join("\n", sort(keys(aws_apigatewayv2_route.identity))) == join("\n", sort(concat(var.api_route_keys, local.legal_route_keys, [
       "POST /api/v1/auth/dev-ai/disconnect/handoff",
       "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff",
-    ]))) && length(aws_apigatewayv2_route.identity) == 20
+    ]))) && length(aws_apigatewayv2_route.identity) == 22
     error_message = "With default inputs the route addresses must be the same 20."
   }
 }
@@ -126,7 +126,7 @@ run "signup_on_adds_two_terms_keys" {
     error_message = "Signup on must change the switch and add exactly TERMS and PRIVACYNOTICEVERSION."
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 20
+    condition     = length(aws_apigatewayv2_route.identity) == 22
     error_message = "Signup on must add no route."
   }
 }
@@ -137,7 +137,7 @@ run "disconnect_audience_alone_adds_one_key" {
     dev_ai_disconnect_audience = "devai-identity-disconnect"
   }
   assert {
-    condition     = local.environment.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect" && length(local.environment) == 30 && length(aws_apigatewayv2_route.identity) == 20
+    condition     = local.environment.PLATFORM_IDENTITY_DEVAIAUTH_DISCONNECTAUDIENCE == "devai-identity-disconnect" && length(local.environment) == 30 && length(aws_apigatewayv2_route.identity) == 22
     error_message = "The disconnect audience must add one key and no route."
   }
 }
@@ -156,12 +156,12 @@ run "password_reset_on_adds_two_keys_and_four_routes" {
     error_message = "Password reset on must add exactly ENABLED and DAILYMAILLIMIT."
   }
   assert {
-    condition = join("\n", sort([for k in keys(aws_apigatewayv2_route.identity) : k if !contains(concat(var.api_route_keys, local.disconnect_route_keys), k)])) == join("\n", sort([
+    condition = join("\n", sort([for k in keys(aws_apigatewayv2_route.identity) : k if !contains(concat(var.api_route_keys, local.disconnect_route_keys, local.legal_route_keys), k)])) == join("\n", sort([
       "POST /api/v1/auth/dev-ai/password-reset/request",
       "OPTIONS /api/v1/auth/dev-ai/password-reset/request",
       "POST /api/v1/auth/dev-ai/password-reset/confirm",
       "OPTIONS /api/v1/auth/dev-ai/password-reset/confirm",
-    ])) && length(aws_apigatewayv2_route.identity) == 24
+    ])) && length(aws_apigatewayv2_route.identity) == 26
     error_message = "Password reset on must keep the 20 routes and add exactly its 4."
   }
 }
@@ -175,7 +175,7 @@ run "google_on_adds_ten_routes" {
     dev_ai_google                 = { create_secret = true, enabled = true, client_id = "test-google-client-id.apps.googleusercontent.com" }
   }
   assert {
-    condition = join("\n", sort([for k in keys(aws_apigatewayv2_route.identity) : k if !contains(concat(var.api_route_keys, local.disconnect_route_keys), k)])) == join("\n", sort([
+    condition = join("\n", sort([for k in keys(aws_apigatewayv2_route.identity) : k if !contains(concat(var.api_route_keys, local.disconnect_route_keys, local.legal_route_keys), k)])) == join("\n", sort([
       "GET /api/v1/auth/dev-ai/google/signup",
       "OPTIONS /api/v1/auth/dev-ai/google/signup",
       "POST /api/v1/auth/dev-ai/google/signup/confirm",
@@ -186,7 +186,7 @@ run "google_on_adds_ten_routes" {
       "OPTIONS /api/v1/auth/dev-ai/consent/email-code/request",
       "POST /api/v1/auth/dev-ai/consent/email-code/confirm",
       "OPTIONS /api/v1/auth/dev-ai/consent/email-code/confirm",
-    ])) && length(aws_apigatewayv2_route.identity) == 30
+    ])) && length(aws_apigatewayv2_route.identity) == 32
     error_message = "Google on must keep the 20 routes and add exactly its 10. No link route."
   }
   assert {
@@ -207,7 +207,7 @@ run "everything_on" {
     dev_ai_password_reset         = { enabled = true, daily_mail_limit = 50 }
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 34 && length(aws_lambda_function.identity[0].environment[0].variables) == 37
+    condition     = length(aws_apigatewayv2_route.identity) == 36 && length(aws_lambda_function.identity[0].environment[0].variables) == 37
     error_message = "Everything on must give 34 routes and 36 environment keys."
   }
   assert {
@@ -229,7 +229,7 @@ run "routes_can_stay_when_reset_is_off" {
     ]
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 7 && contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/password-reset/request") && length(local.environment) == 29
+    condition     = length(aws_apigatewayv2_route.identity) == 9 && contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/password-reset/request") && length(local.environment) == 29
     error_message = "Listed routes must stay while the reset switch is off."
   }
 }
@@ -413,4 +413,24 @@ run "reset_without_dev_ai_auth_rejected" {
     dev_ai_password_reset = { enabled = true, daily_mail_limit = 50 }
   }
   expect_failures = [aws_lambda_function.identity]
+}
+
+# RPL-393 (PR 263 platform-services): the public legal read is always on, with no switch. Exactly its GET and OPTIONS are added.
+run "legal_current_route_is_exactly_get_and_options" {
+  command = plan
+
+  assert {
+    condition     = contains(keys(aws_apigatewayv2_route.identity), "GET /api/v1/auth/dev-ai/legal/current") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/legal/current")
+    error_message = "The legal current route needs its GET and its OPTIONS preflight."
+  }
+
+  assert {
+    condition     = join("\n", sort([for k in keys(aws_apigatewayv2_route.identity) : k if contains(local.legal_route_keys, k)])) == join("\n", sort(["GET /api/v1/auth/dev-ai/legal/current", "OPTIONS /api/v1/auth/dev-ai/legal/current"]))
+    error_message = "Only the GET and OPTIONS pair may be the legal route set."
+  }
+
+  assert {
+    condition     = length([for k in keys(aws_apigatewayv2_route.identity) : k if strcontains(k, "/legal/")]) == 2 && length(aws_apigatewayv2_route.identity) == 22
+    error_message = "This file default (18 contract + disconnect pair) plus exactly the 2 legal routes is 22 routes. No other path."
+  }
 }

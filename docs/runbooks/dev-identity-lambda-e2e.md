@@ -163,6 +163,7 @@ scripts/dev-terraform plan identity-lambda <repo 밖 비공개 경로>/identity.
 ### 9-2. disconnect/handoff
 
 - 경로: `POST /api/v1/auth/dev-ai/disconnect/handoff`와 `OPTIONS /api/v1/auth/dev-ai/disconnect/handoff`. `disconnect_enabled=true`일 때만 두 개가 함께 추가된다(기본 false, 켜면 총 20개).
+- 법률 현재 버전 조회(RPL-393): `GET`과 `OPTIONS` `/api/v1/auth/dev-ai/legal/current`는 항상 추가된다(스위치 없음. 기본 계약 경로 18개에 더해 2개가 추가되어 기본 합계는 20개). 적용 순서: platform-services PR 263 서버 배포 → 이 경로 적용 → 새 웹. 서버가 옛 버전이거나 기존 방식이면 404다.
 - 브라우저 호출이다. FE가 POST에 Authorization 헤더와 JSON을 실어 보내고 credentials는 omit이라 교차 Origin preflight(OPTIONS)가 필요하다.
   - 근거: platform-services `DevAiDisconnectHttpConfiguration.java:62-83`(OPTIONS permitAll), `DevAiDisconnectDynamoFlowTest.java:318-330`, oh-my-ai-fe `disconnect-handoff.ts:180-199`.
 - 앱 쪽 보안 계약 검증 전에는 켜지 않는다. Open Beta 전 활성화 조건이다.
