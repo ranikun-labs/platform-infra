@@ -107,6 +107,16 @@ data "aws_iam_policy_document" "execution" {
 resource "aws_iam_role_policy" "execution" {
   role   = local.execution_role_name
   policy = data.aws_iam_policy_document.execution.json
+
+  lifecycle {
+    precondition {
+      # SSM parameter ARNs (arn:aws:ssm:<region>:<account>:parameter/...) must be in this stack's region and account.
+      condition = alltrue([for a in local.execution_secret_arns :
+        !startswith(a, "arn:aws:ssm:") || (split(":", a)[3] == var.region && split(":", a)[4] == data.aws_caller_identity.current.account_id)
+      ])
+      error_message = "SSM parameter ARNs must be in this stack's region (${var.region}) and account."
+    }
+  }
 }
 resource "aws_iam_role_policy" "app" {
   count  = var.app_policy_json == null ? 0 : 1
