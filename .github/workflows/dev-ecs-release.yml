@@ -71,9 +71,10 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          while IFS='=' read -r key present; do
-            [[ "$present" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${key#REQUIRED_SETTING_}"; missing=1; }
-          done < <(env | grep '^REQUIRED_SETTING_' | sort)
+          for name in DEV_PUBLISHER_ROLE_ARN AWS_REGION DEV_AWS_ACCOUNT_ID DEV_ECR_REPOSITORY; do
+            key="REQUIRED_SETTING_${name}"
+            [[ "${!key:-}" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${name}"; missing=1; }
+          done
           [[ "$missing" == "0" ]]
       - name: Validate release inputs
         env:
@@ -145,9 +146,10 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          while IFS='=' read -r key present; do
-            [[ "$present" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${key#REQUIRED_SETTING_}"; missing=1; }
-          done < <(env | grep '^REQUIRED_SETTING_' | sort)
+          for name in DEV_DEPLOYER_ROLE_ARN AWS_REGION DEV_AWS_ACCOUNT_ID DEV_ECR_REPOSITORY DEV_ECS_CLUSTER DEV_ECS_SERVICE DEV_ECS_CONTAINER DEV_ECS_TASK_FAMILY; do
+            key="REQUIRED_SETTING_${name}"
+            [[ "${!key:-}" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${name}"; missing=1; }
+          done
           [[ "$missing" == "0" ]]
       - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
         with:

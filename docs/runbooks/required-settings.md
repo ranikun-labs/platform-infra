@@ -14,8 +14,8 @@
 - 선언: `config/required-settings.json`
   - `reusable_workflows`: 재사용 워크플로의 파일 → job → 항목. 여기서 필수 여부를 정한다.
   - `repositories.<저장소>.dev`: `repository`(저장소 수준)와 `environments.<이름>`(environment 수준). 호출 저장소가 재사용 job을 부르면 `{"uses": "<파일>#<job>"}`로 연결한다.
-  - `prod`: 실제 PROD 배포 워크플로가 없어 비워 둔다. 스키마는 허용한다.
-- 도구: `scripts/required-settings` (Python 표준 라이브러리만)
+  - `prod`: 비워 둔다. 비어 있지 않으면 `validate`와 `scan`이 "PROD는 아직 지원하지 않는다"로 실패한다. DEV 선언만 검사한다.
+- 도구: `scripts/required-settings` (Python 3 + PyYAML. 저장소 시험과 CI가 이미 쓰는 의존성이다. PyYAML이 없으면 `scan`은 명확한 FAIL로 멈춘다)
   - `validate [--root PATH]`: 스키마, 이름 형식, 중복, 알 수 없는 키, 존재하지 않는 `uses`, kind 충돌, `GITHUB_` 접두사, environment 등록 대조
   - `scan --repo NAME --root PATH`: `PATH/.github/workflows`의 참조와 선언을 **job 단위**로 대조
 - 시험: `scripts/tests/test_required_settings.py` (`terraform-validate.yml`의 `scripts/tests` discover로 실행)
@@ -27,9 +27,11 @@
 - `environment: ${{ ... }}` 동적 표현은 파일의 어느 선언이든 있으면 통과하고 "확인 필요"로 낸다.
 - 선언도 scope별로 참조가 있어야 한다. 참조 없는 선언은 실패다.
 - 재사용 워크플로의 검사 step은 다음을 모두 만족해야 한다. 어기면 실패다.
-  - 허용 키는 `name`, `env`, `run`뿐이다. `if`, `continue-on-error`는 금지다.
-  - `run` 본문은 코드의 표준 본문과 한 줄도 다르면 안 된다.
-  - 검사 step 이름 집합은 `reusable_workflows`의 필수 집합과 같다.
+  - 워크플로는 PyYAML로 구조를 읽는다. 중복 키, merge 키(`<<`), 문서 여러 개, 형식 이상, 빈 파일은 FAIL이다. 따옴표 키(`'if'`)와 들여쓰기 차이는 같은 구조로 읽는다.
+  - 허용 키는 `name`, `env`, `run`뿐이다(따옴표 키도 같다). `if`, `continue-on-error`는 금지다.
+  - `run` 본문은 필수 이름 목록으로 만든 표준 본문과 정확히 같아야 한다. 본문은 bash 내장 `for`·`[[`만 쓴다(외부 명령 없음). 그래서 PATH가 비어도 판정이 같다.
+  - 필수 목록, 검사 step의 env 키, `reusable_workflows`의 필수 집합이 모두 같아야 한다.
+  - 검사 job에서는 job 수준 `continue-on-error`·`defaults`·`BASH_ENV`와 `secrets: inherit`를 막는다. 재사용 워크플로에서는 워크플로 수준 `defaults`·`BASH_ENV`도 막는다.
   - 검사 step은 AWS 로그인 step보다 앞에 있다.
   - 여러 줄에 걸친 `${{`는 판정 불가로 실패한다(다른 저장소는 "확인 필요").
   - `secrets: inherit`와 `vars`/`secrets` 동적 색인은 platform-infra에서 실패, 다른 저장소에서는 "확인 필요"다.

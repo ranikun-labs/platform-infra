@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""필수 GitHub 설정(변수·Secret) 이름 선언 검사기 (RPL-393). Python 표준 라이브러리만 쓴다.
+"""필수 GitHub 설정(변수·Secret) 이름 선언 검사기 (RPL-393).
 
 값은 읽지도 출력하지도 않는다. 이름과 파일 경로만 출력한다.
+워크플로 구조는 PyYAML로 읽는다(저장소 시험과 CI가 이미 쓰는 의존성). 문자열만 읽는 로더를 쓰고,
+중복 키·merge 키(<<)·문서 여러 개·형식 이상은 조용히 넘기지 않고 FAIL로 낸다.
 
   validate                         config/required-settings.json 스키마·이름·uses·environment 등록 대조
   scan --repo NAME --root PATH     PATH/.github/workflows 의 vars/secrets 참조와 선언을 job 단위로 대조
 
 scan 규칙(job 단위):
-  - job에 리터럴 environment가 있으면 그 job의 참조는 그 environment scope 또는 repository scope 선언에 있어야 한다.
-  - environment가 없는 job과 파일 최상위 참조는 repository scope만 인정한다.
-  - environment가 ${{ }} 동적 표현이면 파일의 어느 scope 선언이든 있으면 통과하고 "확인 필요"로 표시한다.
-  - 선언은 scope별로 참조가 있어야 한다(참조 없는 선언 판정).
-  - 재사용 워크플로(platform-infra)의 검사 step은 이름 집합, 위치(AWS 로그인 앞), 표준 본문, 금지 키(if·continue-on-error)를 검사한다.
+  - job에 environment가 있으면(문자열 또는 name 객체) 그 job의 참조는 같은 environment 선언 또는
+    repository 선언에 있어야 한다. environment가 없는 job과 최상위 참조는 repository 선언만 인정한다.
+  - environment가 ${{ }} 동적 표현이면 파일의 어느 scope 선언이든 있으면 통과하고 "확인 필요"로 낸다.
+  - 선언도 scope별로 참조가 있어야 한다. 참조 없는 선언은 실패다.
+  - 재사용 워크플로(platform-infra)의 검사 step: 허용 키는 name·env·run뿐이다. run 본문은 그 job의
+    필수 이름 목록으로 만든 표준 본문과 정확히 같아야 한다. 필수 목록, env 키, 선언 required가 모두 같아야 한다.
+    검사 job에서는 job 수준 continue-on-error·defaults·BASH_ENV, secrets: inherit를 막는다.
+    워크플로 수준 defaults·BASH_ENV도 재사용 워크플로에서 막는다.
+  - DEV 선언만 본다. repositories.<저장소>.prod가 비어 있지 않으면 FAIL이다(PROD는 아직 지원하지 않는다).
 
 종료 코드: 0 통과, 1 검사 실패, 2 사용법 오류(argparse).
 """
@@ -21,6 +27,11 @@ import json
 import re
 import sys
 from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # 확인은 scan 실행 때 하고 명확한 FAIL로 낸다
+    yaml = None
 
 SCRIPT_REPO = Path(__file__).resolve().parents[1]
 CONFIG_REL = "config/required-settings.json"
@@ -44,29 +55,34 @@ ITEM_KEYS = {"name", "kind", "required", "purpose", "workflows"}
 USES_KEYS = {"uses"}
 
 CHECK_STEP_NAME = "Check required settings are present"
-CHECK_STEP_RE = re.compile(r"^\s*-\s*name:\s*" + re.escape(CHECK_STEP_NAME))
-CHECK_ENV_RE = re.compile(r"^\s+REQUIRED_SETTING_([A-Z0-9_]+):\s*\$\{\{\s*vars\.([A-Z0-9_]+)\s*!=\s*''\s*\}\}\s*$")
-# 검사 step의 표준 본문(run: | 아래). 이 본문과 다르면 실패한다(step을 남기고 무력화하는 것을 막는다).
-CANON_BODY = [
-    "set -euo pipefail",
-    "missing=0",
-    "while IFS='=' read -r key present; do",
-    '[[ "$present" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${key#REQUIRED_SETTING_}"; missing=1; }',
-    "done < <(env | grep '^REQUIRED_SETTING_' | sort)",
-    '[[ "$missing" == "0" ]]',
-]
 CHECK_STEP_KEYS = {"name", "env", "run"}
-AWS_LOGIN_RE = re.compile(r"aws-actions/configure-aws-credentials@")
-JOB_HEADER_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-JOB_ENV_RE = re.compile(r"^    environment:\s*(.*?)\s*$")
-JOB_ENV_NAME_RE = re.compile(r"^      name:\s*(.*?)\s*$")
-EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}")
-IF_RE = re.compile(r"^\s*(?:-\s*)?if:\s*(.+)$")
-DOT_REF_RE = re.compile(r"\b(vars|secrets)\.([A-Za-z_][A-Za-z0-9_]*)")
-BRACKET_REF_RE = re.compile(r"\b(vars|secrets)\[\s*(['\"])([^'\"]+)\2\s*\]")
-DYNAMIC_RE = re.compile(r"\b(vars|secrets)\[(?!\s*['\"])")
-BARE_RE = re.compile(r"\b(vars|secrets)\b(?![.\[])")
-SECRETS_INHERIT_RE = re.compile(r"^\s*secrets:\s*inherit\s*$")
+CHECK_ENV_KEY_RE = re.compile(r"^REQUIRED_SETTING_([A-Z0-9_]+)$")
+CHECK_VALUE_RE = re.compile(r"^\$\{\{\s*vars\s*\.\s*([A-Za-z0-9_]+)\s*!=\s*''\s*\}\}$")
+AWS_LOGIN_PREFIX = "aws-actions/configure-aws-credentials@"
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+CONTEXT = r"(?i:\b(vars|secrets))"
+DOT_REF_RE = re.compile(CONTEXT + r"\s*\.\s*(\w+)")
+BRACKET_REF_RE = re.compile(CONTEXT + r"\s*\[\s*(['\"])([^'\"]+)\2\s*\]")
+DYNAMIC_RE = re.compile(CONTEXT + r"\s*\[\s*(?!['\"])")
+BARE_RE = re.compile(CONTEXT + r"\b(?!\s*[.\[])")
+
+
+class ParseError(Exception):
+    """구조를 읽을 수 없다. 조용히 성공시키지 않고 FAIL로 낸다."""
+
+
+def canon_body(names):
+    """검사 step의 표준 본문. 필수 이름 목록(선언 순서)에서만 만든다."""
+    return [
+        "set -euo pipefail",
+        "missing=0",
+        "for name in " + " ".join(names) + "; do",
+        'key="REQUIRED_SETTING_${name}"',
+        '[[ "${!key:-}" == "true" ]] || { echo "::error::필수 설정이 비어 있습니다: ${name}"; missing=1; }',
+        "done",
+        '[[ "$missing" == "0" ]]',
+    ]
 
 
 class Report:
@@ -158,6 +174,10 @@ def resolve_uses(ref, reusable):
     return jobs[job]
 
 
+def prod_is_declared(rdef):
+    return bool(rdef.get("prod"))
+
+
 def validate(cfg, root, rep):
     if not check_keys(cfg, TOP_KEYS, "최상위", rep):
         return
@@ -165,7 +185,7 @@ def validate(cfg, root, rep):
         rep.fail("schema_version은 1이어야 한다")
     wf_dir = Path(root) / ".github" / "workflows"
     reusable = cfg.get("reusable_workflows", {})
-    kinds = {}  # 이름 -> kind (저장소 전체에서 한 종류여야 한다)
+    kinds = {}
 
     def note_kind(name, kind, where):
         prev = kinds.get(name)
@@ -241,6 +261,8 @@ def validate(cfg, root, rep):
             continue
         if "observed_sha" in rdef and not SHA_RE.match(str(rdef["observed_sha"])):
             rep.fail(f"{where_r}: observed_sha는 40자 소문자 SHA여야 한다")
+        if prod_is_declared(rdef):
+            rep.fail(f"{where_r}.prod: PROD 선언은 아직 지원하지 않는다. DEV만 검사한다(prod는 비워 둔다)")
         for stage in ("dev", "prod"):
             if stage not in rdef:
                 continue
@@ -306,218 +328,343 @@ def _validate_items(items, where, check_item, resolver, rep, repo):
         seen.add(ok["name"])
 
 
-# ---------- scan ----------
+# ---------- 워크플로 구조 읽기 (PyYAML, 문자열 전용 로더) ----------
 
-def parse_jobs(lines):
-    """jobs: 아래 job 블록을 {이름: [줄...]}로 나눈다. 반환: (최상위 줄, job dict)."""
-    jobs = {}
+def _make_loader():
+    class StrictLoader(yaml.BaseLoader):
+        pass
+
+    def construct_map(loader, node):
+        seen = set()
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise ParseError("복합 키는 지원하지 않는다")
+            if key_node.tag == MERGE_TAG or key_node.value == "<<":
+                raise ParseError("merge 키(<<)는 지원하지 않는다")
+            if key_node.value in seen:
+                raise ParseError(f"중복 키: {key_node.value}")
+            seen.add(key_node.value)
+        data = {}
+        yield data
+        data.update(loader.construct_mapping(node))
+
+    StrictLoader.add_constructor("tag:yaml.org,2002:map", construct_map)
+    return StrictLoader
+
+
+_LOADER = None
+
+
+def parse_workflow(text):
+    global _LOADER
+    if _LOADER is None:
+        _LOADER = _make_loader()
     try:
-        start = next(i for i, ln in enumerate(lines) if re.match(r"^jobs:\s*$", ln))
-    except StopIteration:
-        return list(lines), jobs
-    top = list(lines[:start])
-    current = None
-    for ln in lines[start + 1:]:
-        if ln and not ln.startswith(" ") and not ln.startswith("#"):
-            # jobs 블록이 끝나고 다른 최상위 키가 나온다
-            current = None
-            top.append(ln)
+        docs = list(yaml.load_all(text, Loader=_LOADER))
+    except ParseError:
+        raise
+    except yaml.YAMLError as exc:
+        raise ParseError(f"YAML 파싱 실패({type(exc).__name__})")
+    if len(docs) != 1:
+        raise ParseError(f"문서는 정확히 1개여야 한다(현재 {len(docs)}개)")
+    doc = docs[0]
+    if not isinstance(doc, dict):
+        raise ParseError("최상위가 매핑이 아니다")
+    return doc
+
+
+def jobs_of(doc):
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise ParseError("jobs가 없거나 매핑이 아니다")
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise ParseError(f"job 형식 이상: {name}")
+        steps = job.get("steps")
+        if steps is None:
+            if "uses" not in job:
+                raise ParseError(f"job에 steps도 uses도 없다: {name}")
             continue
-        m = JOB_HEADER_RE.match(ln)
-        if m:
-            current = m.group(1)
-            jobs[current] = []
-            continue
-        if current is not None:
-            jobs[current].append(ln)
-    return top, jobs
+        if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+            raise ParseError(f"steps 형식 이상: {name}")
+    return jobs
 
 
-def job_environment(lines):
-    """job의 environment를 돌려준다: None(없음), DYNAMIC(${{ }} 표현), 또는 리터럴 이름."""
-    for i, ln in enumerate(lines):
-        m = JOB_ENV_RE.match(ln)
-        if not m:
-            continue
-        value = m.group(1).strip().strip("'\"")
-        if not value:
-            for nxt in lines[i + 1:i + 3]:
-                mm = JOB_ENV_NAME_RE.match(nxt)
-                if mm:
-                    value = mm.group(1).strip().strip("'\"")
-                    break
-        if not value:
-            return DYNAMIC
-        if "${{" in value:
-            return DYNAMIC
-        return value
-    return None
+def job_environment(job):
+    env = job.get("environment")
+    if env is None:
+        return None
+    if isinstance(env, str):
+        name = env
+    elif isinstance(env, dict) and isinstance(env.get("name"), str):
+        name = env["name"]
+    else:
+        raise ParseError("environment 형식 이상")
+    if "${{" in name:
+        return DYNAMIC
+    return name
 
 
-def extract_refs(lines):
-    """줄 목록에서 vars/secrets 참조를 뽑는다.
+def collect(node, acc):
+    """키와 값의 모든 문자열을 모은다. if 값은 ${{ }} 없이도 식으로 표시한다."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            acc.append((str(k), False))
+            if k == "if" and isinstance(v, str):
+                acc.append((v, True))
+            else:
+                collect(v, acc)
+    elif isinstance(node, list):
+        for x in node:
+            collect(x, acc)
+    elif isinstance(node, str):
+        acc.append((node, False))
+    return acc
 
-    반환: (name->kind, 충돌 목록, 동적 색인 목록, 전체 참조 목록, inherit 여부, 여러 줄 표현식 목록).
-    """
+
+def analyze(acc):
+    """반환: (이름->kind, 충돌, 동적 색인, 전체 참조, 문제(닫히지 않음·여러 줄))."""
     refs = {}
     conflicts = []
     dynamic = []
     bare = []
-    multiline = []
-    inherit = False
+    bad = []
 
     def add(kind, name):
-        if name.startswith("GITHUB_"):
-            return  # secrets.GITHUB_TOKEN 같은 내장 값은 저장소 선언 대상이 아니다
+        if name.upper().startswith("GITHUB_"):
+            return
         prev = refs.get(name)
         if prev is None:
             refs[name] = kind
         elif prev != kind:
             conflicts.append(name)
 
-    for ln in lines:
-        if ln.lstrip().startswith("#"):
-            continue
-        if SECRETS_INHERIT_RE.match(ln):
-            inherit = True
-        if "${{" in ln and "}}" not in ln:
-            multiline.append(ln.strip()[:80])
-            continue
-        exprs = [m.group(1) for m in EXPR_RE.finditer(ln)]
-        m_if = IF_RE.match(ln)
-        if m_if:
-            exprs.append(m_if.group(1))
+    for text, raw in acc:
+        exprs = []
+        if raw:
+            exprs = [text]
+            if "\n" in text.strip():
+                bad.append(("multiline", text[:80]))
+        elif "${{" in text:
+            rest = text
+            while True:
+                i = rest.find("${{")
+                if i < 0:
+                    break
+                j = rest.find("}}", i + 3)
+                if j < 0:
+                    bad.append(("unclosed", text[:80]))
+                    break
+                body = rest[i + 3:j]
+                if "\n" in body:
+                    bad.append(("multiline", text[:80]))
+                exprs.append(body)
+                rest = rest[j + 2:]
         for expr in exprs:
             for m in DOT_REF_RE.finditer(expr):
-                add("var" if m.group(1) == "vars" else "secret", m.group(2))
+                add("var" if m.group(1).lower() == "vars" else "secret", m.group(2))
             for m in BRACKET_REF_RE.finditer(expr):
-                add("var" if m.group(1) == "vars" else "secret", m.group(3))
+                add("var" if m.group(1).lower() == "vars" else "secret", m.group(3))
             if DYNAMIC_RE.search(expr):
-                dynamic.append(ln.strip()[:80])
+                dynamic.append(expr.strip()[:80])
             stripped = BRACKET_REF_RE.sub("", DOT_REF_RE.sub("", expr))
             if BARE_RE.search(stripped):
-                bare.append(ln.strip()[:80])
-    return refs, conflicts, dynamic, bare, inherit, multiline
+                bare.append(expr.strip()[:80])
+    return refs, conflicts, dynamic, bare, bad
 
 
-def check_check_step(lines, where, rep, required):
-    """재사용 워크플로 job의 검사 step: 금지 키, 표준 본문, 이름 집합, AWS 로그인 앞."""
-    heads = [i for i, ln in enumerate(lines) if CHECK_STEP_RE.match(ln)]
-    if not heads and not required:
-        return
-    if len(heads) != 1:
-        rep.fail(f"{where}: 검사 step이 {len(heads)}개다(필수 1개)")
-        return
-    h = heads[0]
-    # step 블록: 다음 step(6칸 대시) 또는 다른 job 전까지
-    end = len(lines)
-    for j in range(h + 1, len(lines)):
-        if re.match(r"^      - ", lines[j]) or re.match(r"^  \S", lines[j]) or re.match(r"^\S", lines[j]):
-            end = j
-            break
-    block = lines[h:end]
-    if any("continue-on-error" in ln for ln in block):
-        rep.fail(f"{where}: 검사 step에 continue-on-error를 쓸 수 없다")
-    step_keys = set()
-    for ln in block[1:]:
-        m = re.match(r"^        ([A-Za-z_-]+):", ln)
-        if m:
-            step_keys.add(m.group(1))
-    bad_keys = sorted(step_keys - CHECK_STEP_KEYS)
-    if bad_keys:
-        rep.fail(f"{where}: 검사 step에 허용되지 않은 키 {', '.join(bad_keys)}(if 등으로 무력화할 수 없다)")
-    run_idx = [i for i, ln in enumerate(block) if re.match(r"^        run:\s*\|\s*$", ln)]
-    if len(run_idx) != 1:
-        rep.fail(f"{where}: 검사 step의 run 본문(run: |)을 찾지 못했다")
-    else:
-        body = [ln.strip() for ln in block[run_idx[0] + 1:] if ln.strip()]
-        if body != CANON_BODY:
-            rep.fail(f"{where}: 검사 step 본문이 표준 본문과 다르다")
-    step_names = set()
-    for ln in block:
-        if re.match(r"^\s+REQUIRED_SETTING_", ln):
-            m = CHECK_ENV_RE.match(ln)
-            if not m or m.group(1) != m.group(2):
-                rep.fail(f"{where}: 검사 step env 형식이 잘못됐다(값 불리언 비교만 허용): {ln.strip()[:60]}")
-            else:
-                step_names.add(m.group(1))
-    return h, step_names
+def _bad_label(kind):
+    return "여러 줄 표현식" if kind == "multiline" else "닫히지 않은 ${{ 식"
 
 
-def check_reusable_job(file, job, lines, expected, rep, label):
-    """재사용 워크플로 job: 참조 집합 = 선언 집합, 필수 집합 = 검사 step 이름 집합, 검사는 AWS 로그인 앞."""
-    _, job_lines = lines, lines
-    refs, conflicts, dynamic, bare, inherit, multiline = extract_refs(job_lines)
-    where = f"{label}:{job}"
-    for name in conflicts:
-        rep.fail(f"{where}: {name}을 vars와 secrets로 함께 참조한다")
-    for d in dynamic:
-        rep.fail(f"{where}: 동적 색인 참조(판정 불가): {d}")
-    for b in bare:
-        rep.fail(f"{where}: vars/secrets 전체 참조(판정 불가): {b}")
-    for m in multiline:
-        rep.fail(f"{where}: 여러 줄 표현식(판정 불가): {m}")
-    if inherit:
-        rep.fail(f"{where}: secrets: inherit 사용(판정 불가)")
-    decl = {it["name"]: it["kind"] for it in expected}
-    required = {it["name"] for it in expected if it["required"]}
-    for name, kind in refs.items():
-        if name not in decl:
-            rep.fail(f"{where}: 선언 없는 참조 {name}")
-        elif decl[name] != kind:
-            rep.fail(f"{where}: kind 불일치 {name}(선언 {decl[name]}, 참조 {kind})")
-    for name in decl:
-        if name not in refs:
-            rep.fail(f"{where}: 참조 없는 선언 {name}")
-    result = check_check_step(job_lines, where, rep, required=bool(required))
-    if result is None:
+def check_check_step(job, required, where, rep):
+    """재사용 워크플로 검사 job의 검사 step 구조와 표준 본문을 판정한다."""
+    steps = job.get("steps") or []
+    idx = [i for i, s in enumerate(steps) if str(s.get("name", "")).startswith(CHECK_STEP_NAME)]
+    if not idx:
         if required:
             rep.fail(f"{where}: 필수 이름이 있는데 검사 step이 없다")
         return
-    _, step_names = result
-    if step_names != required:
-        miss = sorted(required - step_names)
-        extra = sorted(step_names - required)
-        if miss:
-            rep.fail(f"{where}: 검사 step에 이름이 빠졌다 {', '.join(miss)}")
-        if extra:
-            rep.fail(f"{where}: 검사 step에 required 선언에 없는 이름 {', '.join(extra)}")
-    login = [i for i, ln in enumerate(job_lines) if AWS_LOGIN_RE.search(ln)]
-    step_idx = result[0]
-    if login and step_idx > min(login):
+    if len(idx) != 1:
+        rep.fail(f"{where}: 검사 step이 {len(idx)}개다(필수 1개)")
+        return
+    i = idx[0]
+    step = steps[i]
+    extra = sorted(set(step) - CHECK_STEP_KEYS)
+    if extra:
+        rep.fail(f"{where}: 검사 step에 허용되지 않은 키 {', '.join(extra)}(if 등으로 무력화할 수 없다)")
+    run = step.get("run")
+    if not isinstance(run, str):
+        rep.fail(f"{where}: 검사 step의 run이 문자열이 아니다")
+    else:
+        got = [ln.strip() for ln in run.splitlines() if ln.strip()]
+        if got != canon_body(required):
+            rep.fail(f"{where}: 검사 step 본문이 필수 목록에서 만든 표준 본문과 다르다")
+    env = step.get("env")
+    env_names = set()
+    if not isinstance(env, dict):
+        rep.fail(f"{where}: 검사 step에 env 매핑이 없다")
+    else:
+        for key, value in env.items():
+            m = CHECK_ENV_KEY_RE.match(str(key))
+            if not m:
+                rep.fail(f"{where}: 검사 step env 키 형식 이상")
+                continue
+            mv = CHECK_VALUE_RE.match(str(value))
+            if not mv or mv.group(1) != m.group(1):
+                rep.fail(f"{where}: 검사 step env 값 형식 이상(불리언 비교만 허용)")
+                continue
+            env_names.add(m.group(1))
+    req = set(required)
+    for name in sorted(req - env_names):
+        rep.fail(f"{where}: 검사 step에 이름이 빠졌다 {name}")
+    for name in sorted(env_names - req):
+        rep.fail(f"{where}: 검사 step에 required 선언에 없는 이름 {name}")
+    login = [j for j, s in enumerate(steps) if str(s.get("uses", "")).startswith(AWS_LOGIN_PREFIX)]
+    if login and i > min(login):
         rep.fail(f"{where}: 검사 step이 AWS 로그인 뒤에 있다")
     if not login and required:
         rep.fail(f"{where}: AWS 로그인 step을 찾지 못해 순서를 판정할 수 없다")
 
 
+def scan_reusable_file(name, doc, jobs, expected_by_job, rep, label):
+    # 재사용 워크플로 수준: 무력화 수단 차단
+    if "defaults" in doc:
+        rep.fail(f"{label}: 워크플로 수준 defaults를 쓸 수 없다(검사 shell 변경 차단)")
+    wf_env = doc.get("env")
+    if isinstance(wf_env, dict) and "BASH_ENV" in wf_env:
+        rep.fail(f"{label}: 워크플로 수준 BASH_ENV를 쓸 수 없다")
+    for job_name in expected_by_job:
+        if job_name not in jobs:
+            rep.fail(f"{label}: 선언된 job이 파일에 없다({job_name})")
+    for job_name, job in jobs.items():
+        where = f"{label}:{job_name}"
+        expected = expected_by_job.get(job_name, [])
+        required = [it["name"] for it in expected if it["required"]]
+        steps = job.get("steps") or []
+        is_check_job = bool(required) or any(str(s.get("name", "")).startswith(CHECK_STEP_NAME) for s in steps)
+        if is_check_job:
+            if "continue-on-error" in job:
+                rep.fail(f"{where}: 검사 job에 continue-on-error를 쓸 수 없다")
+            if "defaults" in job:
+                rep.fail(f"{where}: 검사 job에 defaults를 쓸 수 없다")
+            job_env = job.get("env")
+            if isinstance(job_env, dict) and "BASH_ENV" in job_env:
+                rep.fail(f"{where}: 검사 job에 BASH_ENV를 쓸 수 없다")
+            if job.get("secrets") == "inherit":
+                rep.fail(f"{where}: 검사 job에 secrets: inherit를 쓸 수 없다(판정 불가)")
+        acc = collect(job, [])
+        refs, conflicts, dynamic, bare, bad = analyze(acc)
+        for n in conflicts:
+            rep.fail(f"{where}: {n}을 vars와 secrets로 함께 참조한다")
+        for d in dynamic:
+            rep.fail(f"{where}: 동적 색인 참조(판정 불가): {d}")
+        for b in bare:
+            rep.fail(f"{where}: vars/secrets 전체 참조(판정 불가): {b}")
+        for kind, text in bad:
+            rep.fail(f"{where}: {_bad_label(kind)}(판정 불가): {text}")
+        decl = {it["name"]: it["kind"] for it in expected}
+        for n, kind in refs.items():
+            if n not in decl:
+                rep.fail(f"{where}: 선언 없는 참조 {n}")
+            elif decl[n] != kind:
+                rep.fail(f"{where}: kind 불일치 {n}(선언 {decl[n]}, 참조 {kind})")
+        for n in decl:
+            if n not in refs:
+                rep.fail(f"{where}: 참조 없는 선언 {n}")
+        check_check_step(job, required, where, rep)
+
+
+def scan_scope_file(p_name, jobs, top_acc, file_decl, rep, label, strict, soft):
+    decl_by_name = {}
+    for scope, it in file_decl:
+        decl_by_name.setdefault(it["name"], []).append((scope, it))
+    groups = [("<top>", None, top_acc)]
+    for jname, job in jobs.items():
+        groups.append((jname, job_environment(job), collect(job, [])))
+    group_refs = []
+    for gname, genv, acc in groups:
+        refs, conflicts, dynamic, bare, bad = analyze(acc)
+        group_refs.append((gname, genv, refs))
+        for n in conflicts:
+            rep.fail(f"{label}:{gname}: {n}을 vars와 secrets로 함께 참조한다")
+        for d in dynamic:
+            if strict:
+                rep.fail(f"{label}:{gname}: 동적 색인 참조(판정 불가): {d}")
+            else:
+                rep.unclear(f"{label}:{gname}: 동적 색인 참조: {d}")
+        for b in bare:
+            if strict:
+                rep.fail(f"{label}:{gname}: vars/secrets 전체 참조(판정 불가): {b}")
+            else:
+                rep.unclear(f"{label}:{gname}: vars/secrets 전체 참조: {b}")
+        for kind, text in bad:
+            if strict:
+                rep.fail(f"{label}:{gname}: {_bad_label(kind)}(판정 불가): {text}")
+            else:
+                rep.unclear(f"{label}:{gname}: {_bad_label(kind)}: {text}")
+        for name, kind in refs.items():
+            if genv == DYNAMIC:
+                if name not in decl_by_name:
+                    rep.fail(f"{label}:{gname}: 선언 없는 참조 {name}")
+                else:
+                    rep.unclear(f"{label}:{gname}: 동적 environment의 참조 {name}, scope 확인 필요")
+                continue
+            allowed = {REPO_SCOPE} | ({genv} if genv else set())
+            cands = decl_by_name.get(name, [])
+            ok = [it for scope, it in cands if scope in allowed]
+            if not cands:
+                rep.fail(f"{label}:{gname}: 선언 없는 참조 {name}")
+            elif not ok:
+                scopes = sorted({s for s, _ in cands})
+                rep.fail(f"{label}:{gname}(environment {genv or '없음'}): {name} 선언 scope 불일치(선언: {', '.join(scopes)})")
+            elif ok[0]["kind"] != kind:
+                rep.fail(f"{label}:{gname}: kind 불일치 {name}(선언 {ok[0]['kind']}, 참조 {kind})")
+    for scope, it in file_decl:
+        name = it["name"]
+        used = False
+        for gname, genv, refs in group_refs:
+            if name not in refs:
+                continue
+            if scope == REPO_SCOPE or genv == DYNAMIC or genv == scope:
+                used = True
+                break
+        if not used:
+            rep.fail(f"{label}: 참조 없는 선언 {name}(scope {scope})")
+
+
 def direct_items(rdef):
-    """저장소의 직접 선언 (scope, item) 목록. scope는 REPO_SCOPE 또는 environment 이름. uses 제외."""
+    """저장소의 DEV 직접 선언 (scope, item). uses 제외. prod는 보지 않는다(M-03)."""
     out = []
-    for stage in ("dev", "prod"):
-        sd = rdef.get(stage, {})
-        for it in sd.get("repository", {}).get("items", []):
+    sd = rdef.get("dev", {})
+    for it in sd.get("repository", {}).get("items", []):
+        if "uses" not in it:
+            out.append((REPO_SCOPE, it))
+    for env, es in sd.get("environments", {}).items():
+        for it in es.get("items", []):
             if "uses" not in it:
-                out.append((REPO_SCOPE, it))
-        for env, es in sd.get("environments", {}).items():
-            for it in es.get("items", []):
-                if "uses" not in it:
-                    out.append((env, it))
+                out.append((env, it))
     return out
 
 
 def scan(cfg, repo, root, rep):
-    repos = cfg.get("repositories", {})
-    rdef = repos.get(repo)
+    if yaml is None:
+        rep.fail("PyYAML이 없어 워크플로 구조를 읽을 수 없다(검사 실패로 멈춘다)")
+        return
+    rdef = cfg.get("repositories", {}).get(repo)
     if rdef is None:
         rep.fail(f"설정에 없는 저장소다: {repo}")
+        return
+    if prod_is_declared(rdef):
+        rep.fail(f"{repo}: PROD 선언은 아직 지원하지 않는다. DEV만 검사한다(prod는 비워 둔다)")
         return
     wf_dir = Path(root) / ".github" / "workflows"
     if not wf_dir.is_dir():
         rep.fail(f"워크플로 폴더가 없다: {wf_dir}")
         return
     files = sorted(p for p in wf_dir.iterdir() if p.is_file() and FILE_RE.match(p.name))
-    reusable = cfg.get("reusable_workflows", {}) if repo == PLATFORM_INFRA else {}
     strict = repo == PLATFORM_INFRA
+    reusable = cfg.get("reusable_workflows", {}) if strict else {}
     direct = direct_items(rdef)
     for scope, it in direct:
         for w in it["workflows"]:
@@ -531,67 +678,31 @@ def scan(cfg, repo, root, rep):
             rep.unclear(msg)
 
     for p in files:
-        text = p.read_text(encoding="utf-8").splitlines()
         label = f"{repo}/{p.name}"
-        if p.name in reusable:
-            _, jobs = parse_jobs(text)
-            for job, lines in jobs.items():
-                expected = reusable[p.name].get(job, [])
-                if expected or any(re.search(r"\$\{\{.*(vars|secrets)", ln) for ln in lines):
-                    check_reusable_job(p.name, job, lines, expected, rep, label)
-            for job in reusable[p.name]:
-                if job not in jobs:
-                    rep.fail(f"{label}: 선언된 job이 파일에 없다({job})")
+        try:
+            doc = parse_workflow(p.read_text(encoding="utf-8"))
+            jobs = jobs_of(doc)
+        except (ParseError, OSError) as exc:
+            rep.fail(f"{label}: 워크플로 구조를 읽을 수 없다 — {exc}")
             continue
-        top, jobs = parse_jobs(text)
-        groups = [("<top>", None, top)] + [(j, job_environment(ls), ls) for j, ls in jobs.items()]
-        file_decl = [(scope, it) for scope, it in direct if p.name in it["workflows"]]
-        decl_by_name = {}
-        for scope, it in file_decl:
-            decl_by_name.setdefault(it["name"], []).append((scope, it))
-        group_refs = []
-        for gname, genv, glines in groups:
-            refs, conflicts, dynamic, bare, inherit, multiline = extract_refs(glines)
-            group_refs.append((gname, genv, refs))
-            for name in conflicts:
-                rep.fail(f"{label}:{gname}: {name}을 vars와 secrets로 함께 참조한다")
-            for d in dynamic:
-                soft(f"{label}:{gname}: 동적 색인 참조: {d}" if not strict else f"{label}:{gname}: 동적 색인 참조(판정 불가): {d}")
-            for b in bare:
-                soft(f"{label}:{gname}: vars/secrets 전체 참조: {b}" if not strict else f"{label}:{gname}: vars/secrets 전체 참조(판정 불가): {b}")
-            for m in multiline:
-                soft(f"{label}:{gname}: 여러 줄 표현식: {m}" if not strict else f"{label}:{gname}: 여러 줄 표현식(판정 불가): {m}")
-            if inherit:
-                soft(f"{label}:{gname}: secrets: inherit 사용" if not strict else f"{label}:{gname}: secrets: inherit 사용(판정 불가)")
-            for name, kind in refs.items():
-                if genv == DYNAMIC:
-                    if name not in decl_by_name:
-                        rep.fail(f"{label}:{gname}: 선언 없는 참조 {name}")
-                    else:
-                        rep.unclear(f"{label}:{gname}: 동적 environment의 참조 {name}, scope 확인 필요")
-                    continue
-                allowed = {REPO_SCOPE} | ({genv} if genv else set())
-                cands = decl_by_name.get(name, [])
-                ok = [it for scope, it in cands if scope in allowed]
-                if not cands:
-                    rep.fail(f"{label}:{gname}: 선언 없는 참조 {name}")
-                elif not ok:
-                    scopes = sorted({s for s, _ in cands})
-                    rep.fail(f"{label}:{gname}(environment {genv or '없음'}): {name} 선언 scope 불일치(선언: {', '.join(scopes)})")
-                elif ok[0]["kind"] != kind:
-                    rep.fail(f"{label}:{gname}: kind 불일치 {name}(선언 {ok[0]['kind']}, 참조 {kind})")
-        # 선언 쪽: scope별로 참조가 있어야 한다
-        for scope, it in file_decl:
-            name = it["name"]
-            used = False
-            for gname, genv, refs in group_refs:
-                if name not in refs:
-                    continue
-                if scope == REPO_SCOPE or genv == DYNAMIC or genv == scope:
-                    used = True
-                    break
-            if not used:
-                rep.fail(f"{label}: 참조 없는 선언 {name}(scope {scope})")
+        for jname, job in jobs.items():
+            if job.get("secrets") == "inherit":
+                msg = f"{label}:{jname}: secrets: inherit 사용"
+                if strict:
+                    rep.fail(msg + "(판정 불가)")
+                else:
+                    rep.unclear(msg)
+        try:
+            if p.name in reusable:
+                expected_by_job = reusable[p.name]
+                scan_reusable_file(p.name, doc, jobs, expected_by_job, rep, label)
+            else:
+                top_doc = {k: v for k, v in doc.items() if k != "jobs"}
+                top_acc = collect(top_doc, [])
+                file_decl = [(scope, it) for scope, it in direct if p.name in it["workflows"]]
+                scan_scope_file(p.name, jobs, top_acc, file_decl, rep, label, strict, soft)
+        except ParseError as exc:
+            rep.fail(f"{label}: 워크플로 구조를 읽을 수 없다 — {exc}")
     if not rep.errors:
         rep.notes.append(f"scan {repo}: 파일 {len(files)}개, job 단위 scope 대조 통과")
 
