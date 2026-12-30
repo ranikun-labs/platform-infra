@@ -44,3 +44,5 @@ gateway_internal_from_ssm_enabled = true
 # contract is confirmed (runbook dev-document-hub-apply-and-restore.md §2) and the Owner public approval. Merge = plan and apply.
 # Expected plan: add 35, change 0, destroy 0 (code count, not a real plan). Closing needs the exact-address approval path.
 document_hub_web_routes_enabled = true
+# RPL-633: MCP role may invoke only the mcp alias of the document hub. Apply the dedicated ceiling (release-boundaries) first.
+mcp_document_hub_invoke_enabled = true
