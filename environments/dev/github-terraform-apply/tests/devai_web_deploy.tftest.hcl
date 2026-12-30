@@ -9,6 +9,23 @@ mock_provider "aws" {
   }
 }
 
+# imports.tf imports the live omai deploy role and its policy. A mock provider cannot import, so both are overridden here
+# (same values as trust.tftest.hcl). The override only lets the plan run offline. It asserts nothing about these two.
+override_resource {
+  target = aws_iam_role.omai_deploy
+  values = {
+    arn = "arn:aws:iam::123456789012:role/oh-my-ai-remote-harness-github-deploy-DeployRole-SQTaWcYCBqrm"
+    id  = "oh-my-ai-remote-harness-github-deploy-DeployRole-SQTaWcYCBqrm"
+  }
+}
+
+override_resource {
+  target = aws_iam_role_policy.omai_deploy
+  values = {
+    id = "oh-my-ai-remote-harness-github-deploy-DeployRole-SQTaWcYCBqrm:remote-harness-lambda-pilot-deploy"
+  }
+}
+
 variables {
   aws_account_id           = "123456789012"
   github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
@@ -37,7 +54,7 @@ run "enabled_trusts_only_the_devai_web_environment" {
   }
 
   assert {
-    condition     = output.devai_web_deploy_trust_subjects == ["repo:ranikun-labs@211108135/oh-my-ai-fe@1234567890:environment:devai-web"]
+    condition     = length(output.devai_web_deploy_trust_subjects) == 1 && output.devai_web_deploy_trust_subjects[0] == "repo:ranikun-labs@211108135/oh-my-ai-fe@1234567890:environment:devai-web"
     error_message = "The role must trust exactly the devai-web environment subject of ranikun-labs/oh-my-ai-fe (immutable IDs)."
   }
 
