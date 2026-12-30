@@ -156,7 +156,7 @@ module "core" {
   execution_secret_arns                 = local.core_container_execution
   execution_kms_key_arns                = var.core_runtime.execution_kms_key_arns
   app_policy_json                       = local.core_dynamodb_policy_json
-  health_check                          = var.core_runtime.health_check
+  health_check                          = local.core_health_check
   log_retention_days                    = var.core_runtime.log_retention_days
   volume_names                          = local.core_truststore_on ? toset([local.core_truststore_volume]) : toset([])
   app_mount_points                      = local.core_truststore_on ? [{ source_volume = local.core_truststore_volume, container_path = "/run/carelog-trust", read_only = true }] : []

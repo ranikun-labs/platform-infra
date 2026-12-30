@@ -2,6 +2,9 @@
 # so it overrides any secret tfvars. Config values only. Never put secrets here.
 idle_scale_to_zero_enabled = true
 notify_ses_enabled         = true
+# RPL-504: Core needs about 250 seconds to become ready when the database starts from a paused state; 120 seconds replaced
+# it just before that. Only this number is pinned; the other core_runtime values stay in the secret tfvars.
+core_health_check_start_period = 300
 # RPL-537: DevAI V0.1 launch domain (Owner decision relayed 2026-12-17). Exact origin, not a secret.
 devai_fe_origin = "https://devai.ranikunlabs.com"
 # RPL-446: DevAI V0.1 DEV entry points, step 1 of the README enablement order (certificates pending).
