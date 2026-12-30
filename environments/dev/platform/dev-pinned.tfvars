@@ -32,6 +32,10 @@ m20_revoke_retry_schedule_active  = true
 # Apply release-boundaries first (README "DEVAI grant operator role").
 devai_grant_operator_enabled             = true
 devai_grant_operator_identity_table_name = "dev-platform-identity"
+# RPL-647 step 1: alias live versions (publish first; numbers checked against the published code fingerprint, fix here if they differ).
+# Creates the alias only; the public route stays on $LATEST (route switch is a separate step 2 PR).
+devai_oauth_live_alias_version = 2
+devai_mcp_live_alias_version   = 1
 # RPL-636: the Gateway execution role may also read one SSM parameter (gateway-internal). Boolean only: the boundary and
 # parameter ARNs are built in Terraform. The old secret stays readable for rollback. Not a secret.
 gateway_execution_ssm_enabled = true
