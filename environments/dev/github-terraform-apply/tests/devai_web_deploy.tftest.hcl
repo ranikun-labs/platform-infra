@@ -122,3 +122,18 @@ run "repository_id_must_be_numeric" {
 
   expect_failures = [var.devai_web_github_repository_id]
 }
+
+# RPL-393: devai-web-legal(법률 승인 environment)은 AWS 역할을 받을 수 없다. 역할 신뢰는 devai-web 하나뿐이다.
+run "legal_environment_cannot_assume_the_deploy_role" {
+  command = plan
+
+  variables {
+    devai_web_deploy_enabled       = true
+    devai_web_github_repository_id = "1234567890"
+  }
+
+  assert {
+    condition     = length(output.devai_web_deploy_trust_subjects) == 1 && !strcontains(output.devai_web_deploy_trust_subjects[0], "devai-web-legal") && endswith(output.devai_web_deploy_trust_subjects[0], ":environment:devai-web")
+    error_message = "The only trusted subject must be the devai-web environment. devai-web-legal must not be trusted."
+  }
+}
