@@ -352,3 +352,11 @@ variable "dev_required_approvals" {
   type        = number
   default     = 0
 }
+
+# RPL-393: oh-my-ai-fe main 배포 environment(devai-web, 승인자 없음, main 브랜치만). 기본 꺼짐: 켜기 전에는 environment를 만들지 않는다.
+# 켜면 같은 apply에서 environment·배포 브랜치 정책 main 1개가 생긴다. 배포 토큰 역할은 github-terraform-apply 루트에서 따로 켠다.
+variable "devai_web_environment_enabled" {
+  description = "Attach the devai-web environment (main only, no reviewers) to ranikun-labs/oh-my-ai-fe (RPL-393). Off by default."
+  type        = bool
+  default     = false
+}

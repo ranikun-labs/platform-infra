@@ -25,3 +25,13 @@ output "omai_deploy_trust_subjects" {
 output "omai_deploy_role_name" {
   value = aws_iam_role.omai_deploy.name
 }
+
+output "devai_web_deploy_trust_subjects" {
+  description = "Exact OIDC subject allowed to assume the oh-my-ai-fe main deploy read role (environment devai-web only). Empty when the role is off."
+  value       = local.devai_web_enabled == 1 ? [local.devai_web_sub] : []
+}
+
+output "devai_web_deploy_role_name" {
+  description = "oh-my-ai-fe main deploy read role name. Null when the role is off."
+  value       = local.devai_web_enabled == 1 ? aws_iam_role.devai_web_deploy[0].name : null
+}
