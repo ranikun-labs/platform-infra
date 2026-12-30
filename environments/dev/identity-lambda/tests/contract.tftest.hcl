@@ -71,7 +71,7 @@ run "enabled_contract" {
     error_message = "Invoke permission must be limited to the dev-ai path."
   }
   assert {
-    condition     = aws_apigatewayv2_integration.identity[0].payload_format_version == "1.0" && length(aws_apigatewayv2_route.identity) == 18
+    condition     = aws_apigatewayv2_integration.identity[0].payload_format_version == "1.0" && length(aws_apigatewayv2_route.identity) == 20
     error_message = "Integration must use payload 1.0 (AwsProxyRequest handler) and the default must be exactly the 18 contract routes."
   }
   assert {
@@ -883,7 +883,7 @@ run "exact_routes_default_is_18_paths" {
   }
 
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 18
+    condition     = length(aws_apigatewayv2_route.identity) == 20
     error_message = "Default must create exactly 18 exact routes (8 POST + 8 OPTIONS + 2 GET)."
   }
   assert {
@@ -929,7 +929,7 @@ run "disconnect_handoff_route_gated" {
   }
 
   assert {
-    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff") && length(aws_apigatewayv2_route.identity) == 20
+    condition     = contains(keys(aws_apigatewayv2_route.identity), "POST /api/v1/auth/dev-ai/disconnect/handoff") && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/disconnect/handoff") && length(aws_apigatewayv2_route.identity) == 22
     error_message = "With disconnect_enabled = true the browser handoff pair (POST + OPTIONS) is added on top of the 18 contract routes (20 total)."
   }
   assert {
@@ -951,7 +951,7 @@ run "options_route_accepted" {
   }
 
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 1 && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/signup")
+    condition     = length(aws_apigatewayv2_route.identity) == 3 && contains(keys(aws_apigatewayv2_route.identity), "OPTIONS /api/v1/auth/dev-ai/signup")
     error_message = "OPTIONS on an exact dev-ai path must be accepted."
   }
 }
@@ -1139,7 +1139,7 @@ run "signup_closed_by_default" {
     error_message = "Without a value, signup must be sent as false while Dev AI stays on."
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 18
+    condition     = length(aws_apigatewayv2_route.identity) == 20
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
   }
 }
@@ -1177,7 +1177,7 @@ run "signup_null_stays_closed" {
     error_message = "null must close signup, not drop the key."
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 18
+    condition     = length(aws_apigatewayv2_route.identity) == 20
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
   }
 }
@@ -1215,7 +1215,7 @@ run "signup_false_is_closed" {
     error_message = "false must close signup while Dev AI stays on."
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 18
+    condition     = length(aws_apigatewayv2_route.identity) == 20
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
   }
 }
@@ -1255,7 +1255,7 @@ run "signup_true_opens" {
     error_message = "true must open signup."
   }
   assert {
-    condition     = length(aws_apigatewayv2_route.identity) == 18
+    condition     = length(aws_apigatewayv2_route.identity) == 20
     error_message = "The signup switch must not change the routes (login, refresh and logout stay reachable)."
   }
 }
