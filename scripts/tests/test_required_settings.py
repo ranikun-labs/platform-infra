@@ -244,13 +244,12 @@ class RequiredSettingsScopeRules(unittest.TestCase):
         self.assertIn("표준 본문과 다르다", out)
 
     def test_multiline_expression_fails_in_platform_infra(self):
+        # 최상위 값에 줄바꿈이 든 ${{ 식을 둔다(중복 키를 만들지 않는다)
         t = TempRepo(self)
         wf = t.workflow("dev-terraform-apply.yml")
         text = wf.read_text(encoding="utf-8")
-        wf.write_text(text + "\n# 마커\n", encoding="utf-8")
-        text2 = text.replace("    environment: dev-infra-apply\n",
-                             "    environment: dev-infra-apply\n    env:\n      X: ${{\n        vars.DEV_TERRAFORM_CI_ROLE_ARN }}\n", 1)
-        wf.write_text(text2, encoding="utf-8")
+        # 리터럴 블록(|)은 줄바꿈을 남긴다. 큰따옴표 문자열은 줄바꿈을 공백으로 접어 한 줄이 된다
+        wf.write_text("x-probe: |\n  ${{\n  vars.DEV_TERRAFORM_CI_ROLE_ARN }}\n" + text, encoding="utf-8")
         code, out = self.scan_platform_infra(t)
         self.assertEqual(code, 1, out)
         self.assertIn("여러 줄 표현식", out)
@@ -266,6 +265,212 @@ class RequiredSettingsScopeRules(unittest.TestCase):
         code, out = self.scan_platform_infra(t)
         self.assertEqual(code, 1, out)
         self.assertIn("DEV_NOT_DECLARED", out)
+
+
+def required_names(file, job):
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    return [it["name"] for it in cfg["reusable_workflows"][file][job] if it["required"]]
+
+
+def check_step_of(doc, job):
+    return next(s for s in doc["jobs"][job]["steps"] if str(s.get("name", "")).startswith(CHECK_STEP))
+
+
+REUSABLE_JOBS = [
+    ("dev-ecs-release.yml", "publish"),
+    ("dev-ecs-release.yml", "deploy"),
+    ("dev-lambda-release.yml", "release"),
+    ("dev-lambda-release.yml", "rollback"),
+]
+
+
+class RequiredSettingsReviewFixes(unittest.TestCase):
+    """외부 독립 검수 PR #251 지적 M-01~M-04 재현 시험과 수정 확인(RPL-393 2차).
+
+    재현 시험은 수정 전 코드에서 실패해야 한다(거짓 성공·우회·잘못된 오차단).
+    """
+
+    def run_check(self, file, job, env):
+        doc = yaml.safe_load((WORKFLOWS / file).read_text(encoding="utf-8"))
+        run = check_step_of(doc, job)["run"]
+        return subprocess.run(["/bin/bash", "-c", run], env=env, capture_output=True, text=True, timeout=30)
+
+    # M-01 셸 검사 거짓 성공
+    def test_m01_no_inputs_at_all_fails(self):
+        for file, job in REUSABLE_JOBS:
+            proc = self.run_check(file, job, {"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+            self.assertNotEqual(proc.returncode, 0, f"{file}:{job} 입력 0개인데 성공했다")
+
+    def test_m01_one_missing_name_fails(self):
+        for file, job in REUSABLE_JOBS:
+            names = required_names(file, job)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            env.update({f"REQUIRED_SETTING_{n}": "true" for n in names[:-1]})
+            proc = self.run_check(file, job, env)
+            self.assertNotEqual(proc.returncode, 0, f"{file}:{job} 마지막 이름 누락인데 성공했다")
+
+    def test_m01_non_true_values_fail(self):
+        for value in ("false", "", "TRUE", "yes", " true"):
+            for file, job in REUSABLE_JOBS:
+                names = required_names(file, job)
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+                env.update({f"REQUIRED_SETTING_{n}": "true" for n in names})
+                env[f"REQUIRED_SETTING_{names[0]}"] = value
+                proc = self.run_check(file, job, env)
+                self.assertNotEqual(proc.returncode, 0, f"{file}:{job} 값 {value!r}인데 성공했다")
+
+    def test_m01_path_empty_with_missing_value_fails(self):
+        names = required_names("dev-ecs-release.yml", "publish")
+        env = {"PATH": ""}
+        env.update({f"REQUIRED_SETTING_{n}": "true" for n in names[1:]})
+        proc = self.run_check("dev-ecs-release.yml", "publish", env)
+        self.assertNotEqual(proc.returncode, 0)
+
+    def test_m01_all_true_passes_for_every_job(self):
+        for file, job in REUSABLE_JOBS:
+            names = required_names(file, job)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            env.update({f"REQUIRED_SETTING_{n}": "true" for n in names})
+            proc = self.run_check(file, job, env)
+            self.assertEqual(proc.returncode, 0, f"{file}:{job} {proc.stdout}{proc.stderr}")
+
+    # M-02 YAML 구조 해석 불일치
+    def test_m02_quoted_if_key_in_check_step_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        text = wf.read_text(encoding="utf-8")
+        old = "        run: |\n          set -euo pipefail\n          missing=0\n"
+        wf.write_text(text.replace(old, "        'if': ${{ always() }}\n" + old, 1), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    def test_m02_reindented_valid_workflow_passes(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        wf.write_text(yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, indent=4, width=4096), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 0, out)
+
+    def test_m02_flow_style_if_in_check_step_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-lambda-release.yml")
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        check_step_of(doc, "release")["if"] = "${{ always() }}"
+        wf.write_text(yaml.safe_dump(doc, sort_keys=False, default_flow_style=True, width=4096), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    def test_m02_duplicate_key_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        text = wf.read_text(encoding="utf-8")
+        wf.write_text(text.replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n",
+                                   "    runs-on: ubuntu-latest\n    runs-on: self-hosted\n    timeout-minutes: 30\n", 1), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+        self.assertIn("중복 키", out)
+
+    def test_m02_merge_key_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        text = wf.read_text(encoding="utf-8")
+        wf.write_text("x-base: &base {a: 1}\n" + text.replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n",
+                                   "    <<: *base\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", 1), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    def test_m02_broken_or_empty_or_multidoc_fails(self):
+        for body in ("jobs: [unclosed\n", "", "a: 1\n---\nb: 2\n"):
+            t = TempRepo(self)
+            t.workflow("dev-ecs-release.yml").write_text(body, encoding="utf-8")
+            code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("Traceback", out)
+
+    # M-04 job·워크플로 수준 무력화
+    def test_m04_job_level_continue_on_error_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        doc["jobs"]["deploy"]["continue-on-error"] = True
+        wf.write_text(yaml.safe_dump(doc, sort_keys=False, width=4096), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    def test_m04_job_defaults_shell_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-lambda-release.yml")
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        doc["jobs"]["rollback"]["defaults"] = {"run": {"shell": "sh -c"}}
+        wf.write_text(yaml.safe_dump(doc, sort_keys=False, width=4096), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    def test_m04_bash_env_fails(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        doc["jobs"]["publish"].setdefault("env", {})["BASH_ENV"] = "/tmp/x"
+        wf.write_text(yaml.safe_dump(doc, sort_keys=False, width=4096), encoding="utf-8")
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+
+    # M-03 DEV·PROD 격리
+    def test_m03_prod_declaration_cannot_fill_dev_gap(self):
+        t = TempRepo(self)
+        plan = pi_item(t.cfg, ("dev", "environments", "dev-plan"))["items"]
+        moved = [it for it in plan if it["name"] == "DEV_PLAN_ROLE_ARN"][0]
+        plan[:] = [it for it in plan if it is not moved]
+        t.cfg["repositories"]["platform-infra"]["prod"] = {"environments": {"dev-plan": {"items": [moved]}}}
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+        self.assertIn("PROD", out)
+
+    def test_m03_nonempty_prod_fails_validate(self):
+        t = TempRepo(self)
+        t.cfg["repositories"]["platform-infra"]["prod"] = {"environments": {"prod-x": {"items": []}}}
+        code, out = run_tool(["validate", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 1, out)
+        self.assertIn("PROD", out)
+
+
+class RequiredSettingsEquivalentVariants(unittest.TestCase):
+    """의미가 같은 정상 변형은 통과해야 한다(M-02 오차단 방지)."""
+
+    def scan_ok(self, t):
+        code, out = run_tool(["scan", "--repo", "platform-infra", "--root", str(t.dir)], config_path=t.write_config())
+        self.assertEqual(code, 0, out)
+
+    def test_quoted_job_name_and_trailing_comment_pass(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-ecs-release.yml")
+        text = wf.read_text(encoding="utf-8")
+        text = text.replace("  publish:\n", '  "publish":  # 게시 job\n', 1)
+        text = text.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest   # 주석\n", 1)
+        wf.write_text(text, encoding="utf-8")
+        self.scan_ok(t)
+
+    def test_spaced_context_reference_passes(self):
+        t = TempRepo(self)
+        wf = t.workflow("dev-terraform-apply.yml")
+        text = wf.read_text(encoding="utf-8")
+        self.assertIn("vars.DEV_TERRAFORM_CI_ROLE_ARN", text)
+        wf.write_text(text.replace("vars.DEV_TERRAFORM_CI_ROLE_ARN", "vars . DEV_TERRAFORM_CI_ROLE_ARN"), encoding="utf-8")
+        self.scan_ok(t)
+
+    def test_pyyaml_missing_fails_clearly(self):
+        # yaml 모듈을 없는 것으로 만들어 실행한다. traceback 없이 FAIL이어야 한다
+        code_src = (
+            "import sys, runpy\n"
+            "sys.modules['yaml'] = None\n"
+            f"sys.argv = ['required-settings', '--config', {str(CONFIG)!r}, 'scan', '--repo', 'platform-infra', '--root', {str(REPO)!r}]\n"
+            f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+        )
+        proc = subprocess.run(["python3", "-B", "-c", code_src], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("PyYAML", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
 
 
 class RequiredSettingsStepShell(unittest.TestCase):
