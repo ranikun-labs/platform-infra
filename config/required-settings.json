@@ -1,0 +1,864 @@
+{
+  "_comment": "배포에 필요한 GitHub 변수·Secret의 이름만 선언한다(RPL-393). 값·계정 번호·ARN·식별자는 넣지 않는다. scope는 '그 job에서 보여야 하는 곳'을 뜻한다. 실제 등록 위치(repository인지 environment인지)는 코드로 알 수 없어 UNKNOWN이다. 검사 도구: scripts/required-settings.",
+  "schema_version": 1,
+  "notes": {
+    "prod": "실제 PROD 배포 워크플로가 없어 prod 단계는 비워 둔다. 스키마는 prod도 허용한다. PROD 워크플로가 생기면 같은 형식으로 추가한다.",
+    "registration": "GitHub에서 변수·Secret을 repository에 두었는지 environment에 두었는지는 코드로 알 수 없다. 두 곳 모두 job에서 보이므로 등록 위치는 UNKNOWN이고, 실제 존재 여부는 배포 job 안의 검사 step에서만 확인된다.",
+    "observed_sha": "각 저장소 origin/dev에서 읽은 커밋. 읽기 전용(git show·ls-tree·grep)으로만 확인했다."
+  },
+  "reusable_workflows": {
+    "dev-ecs-release.yml": {
+      "publish": [
+        {
+          "name": "DEV_PUBLISHER_ROLE_ARN",
+          "kind": "var",
+          "required": true,
+          "purpose": "publish job이 OIDC로 맡을 역할 이름(값 없음)",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "AWS_REGION",
+          "kind": "var",
+          "required": true,
+          "purpose": "AWS 리전",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_AWS_ACCOUNT_ID",
+          "kind": "var",
+          "required": true,
+          "purpose": "DEV 계정 식별자(값 없음), 로그인 허용 계정 확인",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECR_REPOSITORY",
+          "kind": "var",
+          "required": true,
+          "purpose": "ECR 저장소 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        }
+      ],
+      "deploy": [
+        {
+          "name": "DEV_DEPLOYER_ROLE_ARN",
+          "kind": "var",
+          "required": true,
+          "purpose": "deploy job이 OIDC로 맡을 역할 이름(값 없음)",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "AWS_REGION",
+          "kind": "var",
+          "required": true,
+          "purpose": "AWS 리전",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_AWS_ACCOUNT_ID",
+          "kind": "var",
+          "required": true,
+          "purpose": "DEV 계정 식별자(값 없음)",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECR_REPOSITORY",
+          "kind": "var",
+          "required": true,
+          "purpose": "ECR 저장소 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECS_CLUSTER",
+          "kind": "var",
+          "required": true,
+          "purpose": "ECS 클러스터 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECS_SERVICE",
+          "kind": "var",
+          "required": true,
+          "purpose": "ECS 서비스 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECS_CONTAINER",
+          "kind": "var",
+          "required": true,
+          "purpose": "task definition 안 컨테이너 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_ECS_TASK_FAMILY",
+          "kind": "var",
+          "required": true,
+          "purpose": "task definition 패밀리 이름",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_GATEWAY_KEEPALIVE_ALLOWED_HOSTS",
+          "kind": "var",
+          "required": false,
+          "purpose": "gateway keepalive 허용 호스트. 빈 값은 keepalive 꺼짐(정상)",
+          "workflows": [
+            "dev-ecs-release.yml"
+          ]
+        }
+      ]
+    },
+    "dev-lambda-release.yml": {
+      "gate": [
+        {
+          "name": "DEV_LAMBDA_RELEASE_ENABLED",
+          "kind": "var",
+          "required": false,
+          "purpose": "스위치. 'true'가 아니면 아무 일 없이 끝난다(정상 꺼짐)",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_AWS_ACCOUNT_ID",
+          "kind": "var",
+          "required": false,
+          "purpose": "gate job은 검사 step이 없다(gate에는 넣지 않는다). gate.sh validate_gate는 스위치 판정보다 먼저 12자리 숫자인지 보고, 빈 값이면 스위치가 꺼져 있어도 gate를 실패시킨다(lib.sh 155행)",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        }
+      ],
+      "release": [
+        {
+          "name": "DEV_LAMBDA_RELEASE_ENABLED",
+          "kind": "var",
+          "required": false,
+          "purpose": "스위치(release job 안 재확인)",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_AWS_ACCOUNT_ID",
+          "kind": "var",
+          "required": true,
+          "purpose": "DEV 계정 식별자(값 없음), 역할 주소와 로그인 허용 계정",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "AWS_REGION",
+          "kind": "var",
+          "required": true,
+          "purpose": "AWS 리전",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_LAMBDA_ARTIFACT_BUCKET",
+          "kind": "var",
+          "required": true,
+          "purpose": "zip을 올리는 S3 버킷 이름(release.sh가 형식 검사)",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        }
+      ],
+      "rollback": [
+        {
+          "name": "DEV_LAMBDA_RELEASE_ENABLED",
+          "kind": "var",
+          "required": false,
+          "purpose": "스위치(rollback job 안 재확인)",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "DEV_AWS_ACCOUNT_ID",
+          "kind": "var",
+          "required": true,
+          "purpose": "DEV 계정 식별자(값 없음), 역할 주소와 로그인 허용 계정",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        },
+        {
+          "name": "AWS_REGION",
+          "kind": "var",
+          "required": true,
+          "purpose": "AWS 리전",
+          "workflows": [
+            "dev-lambda-release.yml"
+          ]
+        }
+      ]
+    }
+  },
+  "repositories": {
+    "platform-infra": {
+      "observed_sha": "db5f4ba041629008e7a7c961de7f3b400f25f2c6",
+      "dev": {
+        "repository": {
+          "items": []
+        },
+        "environments": {
+          "dev-plan": {
+            "terraform_managed": false,
+            "terraform_reason": "platform-infra 저장소 항목이 variables.tf repositories 맵에 없어 등록 여부를 코드로 알 수 없다(UNKNOWN).",
+            "items": [
+              {
+                "name": "DEV_PLAN_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "plan job이 맡을 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-shared-plan.yml",
+                  "dev-platform-plan.yml"
+                ]
+              },
+              {
+                "name": "DEV_SHARED_TFVARS_JSON",
+                "kind": "secret",
+                "required": true,
+                "purpose": "shared plan 입력 tfvars(Secret 값은 읽지 않는다)",
+                "workflows": [
+                  "dev-shared-plan.yml"
+                ]
+              },
+              {
+                "name": "DEV_PLATFORM_TFVARS_JSON",
+                "kind": "secret",
+                "required": true,
+                "purpose": "platform plan 입력 tfvars(Secret 값은 읽지 않는다)",
+                "workflows": [
+                  "dev-platform-plan.yml"
+                ]
+              }
+            ]
+          },
+          "dev-infra-apply": {
+            "terraform_managed": false,
+            "terraform_reason": "variables.tf 맵에 없음(UNKNOWN). apply 역할 이름 선언만 둔다.",
+            "items": [
+              {
+                "name": "DEV_TERRAFORM_CI_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "apply job이 맡을 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-terraform-apply.yml"
+                ]
+              }
+            ]
+          },
+          "dev-github-settings": {
+            "terraform_managed": false,
+            "terraform_reason": "variables.tf 맵에 없음(UNKNOWN). GitHub 설정 plan·apply 입력 이름만 선언한다.",
+            "items": [
+              {
+                "name": "GH_SETTINGS_AWS_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "GitHub 설정 job이 맡을 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-github-settings-plan.yml",
+                  "dev-github-settings-apply.yml"
+                ]
+              },
+              {
+                "name": "GH_SETTINGS_APP_ID",
+                "kind": "secret",
+                "required": true,
+                "purpose": "GitHub App 식별자(Secret, 값은 읽지 않는다)",
+                "workflows": [
+                  "dev-github-settings-plan.yml",
+                  "dev-github-settings-apply.yml"
+                ]
+              },
+              {
+                "name": "GH_SETTINGS_APP_PRIVATE_KEY",
+                "kind": "secret",
+                "required": true,
+                "purpose": "GitHub App 개인키(Secret, 값은 읽지 않는다)",
+                "workflows": [
+                  "dev-github-settings-plan.yml",
+                  "dev-github-settings-apply.yml"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "prod": {}
+    },
+    "platform-services": {
+      "observed_sha": "a0a9b541d7a70a84710fd17af8f4125487d4af8b",
+      "dev": {
+        "repository": {
+          "items": [
+            {
+              "name": "DEV_LAMBDA_RELEASE_ENABLED",
+              "kind": "var",
+              "required": false,
+              "purpose": "문서 허브 Lambda 릴리즈 스위치(정상 꺼짐). gate job은 환경 없이 읽는다",
+              "workflows": [
+                "dev-document-hub-release.yml",
+                "dev-document-hub-rollback.yml"
+              ]
+            },
+            {
+              "uses": "dev-lambda-release.yml#gate"
+            },
+            {
+              "name": "DB_APPLIED_SHA_CORE",
+              "kind": "var",
+              "required": false,
+              "purpose": "core 배포의 확인된 DB 적용 SHA. 빈 값이면 reusable이 core 배포를 건너뛴다(기존 계약, 변경 없음)",
+              "workflows": [
+                "dev-ecs-release.yml"
+              ]
+            }
+          ]
+        },
+        "environments": {
+          "dev-gateway-publish": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#publish"
+              },
+              {
+                "name": "DEV_AWS_ACCOUNT_ID",
+                "kind": "var",
+                "required": true,
+                "purpose": "cloudflared mirror job(환경 dev-gateway-publish)의 DEV 계정 식별자(값 없음)",
+                "workflows": [
+                  "dev-cloudflared-mirror.yml"
+                ]
+              },
+              {
+                "name": "AWS_REGION",
+                "kind": "var",
+                "required": true,
+                "purpose": "mirror job의 AWS 리전",
+                "workflows": [
+                  "dev-cloudflared-mirror.yml"
+                ]
+              },
+              {
+                "name": "DEV_ECR_REPOSITORY",
+                "kind": "var",
+                "required": true,
+                "purpose": "mirror job이 올리는 ECR 저장소 이름",
+                "workflows": [
+                  "dev-cloudflared-mirror.yml"
+                ]
+              },
+              {
+                "name": "DEV_PUBLISHER_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "mirror job이 OIDC로 맡을 게시 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-cloudflared-mirror.yml"
+                ]
+              }
+            ]
+          },
+          "dev-gateway-deploy": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#deploy"
+              }
+            ]
+          },
+          "dev-core-publish": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#publish"
+              }
+            ]
+          },
+          "dev-core-deploy": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#deploy"
+              }
+            ]
+          },
+          "dev-lambda": {
+            "items": [
+              {
+                "uses": "dev-lambda-release.yml#release"
+              },
+              {
+                "uses": "dev-lambda-release.yml#rollback"
+              }
+            ]
+          }
+        }
+      },
+      "prod": {}
+    },
+    "carelog-be": {
+      "observed_sha": "89248ac0b82314a3af66c86a35ffcb5836e0af59",
+      "dev": {
+        "repository": {
+          "items": [
+            {
+              "name": "CARELOG_FE_READER_APP_ID",
+              "kind": "var",
+              "required": true,
+              "purpose": "프런트 읽기 전용 GitHub App 식별자. 고객 API 통합 테스트가 토큰을 만든다(배포 밖)",
+              "workflows": [
+                "rpl64-customer-api-integration.yml"
+              ]
+            },
+            {
+              "name": "CARELOG_FE_READER_APP_PRIVATE_KEY",
+              "kind": "secret",
+              "required": true,
+              "purpose": "프런트 읽기 전용 GitHub App 개인키(Secret, 값은 읽지 않는다, 배포 밖)",
+              "workflows": [
+                "rpl64-customer-api-integration.yml"
+              ]
+            }
+          ]
+        },
+        "environments": {
+          "dev-carelog-publish": {
+            "items": [
+              {
+                "name": "DEV_PUBLISHER_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "publish job 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "AWS_REGION",
+                "kind": "var",
+                "required": true,
+                "purpose": "AWS 리전",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_AWS_ACCOUNT_ID",
+                "kind": "var",
+                "required": true,
+                "purpose": "DEV 계정 식별자(값 없음)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_ECR_REPOSITORY",
+                "kind": "var",
+                "required": true,
+                "purpose": "ECR 저장소 이름",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "uses": "dev-ecs-release.yml#publish"
+              }
+            ]
+          },
+          "dev-carelog-deploy": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#deploy"
+              },
+              {
+                "name": "DEV_DEPLOYER_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "deploy job 역할 이름(값 없음)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_ECS_CLUSTER",
+                "kind": "var",
+                "required": true,
+                "purpose": "ECS 클러스터 이름",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_DB_CLUSTER_ID",
+                "kind": "var",
+                "required": false,
+                "purpose": "마이그레이션 Aurora 스냅샷 대상 클러스터. migrate-run의 'Snapshot Aurora' step만 pending!=false일 때 돈다. 빈 값이면 그 step이 실패한다(조건부 step이라 false, 조건: pending != 'false')",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_MIGRATE_SUBNET_IDS",
+                "kind": "var",
+                "required": true,
+                "purpose": "마이그레이션 실행 서브넷. migrate-run job은 deploy=true일 때 항상 돈다. 'Register' step이 빈 값이면 막는다(항상 필요)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_MIGRATE_SECURITY_GROUP_ID",
+                "kind": "var",
+                "required": true,
+                "purpose": "마이그레이션 보안 그룹. migrate-run 'Register' step이 빈 값이면 막는다(항상 필요)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "DEV_AWS_ACCOUNT_ID",
+                "kind": "var",
+                "required": true,
+                "purpose": "migrate-run job env의 DEV 계정 식별자(값 없음). 12자리 검사가 막는다",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "AWS_REGION",
+                "kind": "var",
+                "required": true,
+                "purpose": "migrate-run job env와 자격 증명 리전",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "prod": {}
+    },
+    "finance-harness-be": {
+      "observed_sha": "d4cd2e8a0d869303330b74b6ca454fa19a2587d2",
+      "dev": {
+        "repository": {
+          "items": [
+            {
+              "name": "DB_APPLIED_SHA_FINANCE",
+              "kind": "var",
+              "required": false,
+              "purpose": "확인된 DB 적용 SHA. 빈 값이면 배포가 건너뛰어진다(기존 계약, 변경 없음)",
+              "workflows": [
+                "dev-release.yml"
+              ]
+            }
+          ]
+        },
+        "environments": {
+          "dev-finance-publish": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#publish"
+              }
+            ]
+          },
+          "dev-finance-deploy": {
+            "items": [
+              {
+                "uses": "dev-ecs-release.yml#deploy"
+              }
+            ]
+          },
+          "dev-finance-auto-release": {
+            "items": [
+              {
+                "name": "FINANCE_DEV_AUTO_RELEASE_ENABLED",
+                "kind": "var",
+                "required": false,
+                "purpose": "자동 릴리즈 스위치(정상 꺼짐)",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "FINANCE_DEV_OIDC_READY",
+                "kind": "var",
+                "required": false,
+                "purpose": "OIDC 준비 표시 스위치",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              },
+              {
+                "name": "FINANCE_DEV_MIGRATION_CONTRACT_READY",
+                "kind": "var",
+                "required": false,
+                "purpose": "마이그레이션 계약 준비 표시 스위치",
+                "workflows": [
+                  "dev-release.yml"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "prod": {}
+    },
+    "oh-my-ai": {
+      "observed_sha": "7c49cdf6581e1cd3cb9351bdbba842e2be78588d",
+      "dev": {
+        "repository": {
+          "items": [
+            {
+              "name": "DEV_LAMBDA_RELEASE_ENABLED",
+              "kind": "var",
+              "required": false,
+              "purpose": "Lambda 릴리즈 스위치(정상 꺼짐)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml",
+                "dev-lambda-rollback.yml"
+              ]
+            },
+            {
+              "name": "DEV_LAMBDA_AUTO_DEPLOY_HOLD",
+              "kind": "var",
+              "required": false,
+              "purpose": "자동 배포 보류 스위치(빈 값은 보류 아님)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml"
+              ]
+            },
+            {
+              "name": "DEV_LAMBDA_DEVAI_OAUTH_DB_PATH_REGEX",
+              "kind": "var",
+              "required": true,
+              "purpose": "devai-oauth DB 마이그레이션 경로 정규식. reusable이 devai에 필수로 요구한다(호출 측 입력)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml"
+              ]
+            },
+            {
+              "name": "DEV_LAMBDA_DEVAI_OAUTH_DB_APPLIED_SHA_PARAMETER",
+              "kind": "var",
+              "required": true,
+              "purpose": "devai의 확인된 DB SHA를 읽는 SSM 파라미터 이름. 호출 측이 db_applied_sha를 넘기지 않아 이 값이 없으면 reusable이 릴리즈를 막는다(release.sh/lib.sh 214~230행, fail closed)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml"
+              ]
+            },
+            {
+              "name": "DEV_LAMBDA_DEVAI_MCP_DB_PATH_REGEX",
+              "kind": "var",
+              "required": true,
+              "purpose": "devai-mcp DB 마이그레이션 경로 정규식. reusable이 devai에 필수로 요구한다(호출 측 입력)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml"
+              ]
+            },
+            {
+              "name": "DEV_LAMBDA_DEVAI_MCP_DB_APPLIED_SHA_PARAMETER",
+              "kind": "var",
+              "required": true,
+              "purpose": "devai의 확인된 DB SHA를 읽는 SSM 파라미터 이름. 호출 측이 db_applied_sha를 넘기지 않아 이 값이 없으면 reusable이 릴리즈를 막는다(release.sh/lib.sh 214~230행, fail closed)",
+              "workflows": [
+                "dev-lambda-auto-deploy.yml"
+              ]
+            },
+            {
+              "uses": "dev-lambda-release.yml#gate"
+            },
+            {
+              "name": "RULES_OWNER_LOGINS",
+              "kind": "var",
+              "required": true,
+              "purpose": "보호 규칙 Owner 승인 검사의 로그인 목록. 비어 있으면 검사가 fail-closed로 실패한다(배포 밖)",
+              "workflows": [
+                "rules-snapshot-owner-approval.yml",
+                "rules-snapshot-owner-approval-pr.yml"
+              ]
+            }
+          ]
+        },
+        "environments": {
+          "dev-lambda": {
+            "items": [
+              {
+                "uses": "dev-lambda-release.yml#release"
+              },
+              {
+                "uses": "dev-lambda-release.yml#rollback"
+              }
+            ]
+          },
+          "ai-review": {
+            "items": [
+              {
+                "name": "ANTHROPIC_FEDERATION_RULE_ID",
+                "kind": "secret",
+                "required": true,
+                "purpose": "AI 검수 WIF 식별자(Secret, 값은 읽지 않는다). 검수 유료 호출은 이 선언으로 실행되지 않는다",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "ANTHROPIC_ORGANIZATION_ID",
+                "kind": "secret",
+                "required": true,
+                "purpose": "AI 검수 WIF 식별자(Secret)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "ANTHROPIC_SERVICE_ACCOUNT_ID",
+                "kind": "secret",
+                "required": true,
+                "purpose": "AI 검수 WIF 식별자(Secret)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "ANTHROPIC_WORKSPACE_ID",
+                "kind": "secret",
+                "required": true,
+                "purpose": "AI 검수 WIF 식별자(Secret)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "AI_REVIEW_MODEL",
+                "kind": "secret",
+                "required": true,
+                "purpose": "AI 검수 기본 모델 이름(Secret)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "AI_REVIEW_DEEP_MODEL",
+                "kind": "secret",
+                "required": false,
+                "purpose": "deep 라벨일 때 모델 이름(Secret). 빈 값이면 'UNSET'으로 처리된다",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "AI_REVIEW_EFFORT",
+                "kind": "var",
+                "required": false,
+                "purpose": "추론 강도(선택, 빈 값은 워크플로 기본값)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              },
+              {
+                "name": "AI_REVIEW_DEEP_EFFORT",
+                "kind": "var",
+                "required": false,
+                "purpose": "deep 라벨 추론 강도(선택, 기본 low)",
+                "workflows": [
+                  "auto-review-advisory.yml"
+                ]
+              }
+            ]
+          },
+          "lambda-pilot": {
+            "terraform_managed": false,
+            "terraform_reason": "variables.tf 맵의 oh-my-ai 항목에 lambda-pilot이 없다(UNKNOWN). 파일럿 배포 job 입력만 선언한다(dev 자동 배포 아님)",
+            "items": [
+              {
+                "name": "AWS_REGION",
+                "kind": "var",
+                "required": true,
+                "purpose": "파일럿 job의 AWS 리전",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              },
+              {
+                "name": "AWS_ACCOUNT_ID",
+                "kind": "var",
+                "required": true,
+                "purpose": "파일럿 job의 AWS 계정 식별자(값 없음)",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              },
+              {
+                "name": "AWS_DEPLOY_ROLE_ARN",
+                "kind": "var",
+                "required": true,
+                "purpose": "파일럿 job이 맡을 배포 역할 이름(값 없음)",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              },
+              {
+                "name": "OHMYAI_KNOWLEDGE_PUBLIC_ALLOWLIST",
+                "kind": "var",
+                "required": false,
+                "purpose": "파일럿 공개 지식 허용 목록 입력. 빈 값 처리는 파일럿 워크플로가 정하며 이 검사는 그 값을 보지 않는다(선택으로 둔다)",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              },
+              {
+                "name": "OH_MY_AI_BETA_MODE",
+                "kind": "var",
+                "required": false,
+                "purpose": "파일럿 베타 모드 스위치(정상 꺼짐)",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              },
+              {
+                "name": "OHMYAI_GITHUB_TOKEN",
+                "kind": "secret",
+                "required": true,
+                "purpose": "파일럿 job이 쓰는 GitHub 토큰 Secret(값은 읽지 않는다)",
+                "workflows": [
+                  "remote-harness-lambda-deploy.yml"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "prod": {}
+    }
+  }
+}
