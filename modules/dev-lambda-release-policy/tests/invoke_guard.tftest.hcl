@@ -4,6 +4,7 @@ variables {
   aws_account_id = "111122223333"
   aws_region     = "ap-northeast-2"
   bucket_name    = "example-dev-lambda-artifacts"
+  products       = { for k, p in jsondecode(file("../../config/dev-lambda-products.json")).products : k => p if try(p.dev_lambda_release, false) }
 }
 
 run "off_for_identity_plans_no_guard_and_no_invoke" {

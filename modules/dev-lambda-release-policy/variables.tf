@@ -55,3 +55,13 @@ variable "invoke_web_alias" {
   type        = bool
   default     = false
 }
+
+variable "products" {
+  description = "Release products from config/dev-lambda-products.json (dev_lambda_release = true), passed by the root. A product key not in this map fails the plan."
+  type = map(object({
+    function_name         = string
+    aliases               = list(string)
+    public_host           = optional(string)
+    alias_by_function_arn = optional(bool, false)
+  }))
+}
