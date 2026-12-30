@@ -1,6 +1,6 @@
 # oh-my-ai-fe main deploy read role (RPL-393, related RPL-647, RPL-636). Off by default (count = 0): nothing is created.
 # The role lets the main deploy job read ONE SecureString: the Cloudflare deploy token. The token value is never in Terraform
-# or state. The Owner writes it out-of-band (docs/runbooks/devai-web-cloudflare-token.md).
+# or state. The Owner writes it out-of-band (environments/dev/github-terraform-apply/README.md, "oh-my-ai-fe Cloudflare deploy token").
 #
 #   * Trust: reused GitHub OIDC provider, aud sts.amazonaws.com, ONE exact sub = environment devai-web of ranikun-labs/oh-my-ai-fe
 #     (immutable IDs). No wildcard, no ref or job_workflow_ref condition. Same shape as omai-deploy-role.tf.
