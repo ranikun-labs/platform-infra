@@ -1,0 +1,4 @@
+{"format_version":"1.2","terraform_version":"1.10.5","errored":false,"complete":true,"applyable":true,
+ "resource_changes":[{"address":"aws_ssm_parameter.token","mode":"managed","type":"aws_ssm_parameter","name":"token","provider_name":"registry.terraform.io/hashicorp/aws",
+   "change":{"actions":["update"],"before":{"name":"/dev/token","type":"SecureString"},"after":{"name":"/dev/token","type":"SecureString"},"before_sensitive":{},"after_sensitive":{}}}],
+ "output_changes":{}}
