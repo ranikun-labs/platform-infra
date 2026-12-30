@@ -242,8 +242,13 @@ External requirements (outside this repository; the bucket is not managed here):
   2. Enter it with a hidden prompt, then write the SecureString. Do not echo it:
      `read -rs DEVAI_CF_TOKEN; printf '%s' "$DEVAI_CF_TOKEN" | aws ssm put-parameter --name /ranikun/dev/devai-web/cloudflare-deploy-token --type SecureString --overwrite --value file:///dev/stdin; unset DEVAI_CF_TOKEN`
   3. Check the parameter exists by name only (`aws ssm describe-parameters --parameter-filters Key=Name,Values=/ranikun/dev/devai-web/cloudflare-deploy-token`). Do not print the value.
-- Enable order: step 2 first, then `devai_web_github_repository_id` and `devai_web_deploy_enabled = true` in an administrator local plan. Check that the plan creates only the role and its inline policy.
-- Not verified in AWS (NOT_RUN): no plan or apply has run against the live account.
+- Environments: `devai-web` (main, no reviewer, for normal deploys) and `devai-web-legal` (main, Owner 1 reviewer, admin bypass off, for deploys that change legal documents). Both are created by `devai_web_environment_enabled = true` in `environments/dev/github-repo-settings`. Only `devai-web` is trusted by the AWS role. `devai-web-legal` cannot assume it.
+- Turn-on order (short):
+  1. Store the token (step 2 above).
+  2. Apply the role: `devai_web_github_repository_id` and `devai_web_deploy_enabled = true` in an administrator local plan. Check that only the role and its inline policy are created.
+  3. Apply the environments: `devai_web_environment_enabled = true` through `dev-github-settings-apply.yml` (workflow_dispatch, runs only when the ref is `main`). This needs the code on `main` first (merge the PR, Owner gate).
+  4. Set the GitHub repository variables `DEVAI_WEB_DEPLOY_ROLE_ARN`, `DEVAI_CLOUDFLARE_ACCOUNT_ID`, and last `DEVAI_WEB_RELEASE_ENABLED`. No Terraform module in this repo manages repository variables. The Owner sets them in the oh-my-ai-fe repository settings.
+- Not verified in AWS or GitHub (NOT_RUN): no plan or apply has run against the live account or the live repository.
 
 ## Tests and checks (CI)
 
