@@ -635,7 +635,7 @@
       "prod": {}
     },
     "oh-my-ai": {
-      "observed_sha": "7c49cdf6581e1cd3cb9351bdbba842e2be78588d",
+      "observed_sha": "658433cd90039391c6468a7ccfae6ea07b39b9ee",
       "dev": {
         "repository": {
           "items": [
@@ -732,12 +732,22 @@
                 ]
               },
               {
+                "name": "ANTHROPIC_CENTRAL_FEDERATION_RULE_ID",
+                "kind": "secret",
+                "required": false,
+                "purpose": "중앙 AI 검수(수동 실행) 전용 WIF 연결 식별자(Secret, 값은 읽지 않는다). 아직 등록 전이며, 비어 있으면 호출 0회로 NOT_RUN이 되는 것이 정상 계약이다",
+                "workflows": [
+                  "auto-review-central.yml"
+                ]
+              },
+              {
                 "name": "ANTHROPIC_ORGANIZATION_ID",
                 "kind": "secret",
                 "required": true,
                 "purpose": "AI 검수 WIF 식별자(Secret)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -746,7 +756,8 @@
                 "required": true,
                 "purpose": "AI 검수 WIF 식별자(Secret)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -755,7 +766,8 @@
                 "required": true,
                 "purpose": "AI 검수 WIF 식별자(Secret)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -764,7 +776,8 @@
                 "required": true,
                 "purpose": "AI 검수 기본 모델 이름(Secret)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -773,7 +786,8 @@
                 "required": false,
                 "purpose": "deep 라벨일 때 모델 이름(Secret). 빈 값이면 'UNSET'으로 처리된다",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -782,7 +796,8 @@
                 "required": false,
                 "purpose": "추론 강도(선택, 빈 값은 워크플로 기본값)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               },
               {
@@ -791,7 +806,8 @@
                 "required": false,
                 "purpose": "deep 라벨 추론 강도(선택, 기본 low)",
                 "workflows": [
-                  "auto-review-advisory.yml"
+                  "auto-review-advisory.yml",
+                  "auto-review-central.yml"
                 ]
               }
             ]
