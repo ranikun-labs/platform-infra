@@ -165,7 +165,7 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 
 **VPC와 엔드포인트.** Aurora 접속 때문에 함수는 VPC 안에 있다. 이 상태에서 Secrets Manager API에 닿으려면 VPC 인터페이스 엔드포인트가 필요하다(NAT는 만들지 않는다). 엔드포인트는 시간당 고정 비용이 생기며 **금액은 NOT_MEASURED**다. 엔드포인트 생성은 shared 변경이므로 별도 승인이다.
 
-**Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. SSM 파라미터 참조는 위 'SSM 참조 (RPL-636)' 항목으로 이미 지원된다. 앱 계약(속성 이름 → 위치)은 두 형태에서 같다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
+**Parameter Store 이전(RPL-636)과의 관계.** 나중에 비밀 위치를 Parameter Store로 옮기더라도, 앱이 읽는 계약(`APP_PROTECTED_VALUE_REFS`의 속성 이름 → 위치 형식)은 바꾸지 않는 방향으로 설계했다. SSM 파라미터 참조는 아래 규칙으로 지원한다. 앱 계약(속성 이름 → 위치)은 두 형태에서 같다. RPL-636의 범위와 일정은 이 저장소에서 확인하지 않았다(UNKNOWN). 전환 방식은 RPL-636에서 정한다.
 
 **SSM 참조 (RPL-636).** 위치 값은 Secrets Manager ARN(`#키` 가능) 또는 같은 계정·리전의 SSM 파라미터 ARN(`arn:aws:ssm:<리전>:<계정>:parameter/ranikun/<env>/<제품>/<키>`, `#키` 불가) 둘 중 하나다. SSM 참조는 `ranikun/dev/<제품>/` 경로 접두사만 허용하고, `?`, `*`, `..`, `//`, `#키`는 거부한다.
 - Parameter 결정(RPL-636, Owner): 환경별·서비스별 경로를 분리한다. 일반 ENV 값은 SSM Standard String을 기본으로 한다. 일반 Secret은 SSM Standard SecureString을 우선 검토한다. RDS 자동 Rotation 등 별도 수명주기 관리가 필요한 Secret은 Secrets Manager를 유지한다.
@@ -175,10 +175,26 @@ Gateway가 이 API로 보내는 주소가 route 키와 같아야 한다. 아래 
 - 여러 서비스 공용 경로(/ranikun/dev/shared/<이름>)는 ECS 실행서(docs/runbooks/dev-ecs-execution-boundary.md)의 규칙이다. 이 모듈을 쓰는 제품 Lambda는 자기 ranikun/dev/<제품>/ 경로만 참조할 수 있고, 모듈 검사가 이를 강제한다.
 - IAM: 참조된 파라미터 ARN에만 `ssm:GetParameters`를 준다. Put, Delete, GetParametersByPath, 경로 와일드카드는 없다.
 - 복호화: `kms:Decrypt`를 `ssm` 경유와 `kms:EncryptionContext:PARAMETER_ARN`(참조된 ARN) 조건으로 제한한다. 자원은 `key/*`다. 계정별 aws/ssm 키 ARN을 모듈이 알 수 없어서 플랫폼 선례(core-db-readonly-check)와 같은 방식이다.
-- Terraform은 SSM 값을 data source나 리소스로 읽지 않는다(값이 state에 들어가기 때문).
-- 앱은 `GetParameters`로 읽어야 한다. 단일 `GetParameter`는 이 정책으로 거부된다. 앱 쪽 확인은 **UNKNOWN**이다.
+- 이 모듈의 Terraform에는 보호값의 ARN만 전달한다. 보호값을 읽는 data source나 값 관리 리소스를 추가하면 실제 값이 state에 저장될 수 있다.
+- Finance와 Carelog의 Lambda 진입점은 `GetParameters`로 읽는다. 단일 `GetParameter`를 쓰는 Wake Lambda의 정책과는 별도다.
 - 실행 역할 권한 경계(`dev-boundary/ranikun-<제품>-dev-execution`)는 관리자 경로에서 만들어지며, 이 저장소에는 finance·carelog 상한 정의만 있다(`environments/dev/release-boundaries/lambda-exec-boundary.tf`, RPL-647). 적용 전 같은 이름이 AWS에 이미 있는지 확인한다. 경계에도 같은 이름의 `ssm:GetParameters`와 같은 조건의 `kms:Decrypt`를 추가해야 실제로 허용된다. 상한 정의에는 SSM·KMS 권한이 있고, AWS 적용은 하지 않았다(**관리자 작업, NOT_RUN**).
 - SSM 참조가 없으면 secrets 정책에 SSM 문장이 없다. 정책 바이트 단위 동일성은 시험하지 않았다.
+
+### DEV 설정 참조와 이전 순서
+
+| 이름 또는 참조 | 저장소에서 확인한 사용처 | 관리 위치 |
+| --- | --- | --- |
+| `AWS_REGION`, `DEV_AWS_ACCOUNT_ID` | [ECS 배포](../.github/workflows/dev-ecs-release.yml), [Lambda 배포](../.github/workflows/dev-lambda-release.yml) | GitHub 배포 변수. 양쪽에서 같은 이름으로 참조한다. 환경별 실제 등록 범위를 확인한 뒤 중복 여부를 판단한다. |
+| `DEV_LAMBDA_ARTIFACT_BUCKET`, `DEV_LAMBDA_RELEASE_ENABLED` | [Lambda 배포](../.github/workflows/dev-lambda-release.yml) | GitHub 배포 변수. 버킷 참조와 배포 허용 스위치다. |
+| `DEV_SHARED_TFVARS_JSON`, `DEV_PLATFORM_TFVARS_JSON`, `DEV_PLAN_ROLE_ARN` | [Shared Plan](../.github/workflows/dev-shared-plan.yml), [Platform Plan](../.github/workflows/dev-platform-plan.yml) | 두 JSON은 각각의 환경 Secret이며 일반 설정만 담는다. Plan 역할 ARN은 양쪽에서 같은 변수 이름을 사용한다. |
+| `GH_SETTINGS_APP_ID`, `GH_SETTINGS_APP_PRIVATE_KEY`, `GH_SETTINGS_AWS_ROLE_ARN` | [GitHub 설정 Plan](../.github/workflows/dev-github-settings-plan.yml), [GitHub 설정 Apply](../.github/workflows/dev-github-settings-apply.yml) | App ID는 식별자지만 현재 워크플로는 Secret 이름으로 참조한다. Private key는 Secret, 역할 ARN은 변수다. 사용처를 함께 바꿀 수 있을 때 ID의 위치를 검토한다. |
+| `APP_PROTECTED_VALUE_REFS` | 제품 Lambda의 보호값 로더 | Terraform에는 위치 참조만 전달한다. 앱은 실행 시 SSM SecureString 또는 Secrets Manager에서 값을 읽는다. |
+
+이 표는 워크플로의 참조 이름을 대조한 결과다. GitHub repository·environment·organization에 실제 등록된 이름과 중복은 별도 확인이 필요하다. 일반 앱 설정은 SSM Standard String을 기본으로 검토하되, 제품 Lambda가 String을 읽을 수 있기 전까지 기존 `environment` 입력을 사용한다.
+
+Terraform State 점검은 보호값을 읽는 data source, `aws_ssm_parameter.value`, `aws_secretsmanager_secret_version.secret_string` 및 값을 주입하는 Lambda 환경변수를 대상으로 한다. 저장소의 [DB 적용 SHA](../environments/dev/release/platform/db_applied_sha.tf)와 [Grant Operator 설정](../environments/dev/platform/devai-grant-operator.tf)은 일반 String을 관리하는 사례다. 리소스 유형만으로 보호값 노출 여부를 판단하지 않고 데이터 출처를 확인한다.
+
+다음 DEV Lambda 후보는 [Wake](../environments/dev/ecs-wake/README.md)다. 기존 소스 선택 스위치와 개별 ARN 권한을 사용한다. 변경 전 해당 ARN에 대한 유효 IAM·KMS 권한과 권한 경계를 확인하고, 원래 Secret을 유지한 상태에서 전환과 되돌리기를 계획한다. SecureString 값 복사, 삭제·회전, AWS 적용은 각각 Owner 승인 뒤 실행한다.
 
 ## 10. Aurora 연결과 풀
 
